@@ -12,6 +12,10 @@
 Перелік пар лежить поруч зі скриптом: 106 пар із додатка до Закону № 1402-VIII у редакції від 25.04.2025; якщо нової
 назви в довіднику ще немає (дані суду обриваються раніше), суд перейменовується на місці, щоб знаходився за новою назвою.
 
+1.4 (28.11.2026): 2020 і 2021 роки — з розпізнаних сканів листів ДСА (Навантаження_2020-2021_скани.csv поруч зі скриптом;
+джерело «ocr:<код>» у PERIODS). Судді — ті, що здійснювали правосуддя у звітному періоді; нормативного часу й суддів за
+нормативами в таблицях тих років немає.
+    python3 nav_build.py --ocr <тека з довідником>       # дописати (замінити) 2020_4 і 2021_4 у наявний довідник
 Повне перезбирання (архів ДСА «Навантаження на суддів» + таблиці rsu.gov.ua для 2022 р.,
 І півріччя і року 2023, І кварталу 2024, де в архіві лише скани):
     python3 nav_build.py <тека_архіву_ДСА> <тека_rsu_csv> <тека_для_довідника>
@@ -69,6 +73,10 @@ PERIODS = [
      'інформація ДСА України (вх. ВРП № 7801/0/8-26 від 23.07.2026)'),
     ('2026_3', '9 місяців 2026 року', 9, '30.09.2026', '2026 рік/навантаження за 9 місяців 2026 року.xlsx',
      'інформація ДСА України (вх. ВРП № 11930/0/8-26 від 27.10.2026)'),
+    # 2020–2021 — останніми: id судів, створених раніше (на них посилається Навантаження_посади.csv), не змінюються
+    ('2020_4', '2020 рік', 12, '31.12.2020', 'ocr:2020_4', 'лист ДСА України від 11.02.2021 № 1-2469/21'),
+    ('2021_4', '2021 рік', 12, '31.12.2021', 'ocr:2021_4',
+     'інформація ДСА України (вх. ВРП № 1636/0/8-22 від 18.02.2022)'),
 ]
 
 REGION_RE = re.compile(r'(область|Автономна Республіка Крим|^м\. Київ$|^місто Київ$|Севастополь$)')
@@ -203,6 +211,50 @@ def from_rsu(rsu_dir, p):
                             'джерело': src,
                             'примітка': 'дані rsu.gov.ua; на місяць і днів — розраховано за методикою ДСА'})
     return out
+
+
+OCR_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Навантаження_2020-2021_скани.csv')
+OCR_NOTE = ('розпізнано зі скана листа ДСА (звірено арифметикою рядків і підсумками); судді — ті, що здійснювали '
+            'правосуддя у звітному періоді; на місяць — надійшло / 12 / суддів (методика ДСА 2020–2021)')
+
+
+def from_ocr(p, path=OCR_CSV):
+    code, title, months, state, spec, src = p
+    out = []
+    with open(path, encoding='utf-8') as fh:
+        for x in csv.DictReader(fh):
+            if x['період'] != code:
+                continue
+            inc, act = num(x['надійшло']), num(x['здійснювали'])
+            out.append({'період_код': code, 'період': title, 'стан_на': state, 'судді_станом_на': '',
+                        'вид_суду': x['вид_суду'], 'регіон': x['регіон'], 'суд': x['суд'], 'надійшло': r1(inc),
+                        'норм_год': '', 'суддів_ВРП': r1(num(x['визначено_ДСА'])), 'суддів_з_повноваженнями': r1(act),
+                        'суддів_за_нормативами': '', 'на_суддю_на_місяць': x['на_суддю_на_місяць'],
+                        'днів_на_суддю': '', 'днів_якщо_мінус_1_суддя': '', 'днів_якщо_плюс_1_суддя': '',
+                        'джерело': src, 'примітка': OCR_NOTE})
+    return out
+
+
+def ocr_append(argv):
+    if len(argv) != 1:
+        sys.exit('python3 nav_build.py --ocr <тека з довідником>')
+    d = argv[0]
+    courts, periods, data = load_compact(d)
+    known = {c['id'] for c in courts}
+    for p in [p for p in PERIODS if p[4].startswith('ocr:')]:
+        rows = from_ocr(p)
+        data = [x for x in data if x['період'] != p[0]]
+        periods = [x for x in periods if x['код'] != p[0]] + [
+            {'код': p[0], 'період': p[1], 'місяців': p[2], 'стан_на': p[3], 'судді_станом_на': '',
+             'джерело': p[5], 'примітка': OCR_NOTE}]
+        add_rows(courts, data, rows)
+        print(f'{p[0]}: {len(rows)} судів')
+    periods.sort(key=lambda x: x['код'])
+    save_compact(d, courts, periods, data)
+    new = [c for c in courts if c['id'] not in known]
+    print(f'Нових судів (немає в даних 2022–2026): {len(new)}')
+    for c in new:
+        print('  ', c['id'], c['суд'])
 
 
 PERIOD_FIELDS = ['код', 'період', 'місяців', 'стан_на', 'судді_станом_на', 'джерело', 'примітка']
@@ -380,15 +432,18 @@ def main():
     courts, periods, data = [], [], []
     for p in PERIODS:
         spec = p[4]
-        rows = from_rsu(rsu_dir, p) if spec.startswith('rsu:') else from_xlsx(os.path.join(dsa_dir, spec), p)
+        rows = (from_rsu(rsu_dir, p) if spec.startswith('rsu:') else from_ocr(p) if spec.startswith('ocr:')
+                else from_xlsx(os.path.join(dsa_dir, spec), p))
         print(p[0], len(rows))
         jst = rows[0]['судді_станом_на'] if rows else p[3]
-        note = 'дані rsu.gov.ua (у теці ДСА — лише скан листа)' if spec.startswith('rsu:') else ''
+        note = ('дані rsu.gov.ua (у теці ДСА — лише скан листа)' if spec.startswith('rsu:') else
+                OCR_NOTE if spec.startswith('ocr:') else '')
         periods.append({'код': p[0], 'період': p[1], 'місяців': p[2], 'стан_на': p[3],
                         'судді_станом_на': jst, 'джерело': p[5], 'примітка': note})
         add_rows(courts, data, rows)
     for x in apply_renames(courts, data, renames_of(old_courts)):
         print('  перейменування:', x)
+    periods.sort(key=lambda x: x['код'])
     save_compact(out_dir, courts, periods, data)
     print('судів:', len(courts), 'рядків даних:', len(data))
 
@@ -430,6 +485,8 @@ def append(argv):
 if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] == '--append':
         append(sys.argv[2:])
+    elif len(sys.argv) > 1 and sys.argv[1] == '--ocr':
+        ocr_append(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == '--zvesty':
         zvesty(sys.argv[2:])
     else:
