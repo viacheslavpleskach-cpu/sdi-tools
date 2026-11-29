@@ -15,6 +15,8 @@
 1.4 (28.11.2026): 2020 і 2021 роки — з розпізнаних сканів листів ДСА (Навантаження_2020-2021_скани.csv поруч зі скриптом;
 джерело «ocr:<код>» у PERIODS). Судді — ті, що здійснювали правосуддя у звітному періоді; нормативного часу й суддів за
 нормативами в таблицях тих років немає.
+1.5 (29.11.2026): додаткові колонки Навантаження_суди.csv (код_ЄДРПОУ з edr_sudy.py kody) зберігаються під час --append,
+--zvesty, --ocr і повного перезбирання (нові суди отримують порожнє значення — після дописування запустити edr_sudy.py kody).
     python3 nav_build.py --ocr <тека з довідником>       # дописати (замінити) 2020_4 і 2021_4 у наявний довідник
 Повне перезбирання (архів ДСА «Навантаження на суддів» + таблиці rsu.gov.ua для 2022 р.,
 І півріччя і року 2023, І кварталу 2024, де в архіві лише скани):
@@ -286,12 +288,14 @@ def load_compact(d):
 def save_compact(d, courts, periods, data):
     for c in courts:
         c.setdefault('попередні_назви', '')
-    for name, fields, rows in [('Навантаження_суди.csv', ['id', 'вид', 'регіон', 'суд', 'попередні_назви'], courts),
+    court_fields = ['id', 'вид', 'регіон', 'суд', 'попередні_назви']
+    court_fields += [k for k in dict.fromkeys(k for c in courts for k in c) if k not in court_fields]  # 1.5: код_ЄДРПОУ тощо
+    for name, fields, rows in [('Навантаження_суди.csv', court_fields, courts),
                                ('Навантаження_періоди.csv', PERIOD_FIELDS, periods),
                                ('Навантаження_дані.csv', ['період', 'id', 'надійшло', 'норм_год', 'ВРП',
                                                           'повн', 'норм'], data)]:
         with open(os.path.join(d, name), 'w', newline='', encoding='utf-8') as fh:
-            w = csv.DictWriter(fh, fieldnames=fields, lineterminator='\n')
+            w = csv.DictWriter(fh, fieldnames=fields, lineterminator='\n', restval='')
             w.writeheader(); w.writerows(rows)
 
 
@@ -443,6 +447,12 @@ def main():
         add_rows(courts, data, rows)
     for x in apply_renames(courts, data, renames_of(old_courts)):
         print('  перейменування:', x)
+    extra = [k for k in dict.fromkeys(k for c in old_courts for k in c) if k not in ('id', 'вид', 'регіон', 'суд', 'попередні_назви')]
+    old_by = {(c['вид'], norm_name(c['суд'])): c for c in old_courts}                      # 1.5: перенести код_ЄДРПОУ тощо
+    for c in courts:
+        o = old_by.get((c['вид'], norm_name(c['суд'])))
+        for k in extra:
+            c[k] = (o or {}).get(k, '')
     periods.sort(key=lambda x: x['код'])
     save_compact(out_dir, courts, periods, data)
     print('судів:', len(courts), 'рядків даних:', len(data))

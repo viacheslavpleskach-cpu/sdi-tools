@@ -4,6 +4,10 @@
 python3 statystyka_sud.py "Київський районний суд м. Одеси"            # усі роки й види актів
 python3 statystyka_sud.py "Барський" --rik 2025 --yur цивільна          # один рік, одна юрисдикція
 Дані: Стабільність_рішень_суди_2020-2025.csv (поруч зі скриптом або --csv шлях).
+
+1.1 (29.11.2026): перейменовані суди — одна історія під чинною назвою: пари з Перейменування_судів_за_Законом_4273-IX.csv
+(поруч зі скриптом; --pary шлях; --bez-pereimenuvan вимикає); суд шукається і за старою, і за новою назвою, роки під
+старою назвою позначаються в таблиці. Раніше за чинною назвою знаходився лише 2025 рік (103 зі 106 перейменованих судів).
 """
 import argparse, csv, os, re, sys
 from collections import defaultdict
@@ -24,6 +28,24 @@ def norm(x):
     x = re.sub(r'\bміста\b', 'м.', x); x = re.sub(r'м\.\s*', 'м. ', x)
     x = re.sub(r'\bсуд\b', '', x); return re.sub(r'\s+', ' ', x).strip()
 
+def kk(x):
+    """Ключ для зведення перейменувань: norm() + без області в назвах районних судів у містах."""
+    x = norm(x)
+    if ' м. ' in x:
+        x = re.sub(r" [а-яіїєґ'-]+(?:ської|цької|зької) області$", '', x)
+    return x
+
+def renames(path):
+    """{ключ старої назви: ключ нової} за переліком перейменувань (Закон № 4273-IX)."""
+    if not path or not os.path.exists(path): return {}
+    with open(path, encoding='utf-8-sig') as fh:
+        m = {kk(r['стара назва']): kk(r['нова назва']) for r in csv.DictReader(fh, delimiter=';') if r.get('стара назва')}
+    for k in list(m):                                   # ланцюжки перейменувань
+        seen = {k}
+        while m[k] in m and m[k] not in seen:
+            seen.add(m[k]); m[k] = m[m[k]]
+    return m
+
 def num(v):
     try: return float(v)
     except (TypeError, ValueError): return None
@@ -35,10 +57,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('sud'); ap.add_argument('--rik'); ap.add_argument('--yur'); ap.add_argument('--akt')
     ap.add_argument('--csv', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Стабільність_рішень_суди_2020-2025.csv'))
+    ap.add_argument('--pary', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Перейменування_судів_за_Законом_4273-IX.csv'))
+    ap.add_argument('--bez-pereimenuvan', action='store_true')
     a = ap.parse_args()
     q = norm(a.sud).split()
-    rows = [r for r in csv.DictReader(open(a.csv, encoding='utf-8-sig'))
-            if all(any(w.startswith(t) for w in r['суд_ключ'].split()) for t in q)]
+    ren = {} if a.bez_pereimenuvan else renames(a.pary)
+    data = list(csv.DictReader(open(a.csv, encoding='utf-8-sig')))
+    for r in data:
+        k = kk(r['суд_ключ'])
+        r['_old'] = k in ren
+        r['суд_ключ'] = ren.get(k, k) if ren else r['суд_ключ']
+        r['_orig'] = k
+    hit = lambda key: all(any(w.startswith(t) for w in key.split()) for t in q)
+    keys_hit = {r['суд_ключ'] for r in data if hit(r['суд_ключ']) or hit(r['_orig'])}
+    rows = [r for r in data if r['суд_ключ'] in keys_hit]
     allrows = list(rows)
     if a.rik: rows = [r for r in rows if r['рік'] == a.rik]
     if a.yur: rows = [r for r in rows if r['юрисдикція'].startswith(a.yur)]
@@ -49,11 +81,16 @@ def main():
     if len(keys) > 1:
         print('Знайдено кілька судів — уточніть назву:'); [print('  ', k) for k in keys]; return
     print('Суд:', ' / '.join(names), '| регіон:', rows[0]['регіон'])
+    old = sorted({(r['суд'], r['рік']) for r in allrows if r['_old']})
+    if old:
+        yrs = {}
+        for n_, y in old: yrs.setdefault(n_, []).append(y)
+        print('Попередня назва (перейменування за Законом № 4273-IX): ' + '; '.join(f"{n_} — {min(y)}–{max(y)}" for n_, y in yrs.items()))
     print('%-5s %-20s %-26s %9s %9s %9s %9s %9s %9s %s' % ('рік', 'юрисдикція', 'вид акта', 'перегл.', 'скас.', 'змін.', '% скас.', 'регіон %', 'Україна %', 'місце в регіоні'))
     for r in sorted(rows, key=lambda r: (r['юрисдикція'], r['вид_акта'], r['рік'])):
         print('%-5s %-20s %-26s %9s %9s %9s %9s %9s %9s %s' % (r['рік'], r['юрисдикція'], r['вид_акта'], n0(num(r['переглянуто'])), n0(num(r['скасовано'])),
               n0(num(r['змінено'])), pct(num(r['частка_скасованих_%'])), pct(num(r['регіон_скасовано_%'])), pct(num(r['Україна_скасовано_%'])),
-              '%s з %s' % (r['ранг_у_регіоні'].replace('.0', ''), r['судів_у_регіоні'])))
+              '%s з %s' % (r['ранг_у_регіоні'].replace('.0', ''), r['судів_у_регіоні'])) + ('  [стара назва]' if r['_old'] else ''))
     last = max(r['рік'] for r in rows)
     nice = max((r['суд'] for r in allrows if ' суд ' in ' ' + r['суд'] + ' '), key=lambda s: (s in [x['суд'] for x in rows if x['рік'] == max(y['рік'] for y in allrows)], len(s)), default=names[0])
     reg = rows[0]['регіон']
