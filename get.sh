@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Підготовка робочої теки sdi-tools у новому середовищі. Автор: В'ячеслав Плескач. Версія 2.1 (01.12.2026): запасна українська мова OCR з репозиторію (tessdata/ukr.traineddata).
+# Підготовка робочої теки sdi-tools у новому середовищі. Автор: В'ячеслав Плескач. Версія 2.2 (01.12.2026): українська мова OCR — насамперед з репозиторію (tessdata/ukr.traineddata), apt — запасний.
 # Запуск із теки клону, окремою командою:
 #   bash get.sh <sha256>   — з дозволеним sha256 скрипта ЄДРСР (у проєкті «СДІ» — п. 3 інструкції проєкту);
 #   bash get.sh            — без скрипта ЄДРСР: лише залежності, OCR і посилання на реєстр ВП ВС.
@@ -12,8 +12,9 @@
 #      cd ~ && python3 -I <тека>/edrsr_vybirka.py check;
 #   3) якщо поруч склоновано postanovi_VP-VS-monitoring — робить посилання на реєстр постанов ВП ВС;
 #   4) встановлює відсутні залежності скриптів sdi-tools і edrsr_vybirka.py (самі скрипти пакетів не ставлять);
-#   5) ставить українську мову для OCR сканів: спершу tesseract-ocr-ukr через apt; якщо apt недоступний —
-#      копіює tessdata/ukr.traineddata з цього репозиторію (набір tessdata, Apache 2.0) після звірки sha256.
+#   5) ставить українську мову для OCR сканів: копіює tessdata/ukr.traineddata з цього репозиторію (набір tessdata,
+#      точніший за tessdata_fast із пакета apt; Apache 2.0) після звірки sha256 — також замість уже встановленої
+#      іншої версії; якщо файл не підходить — tesseract-ocr-ukr через apt.
 set -e
 cd "$(dirname "$0")"
 
@@ -65,19 +66,20 @@ else
   echo "Залежності: встановлено (duckdb, openpyxl, python-docx, py7zr, striprtf, pypdf, pandas)"
 fi
 UKR_SHA=640c9fbda1ac45d1c88741ef01c688c337559c37f563c36e62e7e5f990a60893
-if command -v tesseract >/dev/null && ! tesseract --list-langs 2>/dev/null | grep -qx ukr; then
-  if (apt-get install -y -qq tesseract-ocr-ukr >/dev/null 2>&1 || (apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq tesseract-ocr-ukr >/dev/null 2>&1)) \
-     && tesseract --list-langs 2>/dev/null | grep -qx ukr; then
-    echo "OCR: українську мову встановлено (apt)"
-  else
-    TD=$(tesseract --list-langs 2>&1 | sed -n 's/^List of available languages in "\(.*\)".*/\1/p')
-    if [ -f tessdata/ukr.traineddata ] && [ "$(sha256sum tessdata/ukr.traineddata | cut -d' ' -f1)" = "$UKR_SHA" ] \
-       && [ -n "$TD" ] && cp tessdata/ukr.traineddata "$TD/ukr.traineddata" 2>/dev/null \
+if command -v tesseract >/dev/null; then
+  TD=$(tesseract --list-langs 2>&1 | sed -n 's/^List of available languages in "\(.*\)".*/\1/p')
+  if [ -n "$TD" ] && [ -f "$TD/ukr.traineddata" ] && [ "$(sha256sum "$TD/ukr.traineddata" | cut -d' ' -f1)" = "$UKR_SHA" ]; then
+    echo "OCR: українська мова з репозиторію вже встановлена"
+  elif [ -n "$TD" ] && [ -f tessdata/ukr.traineddata ] && [ "$(sha256sum tessdata/ukr.traineddata | cut -d' ' -f1)" = "$UKR_SHA" ] \
+       && cp tessdata/ukr.traineddata "$TD/ukr.traineddata" 2>/dev/null && tesseract --list-langs 2>/dev/null | grep -qx ukr; then
+    echo "OCR: українську мову встановлено з tessdata/ukr.traineddata репозиторію (набір tessdata)"
+  elif tesseract --list-langs 2>/dev/null | grep -qx ukr; then
+    echo "! OCR: копія з репозиторію не підійшла — лишається наявна українська мова (інша версія)"
+  elif (apt-get install -y -qq tesseract-ocr-ukr >/dev/null 2>&1 || (apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq tesseract-ocr-ukr >/dev/null 2>&1)) \
        && tesseract --list-langs 2>/dev/null | grep -qx ukr; then
-      echo "OCR: apt недоступний — українську мову встановлено з tessdata/ukr.traineddata репозиторію (tessdata)"
-    else
-      echo "! OCR: української мови немає (apt недоступний, копія з репозиторію не підійшла) — скани читати візуально"
-    fi
+    echo "! OCR: копія з репозиторію не підійшла — встановлено tesseract-ocr-ukr через apt (tessdata_fast, менш точний)"
+  else
+    echo "! OCR: української мови немає (копія з репозиторію не підійшла, apt недоступний) — скани читати візуально"
   fi
 fi
 echo "Готово."
