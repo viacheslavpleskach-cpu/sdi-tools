@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.2 (16.11.2026): практика — у публічній теці Диска
+Автор: В'ячеслав Плескач. Версія 1.3 (01.12.2026): підказка, якщо бракує edrsr_vybirka.py, — get.sh з дозволеним sha256. Версія 1.2 (16.11.2026): практика — у публічній теці Диска
 https://drive.google.com/drive/folders/1u3pg4mfNgqvmp7h_WagnwXUeZWomCBzG («Рішення ВРП в DOC», «постанови_ВП_ВС в DOCX»
 з підтеками «До 16.05.2026» і «Після 16.05.2026»); постанови ВП ВС з 05.2026 тепер теж мають файли на Диску;
 колонка edrsr реєстру ВП ВС — номер документа в ЄДРСР (для посилання reyestr.court.gov.ua/Review/<номер>).
@@ -72,7 +72,7 @@ def prefetch_edrsr(rows):
         return
     ev = os.path.join(HERE, 'edrsr_vybirka.py')
     if not os.path.exists(ev):
-        print('Немає edrsr_vybirka.py поруч — постанови з позначкою «ЄДРСР» пропущено (запустіть get.sh).')
+        print('Немає edrsr_vybirka.py поруч — постанови з позначкою «ЄДРСР» пропущено (отримайте його окремою командою: bash get.sh <дозволений sha256 edrsr.py>; у проєкті «СДІ» — п. 3 інструкції).')
         return
     years = sorted({int(r['date'][-4:]) for r in need})
     tmp = os.path.join(CACHE, '_edrsr')
