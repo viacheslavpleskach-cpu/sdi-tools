@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Збирає DOCX висновку за результатами попередньої перевірки дисциплінарної скарги.
 
+Версія 1.10 (01.12.2026): підзаголовок («## ») завжди вирівнюється ліворуч (правило інспектора від 24.10.2026),
+навіть якщо в шаблоні чи висновку, взятому шаблоном, зразок підзаголовка вирівняно за шириною (раніше вирівнювання
+копіювалося зі зразка, і в обох шаблонах sdi-tools стояло «за шириною»).
 Версія 1.9 (26.11.2026): керуючі символи (\x01, \x1f тощо — трапляються після копіювання з PDF) вилучаються з
 попередженням, а не дають пошкоджений DOCX; прогалина «[ПОТРЕБУЄ ДОЗАПОВНЕННЯ…]» із *курсивом* / **жирним** усередині
 виділяється жовтим, як і без них (розмітка всередині прогалини не застосовується); рядок шапки на кшталт «@e-mail:» —
@@ -225,6 +228,14 @@ def set_author(core):
     core = re.sub(r'<cp:revision>[^<]*</cp:revision>', '<cp:revision>1</cp:revision>', core)
     core = re.sub(r'<cp:lastPrinted>[^<]*</cp:lastPrinted>', '', core)
     return core
+
+
+def align_left(p):
+    """Підзаголовок — ліворуч (1.10): прибрати вирівнювання зразка і поставити w:jc left."""
+    p = re.sub(r'<w:jc w:val="[^"]*"/>', '', p, count=1)
+    if '<w:pPr>' in p:
+        return re.sub(r'(<w:pPr>.*?)(<w:rPr>|</w:pPr>)', lambda m: m.group(1) + '<w:jc w:val="left"/>' + m.group(2), p, count=1, flags=re.S)
+    return p.replace('<w:p>', '<w:p><w:pPr><w:jc w:val="left"/></w:pPr>', 1)
 
 
 def keep_next(p):
@@ -516,11 +527,11 @@ class Doc:
                 out.append(self.quote(b, last))
             elif b.startswith('## '):
                 if self.p_sub:
-                    out.append(keep_next(self.para(self.p_sub, b[3:])))
+                    out.append(keep_next(align_left(self.para(self.p_sub, b[3:]))))
                 else:  # у шаблоні немає підзаголовка — жирний курсив без номера
                     ppr = re.sub(r'<w:numPr>.*?</w:numPr>', '', ppr_of(self.p_num), flags=re.S)
                     rp = rpr_with(first_rpr(self.p_num), italic=True, bold=True)
-                    out.append(keep_next(f'<w:p>{ppr}<w:r>{rp}<w:t xml:space="preserve">{esc(b[3:])}</w:t></w:r></w:p>'))
+                    out.append(keep_next(align_left(f'<w:p>{ppr}<w:r>{rp}<w:t xml:space="preserve">{esc(b[3:])}</w:t></w:r></w:p>')))
             elif b.startswith('# '):
                 out.append(keep_next(self.para(self.p_head, upper_title(b[2:]))))
             elif b.startswith('='):
