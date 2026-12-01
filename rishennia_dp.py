@@ -2,6 +2,13 @@
 """Проєкт рішення Дисциплінарної палати ВРП на основі висновку дисциплінарного інспектора
 за результатами підготовки дисциплінарної справи до розгляду, а також проєкт ухвали про відкриття
 дисциплінарної справи на основі висновку за результатами попередньої перевірки (kind "vidkryttia").
+Версія 1.8 (01.12.2026): кінець рішення — за правками користувача в рішенні щодо Селіщевої Л.І.: абзац «Керуючись… /
+  На підставі…» у рішенні лишається нумерованим пунктом (в ухвалі про відкриття — без номера, як було); резолютивна
+  частина з відступом зліва 1 см, перший абзац після «вирішила:» — без абзацного відступу, наступні абзаци резолютивної
+  частини — з відступом першого рядка 1 см; підписи вирівняно пробілами після табуляцій (шаблон рішення оновлено);
+  «template» зберігає пробіли перед прізвищем у підписі; назва розділу III без автонумерації — з виступом (як у висновку
+  відступ зліва 1 см, перший рядок — від поля). Те саме оформлення резолютивної частини й підписів — в ухвалі про відкриття
+  (шаблон ухвали оновлено; «Керуючись…» в ухвалі лишається без номера).
 Версія 1.7 (26.11.2026): якщо в data.json немає «composition», у звіті — попередження, що підставлено типовий склад;
   «date», «number», «appeal»: null — як відсутні (раніше TypeError після всієї обробки); «У цьому висновку Суд…»
   (переказ ЄСПЛ) не вважається самопосиланням; в ухвалі про відкриття відомості про призначення вилучаються й тоді, коли
@@ -422,6 +429,21 @@ def unnumber(ppr, tr=None):
         ch = tr.mark('pPrChange')
         ch.append(old)
         ppr.append(ch)                      # pPrChange — останній дочірній елемент pPr
+
+
+def set_first_line(p, val):
+    """Відступ першого рядка абзацу (без правки; для кінця документа)."""
+    ppr = p.find(w('pPr'))
+    if ppr is None:
+        ppr = etree.Element(w('pPr')); p.insert(0, ppr)
+    ind = ppr.find(w('ind'))
+    if ind is None:
+        ind = etree.Element(w('ind'))
+        after = [w(t) for t in ('contextualSpacing', 'mirrorIndents', 'jc', 'textAlignment', 'outlineLvl', 'rPr', 'sectPr')]
+        anchor = next((c for c in ppr if c.tag in after), None)
+        anchor.addprevious(ind) if anchor is not None else ppr.append(ind)
+    ind.attrib.pop(w('hanging'), None)
+    ind.set(w('firstLine'), val)
 
 
 def tracked_insert_para(after_p, text, like_p, tr, plain=False):
@@ -936,11 +958,11 @@ def cmd_build(a):
         pp = P[loc['propose']]
         try:
             tracked_replace(pp, ptext(pp), ker, tr, whole=True)
-            if pp.find(w('pPr')) is not None:
+            if pp.find(w('pPr')) is not None and vid:          # у рішенні «Керуючись…» — нумерований пункт (1.8)
                 unnumber(pp.find(w('pPr')), tr)
         except ValueError as ex:                  # у абзаці виноска / посилання: вилучити й вставити новий (1.7)
             tracked_delete_para(pp, tr)
-            pp = tracked_insert_para(pp, ker, pp, tr, plain=True)
+            pp = tracked_insert_para(pp, ker, pp, tr, plain=vid)
             report.append(f'абзац «Пропоную…» p{loc["propose"]} містить виноску чи поле ({ex}) — вилучено правкою, '
                           '«Керуючись…» вставлено окремим абзацом; виноску перенести вручну, якщо вона потрібна')
         for i in loc['propose_items']:
@@ -950,7 +972,7 @@ def cmd_build(a):
                       f'пункти пропозиції ({len(loc["propose_items"])}) вилучено правками')
         last_p = P[loc['last']]
     else:
-        last_p = tracked_insert_para(P[loc['last']], ker, P[loc['last']], tr, plain=True)
+        last_p = tracked_insert_para(P[loc['last']], ker, P[loc['last']], tr, plain=vid)
         report.append(f'абзац «{ker[:30]}…» додано правкою після p{loc["last"]}')
 
     # з кінця; кілька вставок після одного абзацу — у порядку data.json
@@ -966,6 +988,11 @@ def cmd_build(a):
     # 4. Заголовок розділу III — напряму
     if loc['ocinka'] is not None:
         set_para_text(P[loc['ocinka']], HEADING_III)
+        hp = P[loc['ocinka']].find(w('pPr'))               # 1.8: без нумерації — перший рядок від поля (виступ)
+        hind = hp.find(w('ind')) if hp is not None else None
+        if (hind is not None and hp.find(w('numPr')) is None and hind.get(w('left')) not in (None, '0')
+                and hind.get(w('hanging')) is None and hind.get(w('firstLine')) is None):
+            hind.set(w('hanging'), hind.get(w('left')))
     else:
         errors.append('не знайдено заголовок «ІІІ. ОЦІНКА СКАРГИ» — назву розділу III не змінено')
 
@@ -1007,8 +1034,11 @@ def cmd_build(a):
     new_tail = []
     for el in tail:
         if has_ph(el, 'OPERATIVE'):
-            for txt in data['operative']:
-                c = copy.deepcopy(el); fill(c, {'OPERATIVE': txt}); new_tail.append(c)
+            for j, txt in enumerate(data['operative']):
+                c = copy.deepcopy(el); fill(c, {'OPERATIVE': txt})
+                if j > 0:                                       # 1.8: наступні абзаци — з відступом першого рядка 1 см
+                    set_first_line(c, '567')
+                new_tail.append(c)
         elif has_ph(el, 'MEMBER'):
             grp = new_tail[-2:]                                   # два порожні абзаци перед прототипом
             for j, m in enumerate(comp['members'][1:]):
@@ -1183,19 +1213,23 @@ def cmd_template(a):
             for r in list(el.iter(w('r'))):
                 if tabs and r is tabs[-1].getparent():
                     after_tab = True
-                    seen, found = False, False                    # ім'я в тому самому run після табуляції
+                    seen, found, lead = False, False, ''          # ім'я в тому самому run після табуляції
                     for ch in list(r):
                         if ch is tabs[-1]:
                             seen = True
                         elif seen and ch.tag == w('t'):
+                            lead = lead if found else re.match(r'[ \u00a0]*', ch.text or '').group(0)
                             r.remove(ch); found = True
                     if found:
-                        tabs[-1].addnext(mk_t('{{%s}}' % key)); first_done = True
+                        tabs[-1].addnext(mk_t(lead + '{{%s}}' % key)); first_done = True
                     continue
                 tt = r.find(w('t'))
+                if after_tab and tt is not None and not first_done and not (tt.text or '').strip():
+                    continue                                      # 1.8: пробіли перед прізвищем зберігаються
                 if after_tab and tt is not None:
                     if not first_done:
-                        tt.text = '{{%s}}' % key; tt.set(XML_SPACE, 'preserve'); first_done = True
+                        lead = re.match(r'[ \u00a0]*', tt.text or '').group(0)     # 1.8: пробіли перед прізвищем
+                        tt.text = lead + '{{%s}}' % key; tt.set(XML_SPACE, 'preserve'); first_done = True
                     else:
                         r.getparent().remove(r)
             out_tail.append(el)
