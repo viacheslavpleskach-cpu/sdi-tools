@@ -2,7 +2,7 @@
 """Відкриті дані Вищої ради правосуддя на data.gov.ua: попередні скарги скаржника чи щодо судді, склад
 Дисциплінарної палати на дату, звірка «Реєстру_рішень_ВРП.csv», пошук у текстах актів, одноосібні акти.
 
-Автор: В'ячеслав Плескач. Версія 1.2 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.1 (27.11.2026): `zvirka` звіряє також «номер без суфікса + дата», тож описки в номерах
+Автор: В'ячеслав Плескач. Версія 1.3 (01.12.2026): кеш ~/.cache/vrp_od безпечний для одночасних запусків — завантаження, розпаковування й запис метаданих ідуть під файловим замком (fcntl.flock, <ресурс>.lock), після замка наявність файла перевіряється ще раз, тимчасові файли мають унікальні назви (.part.<pid>); раніше паралельні картки справи падали з FileNotFoundError на os.replace(….part). Версія 1.2 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.1 (27.11.2026): `zvirka` звіряє також «номер без суфікса + дата», тож описки в номерах
 (1175/0/15-19 замість 15-18) не дають хибних пропусків. 1.0 (27.11.2026) — перша версія.
 
 Набори (розпорядник — ВРП; дзеркала на сайті ДСА немає):
@@ -44,7 +44,7 @@
 палатами, у наборі відсутні; акти новіші за останню дату JSON шукати на hcj.gov.ua (з робочого середовища Claude
 сайт недоступний — помилка TLS-сертифіката, обходити не можна) або в «Реєстрі_рішень_ВРП.csv».
 """
-import argparse, collections, csv, datetime as dt, glob, json, os, re, shutil, subprocess, sys, time, zipfile
+import argparse, collections, contextlib, csv, datetime as dt, fcntl, glob, json, os, re, shutil, subprocess, sys, time, zipfile
 
 PKG = {'rishennia': '16a4fb23-e65d-4a4a-956d-32f5f2d14dd4', 'akty': '04ccf0ad-c7e5-4e13-99f5-1b08498d1255'}
 CACHE = os.path.expanduser('~/.cache/vrp_od')
@@ -65,6 +65,33 @@ def say(*a):
     print(*a, file=sys.stderr)
 
 
+@contextlib.contextmanager
+def cache_lock(name):
+    """Файловий замок на ресурс кешу: одночасні запуски (картки справи, паралельні чати) чекають, а не пишуть разом."""
+    os.makedirs(CACHE, exist_ok=True)
+    with open(os.path.join(CACHE, name + '.lock'), 'w') as lf:
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            say(f'Чекаю: кеш «{name}» оновлює інший процес…')
+            fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def curl_to(url, path, timeout=1800):
+    """Завантаження в унікальний тимчасовий файл і атомарна заміна."""
+    tmp = f'{path}.part.{os.getpid()}'
+    try:
+        curl(url, tmp, timeout)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def curl(url, out=None, timeout=1800):
     cmd = ['curl', '-sSfL', '--retry', '2', '-m', str(timeout), url]
     if out:
@@ -82,7 +109,10 @@ def meta(kind, fresh=False):
         return json.load(open(p))
     try:
         m = json.loads(curl(f'https://data.gov.ua/api/3/action/package_show?id={PKG[kind]}', timeout=90))['result']
-        json.dump(m, open(p, 'w'), ensure_ascii=False)
+        tmp = f'{p}.{os.getpid()}'
+        with open(tmp, 'w') as f:
+            json.dump(m, f, ensure_ascii=False)
+        os.replace(tmp, p)
         return m
     except Exception as e:
         if os.path.exists(p):
@@ -103,12 +133,18 @@ def resource(kind, fmt, fresh=False):
     path = os.path.join(CACHE, name)
     stamp = r.get('last_modified') or r.get('created') or ''
     sp = path + '.stamp'
-    if fresh or not os.path.exists(path) or (os.path.exists(sp) and open(sp).read() != stamp):
-        say(f'Завантажую {name} ({(r.get("size") or 0) / 1e6:.0f} МБ)…')
-        tmp = path + '.part'
-        curl(r['url'], tmp)
-        os.replace(tmp, path)
-        open(sp, 'w').write(stamp)
+
+    def stale():
+        return not os.path.exists(path) or (os.path.exists(sp) and open(sp).read() != stamp)
+
+    if fresh or stale():
+        with cache_lock(name):
+            if fresh or stale():    # поки чекали замка, файл міг завантажити інший процес
+                say(f'Завантажую {name} ({(r.get("size") or 0) / 1e6:.0f} МБ)…')
+                curl_to(r['url'], path)
+                with open(sp + f'.{os.getpid()}', 'w') as f:
+                    f.write(stamp)
+                os.replace(sp + f'.{os.getpid()}', sp)
     return path, r
 
 
@@ -202,22 +238,29 @@ def texts_dir(a):
     path, r = resource('rishennia', 'ZIP', a.onovyty)
     d = os.path.join(CACHE, 'teksty_' + os.path.basename(path).rsplit('.', 1)[0])
     if not os.path.exists(os.path.join(d, '.ok')):
-        say(f'Розпаковую {os.path.basename(path)} (один раз, ~1–3 хв)…')
-        shutil.rmtree(d, ignore_errors=True)
-        os.makedirs(d)
-        with open(path, 'rb') as f:
-            sig = f.read(6)
-        if sig.startswith(b'7z\xbc\xaf'):
-            try:
-                import py7zr
-            except ImportError:
-                sys.exit('Немає пакета «py7zr». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages py7zr)')
-            with py7zr.SevenZipFile(path) as z:
-                z.extractall(d)
-        else:
-            zipfile.ZipFile(path).extractall(d)
-        open(os.path.join(d, '.ok'), 'w').write(r.get('last_modified') or '')
+        with cache_lock(os.path.basename(d)):
+            if not os.path.exists(os.path.join(d, '.ok')):    # інший процес міг розпакувати, поки чекали
+                unpack(path, d, r)
     return d
+
+
+def unpack(path, d, r):
+    """Розпаковування архіву текстів у теку кешу (лише під замком, із texts_dir)."""
+    say(f'Розпаковую {os.path.basename(path)} (один раз, ~1–3 хв)…')
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    with open(path, 'rb') as f:
+        sig = f.read(6)
+    if sig.startswith(b'7z\xbc\xaf'):
+        try:
+            import py7zr
+        except ImportError:
+            sys.exit('Немає пакета «py7zr». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages py7zr)')
+        with py7zr.SevenZipFile(path) as z:
+            z.extractall(d)
+    else:
+        zipfile.ZipFile(path).extractall(d)
+    open(os.path.join(d, '.ok'), 'w').write(r.get('last_modified') or '')
 
 
 def to_text(fp):
@@ -502,7 +545,9 @@ def xlsx_lists(a, single):
             continue
         p = os.path.join(CACHE, name)
         if a.onovyty or not os.path.exists(p):
-            curl(r['url'], p, 300)
+            with cache_lock(name):
+                if a.onovyty or not os.path.exists(p):
+                    curl_to(r['url'], p, 300)
         ws = openpyxl.load_workbook(p, read_only=True).worksheets[0]
         it = ws.iter_rows(values_only=True)
         hdr = [str(c).strip().lower() if c else '' for c in next(it)]

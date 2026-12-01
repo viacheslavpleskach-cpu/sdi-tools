@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.0 (28.11.2026).
+"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.1 (01.12.2026).
+
+Версія 1.1 (01.12.2026): кроки, що читають і поповнюють кеш ЄДРСР (~/.cache/edrsr: «суддя» і «ЄДРСР»), виконуються
+під спільним файловим замком — і в межах однієї картки, і між картками, запущеними одночасно (раніше вони разом
+розпаковували той самий річний архів у x<рік>.new і падали з FileNotFoundError); на тайм-аут знімається вся група
+процесів кроку, зокрема curl (раніше curl лишався працювати після тайм-ауту); у картці видно час очікування кешу.
+Кеш відкритих даних ВРП безпечний для одночасних запусків з vrp_vidkryti_dani.py 1.3. 1.0 (28.11.2026) — перша версія.
 
 Автор: В'ячеслав Плескач. Запускає паралельно наявні скрипти sdi-tools (кроки 1а, 2, 3 скіла «vysnovok-poperednia-perevirka»)
 і зводить результати в один файл. Нічого не вирішує за інспектора: це матеріал для висновку, а не висновок.
@@ -11,7 +17,7 @@
   --edrsr  ще й вибірка ЄДРСР у справі (meta за роки від року з номера справи до поточного; довше)
 Результат: <out>.md (для чату й для роботи) і <out>.json (статус, тривалість і повний вивід кожного кроку).
 
-Кроки (кожен — окремий скрипт, тайм-аут 10 хв, невдалий крок не зупиняє інші):
+Кроки (кожен — окремий скрипт, тайм-аут 10 хв, невдалий крок не зупиняє інші; «суддя» і «ЄДРСР» — по черзі, під замком кешу ЄДРСР):
   суддя      suddi_poshuk.py        — «Список суддів» ВККСУ, ПІБ, стать, статус (останнє рішення в ЄДРСР)
   акти       akty_poshuk.py --akt   — акти про призначення / обрання / переведення
   рух        stan_poshuk.py sprava  — рух і стан справи (з --sprava)
@@ -22,24 +28,50 @@
   суддя-ВРП  vrp_vidkryti_dani.py suddia — попередні скарги щодо судді
   ЄДРСР      edrsr_vybirka.py meta  — документи у справі (з --edrsr)
 """
-import argparse, concurrent.futures as cf, datetime as dt, json, os, re, subprocess, sys, time
+import argparse, concurrent.futures as cf, datetime as dt, fcntl, json, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TIMEOUT = 600
+EDRSR_STEPS = {'суддя', 'ЄДРСР'}          # кроки, що читають і поповнюють кеш ЄДРСР
+EDRSR_LOCK = os.path.expanduser('~/.cache/edrsr/.kartka.lock')
 
 
 def run(name, args, cwd):
-    t0 = time.time()
     path = os.path.join(HERE, args[0])
     if not os.path.exists(path):
         return dict(крок=name, статус='немає скрипта', сек=0, вивід=f'{args[0]} не знайдено поруч із kartka.py (bash get.sh?)')
+    if name not in EDRSR_STEPS:
+        return run_step(name, path, args, cwd, 0)
+    # Кеш ЄДРСР спільний для всіх процесів: один крок за раз, інші чекають (замок знімається й після аварії процесу)
+    os.makedirs(os.path.dirname(EDRSR_LOCK), exist_ok=True)
+    t0 = time.time()
+    with open(EDRSR_LOCK, 'w') as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            return run_step(name, path, args, cwd, time.time() - t0)
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def run_step(name, path, args, cwd, wait):
+    t0 = time.time()
+    # окрема група процесів: на тайм-аут знімається і скрипт, і запущені ним curl / unzip
+    p = subprocess.Popen([sys.executable, '-I', path] + args[1:], cwd=cwd, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        r = subprocess.run([sys.executable, '-I', path] + args[1:], cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT)
-        out = (r.stdout or '') + (('\n[stderr]\n' + r.stderr[-3000:]) if r.returncode and r.stderr else '')
-        st = 'ok' if r.returncode == 0 else f'помилка (код {r.returncode})'
-    except subprocess.TimeoutExpired as e:
-        out, st = (e.stdout or b'').decode('utf-8', 'replace') if isinstance(e.stdout, bytes) else (e.stdout or ''), f'тайм-аут {TIMEOUT} с'
-    return dict(крок=name, статус=st, сек=round(time.time() - t0, 1), вивід=out.strip())
+        so, se = p.communicate(timeout=TIMEOUT)
+        out = (so or '') + (('\n[stderr]\n' + se[-3000:]) if p.returncode and se else '')
+        st = 'ok' if p.returncode == 0 else f'помилка (код {p.returncode})'
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        so, _ = p.communicate()
+        out, st = so or '', f'тайм-аут {TIMEOUT} с'
+    if wait >= 1:
+        out = f'(очікування кешу ЄДРСР: {round(wait)} с)\n' + out
+    return dict(крок=name, статус=st, сек=round(time.time() - t0 + wait, 1), вивід=out.strip())
 
 
 def flags(text):
@@ -85,7 +117,7 @@ def main():
     res.sort(key=lambda r: order.index(r['крок']))
     md = [f'# Картка справи: {a.suddia} — {a.sud}', '',
           f'Скарга від {data}' + (f'; справа № {a.sprava}' if a.sprava else '') + (f'; скаржник {a.skarzhnyk}' if a.skarzhnyk else ''),
-          f'Складено {dt.datetime.now().strftime("%d.%m.%Y %H:%M")}, {round(time.time() - t0)} с (kartka.py 1.0). Джерела й дати даних — у виводі кожного кроку; у текст висновку їх не переносити.', '',
+          f'Складено {dt.datetime.now().strftime("%d.%m.%Y %H:%M")}, {round(time.time() - t0)} с (kartka.py 1.1). Джерела й дати даних — у виводі кожного кроку; у текст висновку їх не переносити.', '',
           '## Що перевірити насамперед', '']
     any_flag = False
     for r in res:
