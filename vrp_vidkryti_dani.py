@@ -2,7 +2,7 @@
 """Відкриті дані Вищої ради правосуддя на data.gov.ua: попередні скарги скаржника чи щодо судді, склад
 Дисциплінарної палати на дату, звірка «Реєстру_рішень_ВРП.csv», пошук у текстах актів, одноосібні акти.
 
-Автор: В'ячеслав Плескач. Версія 1.1 (27.11.2026): `zvirka` звіряє також «номер без суфікса + дата», тож описки в номерах
+Автор: В'ячеслав Плескач. Версія 1.2 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.1 (27.11.2026): `zvirka` звіряє також «номер без суфікса + дата», тож описки в номерах
 (1175/0/15-19 замість 15-18) не дають хибних пропусків. 1.0 (27.11.2026) — перша версія.
 
 Набори (розпорядник — ВРП; дзеркала на сайті ДСА немає):
@@ -211,8 +211,7 @@ def texts_dir(a):
             try:
                 import py7zr
             except ImportError:
-                subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--break-system-packages', 'py7zr'], check=True)
-                import py7zr
+                sys.exit('Немає пакета «py7zr». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages py7zr)')
             with py7zr.SevenZipFile(path) as z:
                 z.extractall(d)
         else:
@@ -236,8 +235,7 @@ def to_text(fp):
             try:
                 from striprtf.striprtf import rtf_to_text
             except ImportError:
-                subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--break-system-packages', 'striprtf'], check=True)
-                from striprtf.striprtf import rtf_to_text
+                sys.exit('Немає пакета «striprtf». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages striprtf)')
             t = rtf_to_text(open(fp, encoding='latin-1', errors='ignore').read(), errors='ignore')
         elif ext == 'pdf':
             t = subprocess.run(['pdftotext', '-layout', fp, '-'], capture_output=True, timeout=120).stdout.decode('utf-8', 'ignore')
@@ -493,8 +491,7 @@ def xlsx_lists(a, single):
     try:
         import openpyxl
     except ImportError:
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--break-system-packages', 'openpyxl'], check=True)
-        import openpyxl
+        sys.exit('Немає пакета «openpyxl». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages openpyxl)')
     m = meta('akty', a.onovyty)
     rows = []
     for r in m['resources']:
