@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Підготовка робочої теки sdi-tools у новому середовищі. Автор: В'ячеслав Плескач. Версія 2.0 (01.12.2026).
+# Підготовка робочої теки sdi-tools у новому середовищі. Автор: В'ячеслав Плескач. Версія 2.0.1 (01.12.2026): точніше повідомлення про розбіжність sha256.
 # Запуск із теки клону, окремою командою:
 #   bash get.sh <sha256>   — з дозволеним sha256 скрипта ЄДРСР (у проєкті «СДІ» — п. 3 інструкції проєкту);
 #   bash get.sh            — без скрипта ЄДРСР: лише залежності, OCR і посилання на реєстр ВП ВС.
@@ -29,8 +29,9 @@ if [ -n "$SHA_DOZVIL" ]; then
   VERSIIA=$(grep -m1 -o 'Версія [0-9.]*' .edrsr-tool/edrsr.py || echo 'версія не вказана')
   KOMIT=$(git -C .edrsr-tool log -1 --format=%h)
   if [ "$SHA_FAKT" != "$SHA_DOZVIL" ]; then
-    echo "! edrsr.py у edrsr-tool змінився: $VERSIIA, коміт $KOMIT, sha256 $SHA_FAKT" >&2
-    echo "  дозволено sha256 $SHA_DOZVIL — скрипт ЄДРСР НЕ збережено, edrsr_vybirka.py видалено." >&2
+    echo "! sha256 edrsr.py не збігається з дозволеним (оновлено edrsr-tool або передано хибний хеш)." >&2
+    echo "  У edrsr-tool зараз: $VERSIIA, коміт $KOMIT, sha256 $SHA_FAKT" >&2
+    echo "  Дозволено sha256 $SHA_DOZVIL — скрипт ЄДРСР НЕ збережено, edrsr_vybirka.py видалено." >&2
     echo "  Останні зміни edrsr-tool:" >&2
     git -C .edrsr-tool log -5 --format='    %h %ad %s' --date=format:'%d.%m.%Y %H:%M' >&2
     rm -rf .edrsr-tool edrsr_vybirka.py
