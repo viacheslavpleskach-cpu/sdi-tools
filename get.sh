@@ -1,20 +1,52 @@
 #!/usr/bin/env bash
-# Підготовка робочої теки sdi-tools у новому середовищі. Автор: В'ячеслав Плескач.
-# Запуск із теки клону: bash get.sh
-#   1) отримує скрипт ЄДРСР клонуванням публічного edrsr-tool як edrsr_vybirka.py (єдина копія скрипта) і показує коміт
-#      і повний sha256 — щоб звірити його з версією, на яку користувач дав дозвіл (запускати лише за збігу);
-#   2) скрипти не запускає; перевірка доступу (check) за потреби — окремою командою: cd ~ && python3 -I <тека>/edrsr_vybirka.py check;
+# Підготовка робочої теки sdi-tools у новому середовищі. Автор: В'ячеслав Плескач. Версія 2.0 (01.12.2026).
+# Запуск із теки клону, окремою командою:
+#   bash get.sh <sha256>   — з дозволеним sha256 скрипта ЄДРСР (у проєкті «СДІ» — п. 3 інструкції проєкту);
+#   bash get.sh            — без скрипта ЄДРСР: лише залежності, OCR і посилання на реєстр ВП ВС.
+# Що робить:
+#   1) лише якщо передано sha256: отримує скрипт ЄДРСР клонуванням публічного edrsr-tool як edrsr_vybirka.py
+#      (єдина копія скрипта) і сам звіряє його sha256 з переданим. Не збігається — файл видаляє, показує
+#      версію, коміт і останні зміни edrsr-tool і зупиняється з кодом 3 (нічого більше не робить);
+#      без sha256 скрипт ЄДРСР не завантажує (наявну копію не чіпає, але й не звіряє);
+#   2) жодних скриптів не запускає; перевірка доступу (check) за потреби — окремою командою:
+#      cd ~ && python3 -I <тека>/edrsr_vybirka.py check;
 #   3) якщо поруч склоновано postanovi_VP-VS-monitoring — робить посилання на реєстр постанов ВП ВС;
-#   4) встановлює залежності всіх скриптів sdi-tools і edrsr_vybirka.py — тут, явним кроком (самі скрипти пакетів не ставлять);
+#   4) встановлює відсутні залежності скриптів sdi-tools і edrsr_vybirka.py (самі скрипти пакетів не ставлять);
 #   5) ставить українську мову для OCR сканів (tesseract-ocr-ukr через apt; github з tessdata заблоковано).
 set -e
 cd "$(dirname "$0")"
-rm -rf .edrsr-tool
-git clone --depth 1 -q https://github.com/viacheslavpleskach-cpu/edrsr-tool .edrsr-tool
-cp .edrsr-tool/edrsr.py edrsr_vybirka.py
-echo "edrsr_vybirka.py: $(grep -m1 -o 'Версія [0-9.]*' edrsr_vybirka.py || echo завантажено), коміт $(git -C .edrsr-tool log -1 --format=%h), sha256 $(sha256sum edrsr_vybirka.py | cut -d' ' -f1)"
-rm -rf .edrsr-tool
-echo "Перевірка доступу — окремою командою: cd ~ && python3 -I $(pwd)/edrsr_vybirka.py check"
+
+SHA_DOZVIL="${1:-}"
+if [ -n "$SHA_DOZVIL" ]; then
+  if ! printf '%s' "$SHA_DOZVIL" | grep -qiE '^[0-9a-f]{64}$'; then
+    echo "! Аргумент має бути повним sha256 (64 шістнадцяткові знаки): bash get.sh <sha256>" >&2
+    exit 2
+  fi
+  SHA_DOZVIL=$(printf '%s' "$SHA_DOZVIL" | tr 'A-F' 'a-f')
+  rm -rf .edrsr-tool
+  git clone --depth 5 -q https://github.com/viacheslavpleskach-cpu/edrsr-tool .edrsr-tool
+  SHA_FAKT=$(sha256sum .edrsr-tool/edrsr.py | cut -d' ' -f1)
+  VERSIIA=$(grep -m1 -o 'Версія [0-9.]*' .edrsr-tool/edrsr.py || echo 'версія не вказана')
+  KOMIT=$(git -C .edrsr-tool log -1 --format=%h)
+  if [ "$SHA_FAKT" != "$SHA_DOZVIL" ]; then
+    echo "! edrsr.py у edrsr-tool змінився: $VERSIIA, коміт $KOMIT, sha256 $SHA_FAKT" >&2
+    echo "  дозволено sha256 $SHA_DOZVIL — скрипт ЄДРСР НЕ збережено, edrsr_vybirka.py видалено." >&2
+    echo "  Останні зміни edrsr-tool:" >&2
+    git -C .edrsr-tool log -5 --format='    %h %ad %s' --date=format:'%d.%m.%Y %H:%M' >&2
+    rm -rf .edrsr-tool edrsr_vybirka.py
+    echo "  Попросіть користувача дозволити нову версію (фраза — п. 3 інструкції проєкту «СДІ») і запустіть get.sh з новим sha256." >&2
+    exit 3
+  fi
+  cp .edrsr-tool/edrsr.py edrsr_vybirka.py
+  rm -rf .edrsr-tool
+  echo "edrsr_vybirka.py: $VERSIIA, коміт $KOMIT, sha256 $SHA_FAKT — збігається з дозволеним"
+  echo "Перевірка доступу — окремою командою, за потреби: cd ~ && python3 -I $(pwd)/edrsr_vybirka.py check"
+elif [ -f edrsr_vybirka.py ]; then
+  echo "edrsr_vybirka.py: наявну копію не змінено й не звірено (sha256 $(sha256sum edrsr_vybirka.py | cut -d' ' -f1))"
+else
+  echo "edrsr_vybirka.py не завантажено: для скриптів ЄДРСР (kartka.py, suddi_poshuk.py, praktyka_poshuk.py) — bash get.sh <дозволений sha256>"
+fi
+
 for d in ../postanovi_vp-vs-monitoring ../postanovi_VP-VS-monitoring; do
   if [ -f "$d/indeks/Реєстр_постанов_ВП_ВС.csv" ]; then
     ln -sf "$d/indeks/Реєстр_постанов_ВП_ВС.csv" Реєстр_постанов_ВП_ВС.csv
@@ -22,10 +54,14 @@ for d in ../postanovi_vp-vs-monitoring ../postanovi_VP-VS-monitoring; do
     break
   fi
 done
+
 # Залежності скриптів sdi-tools і edrsr_vybirka.py (самі скрипти пакетів не встановлюють)
-python3 -c "import duckdb, openpyxl, docx, py7zr, striprtf, pypdf, pandas" 2>/dev/null \
-  || python3 -m pip install -q --break-system-packages duckdb openpyxl python-docx py7zr striprtf pypdf pandas
-echo "Залежності: встановлено (duckdb, openpyxl, python-docx, py7zr, striprtf, pypdf, pandas)"
+if python3 -c "import duckdb, openpyxl, docx, py7zr, striprtf, pypdf, pandas" 2>/dev/null; then
+  echo "Залежності: усі вже встановлено"
+else
+  python3 -m pip install -q --break-system-packages duckdb openpyxl python-docx py7zr striprtf pypdf pandas
+  echo "Залежності: встановлено (duckdb, openpyxl, python-docx, py7zr, striprtf, pypdf, pandas)"
+fi
 if command -v tesseract >/dev/null && ! tesseract --list-langs 2>/dev/null | grep -qx ukr; then
   (apt-get install -y -qq tesseract-ocr-ukr >/dev/null 2>&1 || (apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq tesseract-ocr-ukr >/dev/null 2>&1)) \
     && echo "OCR: українську мову встановлено" || echo "! OCR: tesseract-ocr-ukr не встановлено (apt недоступний) — скани читати візуально"

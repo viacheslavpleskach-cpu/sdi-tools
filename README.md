@@ -7,10 +7,12 @@
 ## Початок роботи в новому середовищі
 
 ```bash
-git clone --depth 1 https://github.com/viacheslavpleskach-cpu/sdi-tools && cd sdi-tools
-bash get.sh        # edrsr_vybirka.py з edrsr-tool (клон, коміт і sha256); посилання на реєстр ВП ВС, якщо поруч є клон postanovi
+git clone --depth 1 https://github.com/viacheslavpleskach-cpu/sdi-tools   # окремою командою; показати коміт
+cd sdi-tools && bash get.sh <sha256>   # наступною командою; sha256 — дозволена версія скрипта ЄДРСР (у проєкті «СДІ» — п. 3 інструкції)
 cd ~ && python3 -I ~/sdi-tools/edrsr_vybirka.py check   # перевірка доступу — окремою командою, за потреби
 ```
+
+`get.sh <sha256>` (версія 2.0) сам звіряє sha256 скрипта ЄДРСР з переданим: якщо не збігається — `edrsr_vybirka.py` не зберігає, показує версію, коміт і останні зміни edrsr-tool і зупиняється з кодом 3. `get.sh` без аргументу скрипт ЄДРСР не завантажує — лише залежності, OCR і посилання на реєстр ВП ВС (досить для `rishennia_dp.py`, `ukhvaly_3dp.py`, `build_vysnovok.py` тощо).
 
 Скрипти запускати окремими командами після `get.sh`, з `-I`. Якщо запуск заблоковано — не пробувати інший шлях, а попросити користувача підтвердити запуск у чаті.
 
