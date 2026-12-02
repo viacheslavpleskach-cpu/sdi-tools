@@ -1,0 +1,44 @@
+# Збирає ZIP скіла «sdi-tools» і публікує його в Releases, якщо вміст скіла змінився.
+# Автор: В'ячеслав Плескач
+name: Скіл sdi-tools — ZIP
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'   # щодня: чи не змінився edrsr.py в edrsr-tool
+permissions:
+  contents: write
+concurrency:
+  group: skil
+  cancel-in-progress: false
+jobs:
+  zibraty:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: viacheslavpleskach-cpu/edrsr-tool
+          path: _edrsr-tool
+      - name: Зібрати ZIP
+        run: bash skil/zibraty.sh "$RUNNER_TEMP/skil" "$GITHUB_WORKSPACE/_edrsr-tool"
+      - name: Опублікувати, якщо вміст змінився
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          K="$(cat "$RUNNER_TEMP/skil/sdi-tools.kliuch")"
+          if gh release list --limit 200 --json tagName --jq '.[].tagName' | grep -q -- "-$K\$"; then
+            echo "Вміст скіла не змінився (ключ $K) — новий випуск не потрібен."
+            exit 0
+          fi
+          TAG="skil-$(TZ=Europe/Kyiv date +%Y%m%d-%H%M)-$K"
+          {
+            cat "$RUNNER_TEMP/skil/sdi-tools.versiia.txt"
+            echo
+            echo "Встановити: claude.ai → Customize → Skills → Upload a skill → sdi-tools.zip, підтвердити заміну."
+          } > "$RUNNER_TEMP/skil/notes.md"
+          gh release create "$TAG" "$RUNNER_TEMP/skil/sdi-tools.zip" \
+            --title "Скіл sdi-tools, $(TZ=Europe/Kyiv date +%d.%m.%Y)" \
+            --notes-file "$RUNNER_TEMP/skil/notes.md" --target "$GITHUB_SHA"

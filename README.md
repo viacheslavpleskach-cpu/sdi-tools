@@ -56,3 +56,12 @@ cd /home/claude && python3 -I /home/claude/sdi-tools/edrsr_vybirka.py check   # 
 
 - Скрипт змінювати тут (commit + push), а не в проєкті; у проєкті залишаються лише промти й довідники (робочі індекси практики — у postanovi_VP-VS-monitoring/indeks, публічні — на Диску в теці «_Для скіла»).
 - Автор у створених документах — «В'ячеслав Плескач».
+
+## Скіл для Claude
+
+У чатах sdi-tools не клонують: скрипти, шаблони й CSV беруться зі службового скіла «sdi-tools» — знімка цього репозиторію (`repo.tar.gz`, у ньому також `edrsr_vybirka.py` з edrsr-tool і `VERSIIA.txt`).
+
+- `skil/SKILL.md` — текст скіла. Змінювати тут, а не карткою в чаті: під час збирання ZIP текст береться звідси.
+- `skil/zibraty.sh` — збирає ZIP скіла: `bash skil/zibraty.sh <тека для результату>` `[тека клону edrsr-tool]`.
+- GitHub Actions (`.github/workflows/skil.yml`) після push у main збирає ZIP і публікує його в Releases, якщо вміст скіла змінився (і щодня перевіряє, чи не змінився `edrsr.py` в edrsr-tool). Свіжий архів: https://github.com/viacheslavpleskach-cpu/sdi-tools/releases/latest/download/sdi-tools.zip
+- Встановити: claude.ai → Customize → Skills → Upload a skill, підтвердити заміну. Сам репозиторій скіл у Claude не оновлює — цей крок ручний.
