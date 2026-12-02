@@ -4,19 +4,22 @@
 
 Репозиторій замінює копії скриптів, CSV і шаблонів у документах проєкту claude.ai: у сесії їх не треба читати з проєкту чи переписувати, достатньо склонувати репозиторій.
 
-## Початок роботи в новому середовищі
+## Початок роботи
+
+**У чатах Claude проєкту «СДІ»** репозиторій не клонують: він приходить плагіном «sdi-tools» (розділ «Скіли і плагін для Claude» нижче). Робочу теку `/home/claude/sdi-tools` розгортає скіл «sdi-tools», далі — `bash get.sh` без аргументу.
+
+**Клон** — для внесення змін і для запусків поза Claude:
 
 ```bash
-git clone --depth 1 https://github.com/viacheslavpleskach-cpu/sdi-tools /home/claude/sdi-tools   # окремою командою; показати коміт
-cd /home/claude/sdi-tools && bash get.sh <sha256>   # наступною командою; sha256 — дозволена версія скрипта ЄДРСР (у проєкті «СДІ» — п. 3 інструкції)
-cd /home/claude && python3 -I /home/claude/sdi-tools/edrsr_vybirka.py check   # перевірка доступу — окремою командою, за потреби
+git clone --depth 1 https://github.com/viacheslavpleskach-cpu/sdi-tools /home/claude/sdi-tools
+cd /home/claude/sdi-tools && bash get.sh    # окремою командою: залежності, українська мова OCR, посилання на реєстр ВП ВС
 ```
 
-`get.sh <sha256>` (версія 2.0) сам звіряє sha256 скрипта ЄДРСР з переданим: якщо не збігається — `edrsr_vybirka.py` не зберігає, показує версію, коміт і останні зміни edrsr-tool і зупиняється з кодом 3. `get.sh` без аргументу скрипт ЄДРСР не завантажує — лише залежності, OCR і посилання на реєстр ВП ВС (досить для `rishennia_dp.py`, `ukhvaly_3dp.py`, `build_vysnovok.py` тощо). Українську мову OCR `get.sh` ставить з `tessdata/ukr.traineddata` цього репозиторію (точніша за пакет apt), apt — запасний варіант (див. `tessdata/README.md`).
+`get.sh` без аргументу з GitHub нічого не завантажує. Українську мову OCR він ставить з `tessdata/ukr.traineddata` цього репозиторію (точніша за пакет apt), apt — запасний варіант (див. `tessdata/README.md`). Режим `get.sh <sha256>` (завантажити `edrsr.py` з edrsr-tool і звірити хеш) застарів: `edrsr_vybirka.py` тепер лежить у репозиторії.
 
-Шляхи — як у скілах проєкту «СДІ»: клони в `/home/claude/` (робоча тека хмарного середовища Claude), запуск з `/home/claude`; на іншому комп'ютері — свої теки. Скрипти запускати окремими командами після `get.sh`, з `-I`. Якщо запуск заблоковано — не пробувати інший шлях, а попросити користувача підтвердити запуск у чаті.
+Шляхи — як у скілах проєкту «СДІ»: робоча тека `/home/claude/sdi-tools`, запуск з `/home/claude` окремими командами через `python3 -I`; на іншому комп'ютері — свої теки. Якщо запуск заблоковано — не пробувати інший шлях, а назвати користувачу дію та причину.
 
-Скрипт ЄДРСР тут не зберігається: єдина копія — публічний репозиторій [edrsr-tool](https://github.com/viacheslavpleskach-cpu/edrsr-tool) (`edrsr.py`); його використовують і скіл «edrsr-court-decisions», і `get.sh` (зберігає як `edrsr_vybirka.py`). Зміни вносити лише там.
+`edrsr_vybirka.py` — копія `edrsr.py` з публічного репозиторію [edrsr-tool](https://github.com/viacheslavpleskach-cpu/edrsr-tool): зміни вносити там, сюди переносити командою `bash skil/onovyty-kopii.sh`.
 
 Реєстр та індекс постанов ВП ВС ведуться в репозиторії `postanovi_VP-VS-monitoring` (тека `indeks`; щодня оновлює дайджест). Для `praktyka_poshuk.py --vpvs` склонуйте його поруч і запустіть `get.sh` або передайте `--reg-vpvs <шлях>`.
 
