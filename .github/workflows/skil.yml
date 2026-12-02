@@ -1,6 +1,6 @@
-# Збирає ZIP скіла «sdi-tools» і публікує його в Releases, якщо вміст скіла змінився.
+# Збирає запасні ZIP скілів плагіна sdi-tools, публікує їх у Releases, якщо вміст змінився, і перевіряє копії скриптів.
 # Автор: В'ячеслав Плескач
-name: Скіл sdi-tools — ZIP
+name: Скіли sdi-tools — ZIP і копії
 on:
   push:
     branches: [main]
@@ -34,25 +34,26 @@ jobs:
           sparse-checkout: |
             scripts
       - name: Зібрати ZIP
-        run: bash skil/zibraty.sh "$RUNNER_TEMP/skil" "$GITHUB_WORKSPACE/_edrsr-tool"
+        run: bash skil/zibraty.sh "$RUNNER_TEMP/skil"
       - name: Опублікувати, якщо вміст змінився
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          K="$(cat "$RUNNER_TEMP/skil/sdi-tools.kliuch")"
+          K="$(cat "$RUNNER_TEMP/skil/skily.kliuch")"
           if gh release list --limit 200 --json tagName --jq '.[].tagName' | grep -q -- "-$K\$"; then
-            echo "Вміст скіла не змінився (ключ $K) — новий випуск не потрібен."
+            echo "Вміст скілів не змінився (ключ $K) — новий випуск не потрібен."
             exit 0
           fi
           TAG="skil-$(TZ=Europe/Kyiv date +%Y%m%d-%H%M)-$K"
           {
-            cat "$RUNNER_TEMP/skil/sdi-tools.versiia.txt"
+            cat "$RUNNER_TEMP/skil/skily.versiia.txt"
             echo
-            echo "Встановити: claude.ai → Customize → Skills → Upload a skill → sdi-tools.zip, підтвердити заміну."
+            echo "Запасні ZIP скілів sdi-tools, npa-redaktsii і praktyka-vs-lpd. Основний шлях — плагін: claude.ai → Customize → Plugins → джерело sdi-tools → Check for updates."
+            echo "Встановити ZIP вручну: claude.ai → Customize → Skills → Upload a skill, підтвердити заміну."
           } > "$RUNNER_TEMP/skil/notes.md"
-          gh release create "$TAG" "$RUNNER_TEMP/skil/sdi-tools.zip" \
-            --title "Скіл sdi-tools, $(TZ=Europe/Kyiv date +%d.%m.%Y)" \
+          gh release create "$TAG" "$RUNNER_TEMP/skil/sdi-tools.zip" "$RUNNER_TEMP/skil/npa-redaktsii.zip" "$RUNNER_TEMP/skil/praktyka-vs-lpd.zip" \
+            --title "Запасні ZIP скілів sdi-tools, $(TZ=Europe/Kyiv date +%d.%m.%Y)" \
             --notes-file "$RUNNER_TEMP/skil/notes.md" --target "$GITHUB_SHA"
       - name: Чи не відстали копії скриптів з інших репозиторіїв
         run: bash skil/onovyty-kopii.sh --perevirka --edrsr "$GITHUB_WORKSPACE/_edrsr-tool" --npa "$GITHUB_WORKSPACE/_npa-redaktsii" --lpd "$GITHUB_WORKSPACE/_lpd"
