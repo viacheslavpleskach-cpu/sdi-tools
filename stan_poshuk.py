@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Пошук в індексі історії «Стан розгляду справ» (01.01.2023 – 30.10.2026) для висновків.
+"""Пошук в індексі історії «Стан розгляду справ» (з 01.01.2023; кінець періоду — у stan_indeks_meta.json) для висновків.
+
+Версія 1.8 (02.12.2026): період індексу читається з stan_indeks_meta.json у теці індексу (з 02.12.2026 — 01.2023–30.11.2026,
+жовтень і листопад 2026 включено; без файла — як раніше, до 30.10.2026); кеш — окрема тека для кожної збірки індексу
+(після заміни частин індексу старий кеш не використовується); `--repo` додає з клону stan-rozghliadu-arkhiv лише дні після
+кінця індексу (зараз — 01.12.2026), тож записи не дублюються; ID файлів беруться лише з переліку теки (старі ID видалено).
+ОНОВЛЕННЯ ІНДЕКСУ ПРИПИНЕНО 02.12.2026: індекс і архів — довідкова історія; щоденне завдання видалено. Для пізніших днів —
+поточний файл ДСА (potochni_dani.py) або архів ДСА за потрібний день. Читання «хвоста» тижневих приростів (поле khvist_folder
+у meta) залишено на випадок відновлення оновлень; порожня тека нічого не додає.
 
 Версія 1.7 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.6 (26.11.2026): в індексі немає змін за 01–29.10.2026 (між ретроархівом до 30.09.2026 і знімком на
 30.10.2026 — лише сам знімок), тому примітка без --repo тепер називає саме цей проміжок; клон stan-rozghliadu-arkhiv
@@ -22,16 +30,18 @@
 
 Індекс — тека Google Диска «Індекс історії стану розгляду 2023–2026»
 https://drive.google.com/drive/folders/145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi (доступ за посиланням):
-  stan_istoriia_00..31.parquet — усі записи ретроархіву 01.2023–09.2026 + вихідний знімок на 30.10.2026,
+  stan_istoriia_00..31.parquet — усі записи ретроархіву 01.2023–30.11.2026 (+ знімок на 30.10.2026; жовтень і листопад
+      додано 02.12.2026; далі індекс не оновлюється),
       розкладені за номером справи (шард = md5(ключ) % 32) і відсортовані; ~65 МБ кожен (62,4 млн записів);
-  stan_suddi_misiats.parquet   — помісячні показники по суддях і судах (суддя «*» — увесь суд), 01.2023–09.2026;
+  stan_suddi_misiats.parquet   — помісячні показники по суддях і судах (суддя «*» — увесь суд), з 01.2023;
+  stan_indeks_meta.json        — період індексу (vid, do, misiats_do, intervaly_do) і тека «хвоста» (khvist_folder);
   stan_suddi_intervaly.parquet — по суддях і судах за видом провадження: медіана й 90-й перцентиль інтервалу між
       датами (пере)призначення до розгляду; медіана днів від реєстрації до «Розглянуто».
 Ключ справи: нижній регістр, без пробілів, без кінцевого суфікса «-к», «-ц», «-а»… («757/28368/24-к» → «757/28368/24»),
 тож різні записи того самого номера знаходяться разом.
 
-Зміни за 01–29.10.2026 (жовтневий шар) і після 30.10.2026 (щоденні) — у GitHub stan-rozghliadu-arkhiv; індекс має
-за жовтень лише знімок на 30.10.2026. Клон репозиторію поруч із sdi-tools (../stan-rozghliadu-arkhiv), у домашній теці
+Щоденні зміни 31.10–01.12.2026 — у GitHub stan-rozghliadu-arkhiv (щоденне завдання видалено 02.12.2026); з них
+читається лише 01.12.2026 — решта вже в індексі. Клон репозиторію поруч із sdi-tools (../stan-rozghliadu-arkhiv), у домашній теці
 або в змінній STAN_REPO підхоплюється автоматично; інакше передайте --repo <тека>; --bez-repo — лише індекс.
 
 Команди:
@@ -64,12 +74,11 @@ https://drive.google.com/drive/folders/145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi (дос
   * Ретроархів містить лише зміни стадії, судді, результату, дати реєстрації; зміни учасників не зберігалися.
 Автор: В'ячеслав Плескач
 """
-import argparse, collections, concurrent.futures as cf, datetime as dt, hashlib, os, re, statistics, subprocess, sys, threading
+import argparse, collections, concurrent.futures as cf, datetime as dt, hashlib, json, os, re, shutil, statistics, subprocess, sys, threading
 
 FOLDER = '145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi'
 NSHARD = 32
-KNOWN = {'stan_suddi_intervaly.parquet': '1Fg8NpdutY2llVS0LHyaxNPs8TtzdbrOZ',
-         'stan_suddi_misiats.parquet': '12aatVD7obuK8A7_JS1l-pop8HJyG4aQi'}
+KNOWN = {}   # 1.8: ID зведень змінилися після заміни індексу 02.12.2026 — беруться лише з переліку теки
 SKIPPED = ['2024-12-04', '2024-12-11', '2024-12-27', '2024-12-30',
            '2025-01-11', '2025-02-11', '2025-02-19', '2025-03-03', '2025-03-05', '2025-03-08', '2025-03-23',
            '2025-04-12', '2025-04-29', '2025-05-27', '2025-05-30']
@@ -117,6 +126,41 @@ def shard(k):
 # ---------- файли індексу ----------
 _ids = None
 _ids_lock = threading.Lock()
+def list_folder(folder):
+    r = subprocess.run(['curl', '-sS', '-L', '-m', '60', f'https://drive.google.com/embeddedfolderview?id={folder}'],
+                       capture_output=True)
+    html = r.stdout.decode('utf-8', 'replace')
+    return r.returncode, {m.group(2).strip(): m.group(1)
+                          for m in re.finditer(r'/file/d/([A-Za-z0-9_-]+).*?flip-entry-title">([^<]+)', html, re.S)}
+
+
+DEFAULT_META = {'vid': '2023-01-02', 'do': '2026-10-30', 'misiats_do': '2026-09', 'intervaly_do': '2026-10-30', 'khvist_folder': ''}
+_meta = None
+def meta(a):
+    """Період індексу (1.8): stan_indeks_meta.json з теки індексу; без нього — індекс до 30.10.2026."""
+    global _meta
+    if _meta is None:
+        _meta = dict(DEFAULT_META)
+        loc = os.path.join(a.dir, 'stan_indeks_meta.json') if a.dir else None
+        try:
+            if loc and os.path.exists(loc):
+                _meta.update(json.load(open(loc, encoding='utf-8')))
+            elif folder_ids().get('stan_indeks_meta.json'):
+                fid = folder_ids()['stan_indeks_meta.json']
+                r = subprocess.run(['curl', '-sS', '-L', '-f', '-m', '120',
+                                    f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t'],
+                                   capture_output=True)
+                if not r.returncode:
+                    _meta.update(json.loads(r.stdout.decode('utf-8')))
+        except (ValueError, OSError) as e:
+            print(f'УВАГА: stan_indeks_meta.json не прочитано ({e}) — вважаю, що індекс закінчується {_meta["do"]}.', file=sys.stderr)
+    return _meta
+
+
+def fdate(s):
+    return f'{s[8:10]}.{s[5:7]}.{s[0:4]}' if s and len(s) >= 10 else s
+
+
 def folder_ids():
     """Назва файла → ID на Диску. Під замком: шарди завантажуються в кілька потоків, і до 1.3 решта потоків
     бачила ще не заповнений перелік («Не знайдено stan_istoriia_NN.parquet»)."""
@@ -124,12 +168,9 @@ def folder_ids():
     with _ids_lock:
         if _ids is None:
             ids = dict(KNOWN)
-            r = subprocess.run(['curl', '-sS', '-L', '-m', '60', f'https://drive.google.com/embeddedfolderview?id={FOLDER}'],
-                               capture_output=True)
-            html = r.stdout.decode('utf-8', 'replace')
-            for m in re.finditer(r'/file/d/([A-Za-z0-9_-]+).*?flip-entry-title">([^<]+)', html, re.S):
-                ids[m.group(2).strip()] = m.group(1)
-            if r.returncode or len(ids) == len(KNOWN):
+            rc, found = list_folder(FOLDER)
+            ids.update(found)
+            if rc or not found:
                 print(f'УВАГА: перелік теки Диска {FOLDER} не отримано (мережа або доступ за посиланням) — '
                       'відомі лише файли показників суддів.', file=sys.stderr)
             _ids = ids
@@ -139,11 +180,18 @@ def folder_ids():
 def get(name, a):
     if a.dir and os.path.exists(os.path.join(a.dir, name)):
         return os.path.join(a.dir, name)
-    os.makedirs(a.kesh, exist_ok=True)
-    p = os.path.join(a.kesh, name)
+    fid = folder_ids().get(name)
+    # 1.8: кеш — окрема тека для кожної збірки індексу (поле zibrano в stan_indeks_meta.json); синхронізація NAS
+    # оновлює файли Диска під тим самим ID, тож старий кеш інакше віддавав би попередню версію. Теки старих збірок видаляються.
+    tag = 'idx_' + (re.sub(r'\W', '', meta(a).get('zibrano') or '') or 'bez_meta')
+    kd = os.path.join(a.kesh, tag)
+    os.makedirs(kd, exist_ok=True)
+    for old in os.listdir(a.kesh):
+        if old.startswith('idx_') and old != tag:
+            shutil.rmtree(os.path.join(a.kesh, old), ignore_errors=True)
+    p = os.path.join(kd, name)
     if os.path.exists(p) and os.path.getsize(p) > 0:
         return p
-    fid = folder_ids().get(name)
     if not fid:
         sys.exit(f'Не знайдено {name} у теці Диска {FOLDER}. Завантажте файл через конектор Google Drive '
                  f'(search_files → download_file_content) у теку й передайте --dir.')
@@ -189,16 +237,50 @@ COLS = ['snapshot_date', 'change', 'court_name', 'case_number', 'case_proc', 'ty
         'judges', 'stage_date', 'stage_name', 'cause_result', 'description', 'participants']
 
 
-def repo_rows(repo, case):
-    """Записи з архіву GitHub (жовтневий шар і щоденні файли) для справи."""
+def khvist_files(a):
+    """Тижневі прирости після кінця індексу з теки «хвоста» на Диску (1.8): (останній день, [шляхи])."""
+    fold = meta(a).get('khvist_folder')
+    if not fold:
+        return meta(a)['do'], []
+    rc, found = list_folder(fold)
+    out = []; last = meta(a)['do']
+    for name, fid in sorted(found.items()):
+        m = re.fullmatch(r'stan_zminy_(\d{4}-\d\d-\d\d)_(\d{4}-\d\d-\d\d)\.tsv\.xz', name)
+        if not m or m.group(2) <= meta(a)['do']:
+            continue
+        os.makedirs(a.kesh, exist_ok=True)
+        p = os.path.join(a.kesh, f'{fid}_{name}')
+        if not (os.path.exists(p) and os.path.getsize(p) > 0):
+            rc2 = subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '900', '-o', p + '.part',
+                                  f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t']).returncode
+            ok = False
+            if not rc2:
+                with open(p + '.part', 'rb') as fh:
+                    ok = fh.read(6) == b'\xfd7zXZ\x00'        # Диск замість файла може віддати сторінку
+            if not ok:
+                print(f'УВАГА: приріст {name} з Диска не завантажено — його дні не враховано.', file=sys.stderr)
+                continue
+            os.replace(p + '.part', p)
+        out.append(p); last = max(last, m.group(2))
+    return last, out
+
+
+def repo_rows(repo, case, after=None, files=None):
+    """Записи з архіву GitHub (жовтневий шар і щоденні файли) або з файлів приросту для справи; after — лише дні
+    після цієї дати (1.8: те, що вже є в індексі чи «хвості», не дублюється)."""
     import glob, lzma, csv, io
     k = key(case)
     out = []
-    files = sorted(glob.glob(os.path.join(repo, 'data', '*', '*', '*.tsv.xz')))
+    if files is None:
+        files = sorted(glob.glob(os.path.join(repo, 'data', '*', '*', '*.tsv.xz')))
+        if after:
+            files = [f for f in files if os.path.basename(f)[:10] > after]
     needle = (k.split('/')[1] if '/' in k else k)
     rec = re.compile(r'\d{4}-\d\d-\d\d\t')
 
     def take(row):
+        if after and (row.get('snapshot_date') or '') <= after:
+            return
         if key(re.sub(r'\s+', ' ', row.get('case_number', ''))) == k and row.get('stage_name'):
             out.append({c: row.get(c, '') for c in COLS})
     for f in files:
@@ -250,9 +332,14 @@ def cmd_sprava(a):
     con = duckdb.connect()
     q = f"select {', '.join(COLS)} from read_parquet('{f}') where k = ?"
     rows = [dict(zip(COLS, r)) for r in con.execute(q, [k]).fetchall()]
+    do = meta(a)['do']
+    kh_do, kh = khvist_files(a)
+    if kh:
+        rows += repo_rows(None, a.case, after=do, files=kh)
+        print(f'Додано тижневі прирости після індексу: {len(kh)} файл(и), до {fdate(kh_do)}')
     find_repo(a)
     if a.repo:
-        rows += repo_rows(a.repo, a.case)
+        rows += repo_rows(a.repo, a.case, after=kh_do)
     if a.sud:
         everywhere = sorted({r['court_name'] or '' for r in rows})
         rows = [r for r in rows if court_norm(a.sud) in court_norm(r['court_name'])]
@@ -359,8 +446,9 @@ def cmd_sprava(a):
               + (f', {last["cause_result"]}' if last['cause_result'] else ''))
     print('\n' + NOTE)
     if not a.repo:
-        print('Зміни за 01–29.10.2026 (в індексі за жовтень лише знімок на 30.10.2026) і після 30.10.2026 тут не враховано: '
-              'додайте --repo <клон stan-rozghliadu-arkhiv> або перевірте поточний файл data.gov.ua.')
+        print(f'Індекс охоплює зміни до {fdate(do)}' + (f', тижневі прирости — до {fdate(kh_do)}' if kh_do > do else '')
+              + '; пізніші зміни тут не враховано (оновлення індексу припинено 02.12.2026): поточний стан — potochni_dani.py '
+              '(поточний файл ДСА); день 01.12.2026 — --repo <клон stan-rozghliadu-arkhiv>.')
 
 
 # ---------- suddia / sud ----------
@@ -393,7 +481,9 @@ def cmd_suddia(a):
                  order by coalesce(a.intervaliv,0)+coalesce(a.rozghl_n,0) desc""", [c, j, vyd]).fetchdf()
             print('\nІнтервали між датами стадії «Призначено до судового розгляду» та тривалість (днів), суддя поряд із судом:')
             print(df.to_string(index=False))
-    print('\nПримітка: показники обчислено за змінами стану розгляду (01.2023–09.2026, для інтервалів і тривалості — до 30.10.2026); '
+    mt = meta(a)
+    print(f'\nПримітка: показники обчислено за змінами стану розгляду (01.2023–{mt["misiats_do"][5:7]}.{mt["misiats_do"][:4]}, '
+          f'для інтервалів і тривалості — до {fdate(mt["intervaly_do"])}); '
           'це непрямі дані про рух справ, а не офіційна статистика навантаження. «Розподілено» — провадження з записом '
           '«Призначено склад суду / Передано судді (в доповідь)» у місяці (охоплює й повторні розподіли). Інтервали — між '
           'датами стадії «Призначено до судового розгляду» (дні засідань або внесення запису): у даних є лише частина '

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Перебудова індексу історії «Стан розгляду справ» для stan_poshuk.py (додавання нових місячних файлів).
 
+Версія 1.3 (02.12.2026): --months приймає й тижневі файли приросту (stan_zminy_<день>_<день>.tsv.xz з stan_backfill.py
+tyzhden): проміжні файли названо за повною назвою, а не за місяцем (раніше другий файл того самого місяця пропускався);
+build пише stan_indeks_meta.json (період індексу, вхідні файли, тека «хвоста») — його читає stan_poshuk.py 1.8.
 Версія 1.2 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.1 (11.11.2026). Відтворює спосіб, яким 10.11.2026 зібрано індекс 01.2025–09.2026 + знімок 30.10.2026 (11.11.2026 — 01.2023–30.10.2026):
   ключ справи k = lower(номер без пробілів і кінцевого суфікса «-к», «-ц»…), шард = md5(k)[:8] % 32,
   у шарді записи відсортовано за k, судом, провадженням, видом, snapshot_date, stage_date.
@@ -13,13 +16,13 @@ perevir рахує записи нових місяців за .json поруч 
   stan_indeks.py zavantazh --folder <id теки Диска> --dir D [--mask stan_istoriia_]
         завантажити файли публічної теки Диска (доступ за посиланням) за назвами
   stan_indeks.py build --old 'D/stan_istoriia_*.parquet' --months 'O/stan_zminy_2023-*.tsv.xz' 'O/stan_zminy_2024-*.tsv.xz' \\
-        --out NEW --work TMP [--prodovzh] [--vid 2023-01-01 --misiats-do 2026-09 --intervaly-do 2026-10-30]
+        --out NEW --work TMP [--prodovzh] [--vid 2023-01-01 --misiats-do 2026-09 --intervaly-do 2026-10-30] [--khvist-folder ID]
         старі шарди + нові місячні файли → 32 нові шарди + stan_suddi_misiats.parquet + stan_suddi_intervaly.parquet
   stan_indeks.py perevir --dir NEW [--old 'D/stan_istoriia_*.parquet'] [--months ...] [--case "757/28368/24-к"]
         кількість записів (стара + нові = нова), дублікати row_hash, розміри шардів, приклад справи
 Автор: В'ячеслав Плескач
 """
-import argparse, glob, hashlib, os, re, shutil, subprocess, sys, time
+import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, time
 
 NSHARD = 32
 COLS = ['k', 'snapshot_date', 'change', 'court_name', 'case_number', 'case_proc', 'type', 'registration_date', 'judge',
@@ -97,7 +100,7 @@ def cmd_build(a):
     c = con_for(a.work)
     # 1. місячні .tsv.xz → parquet з ключем
     for f in months:
-        m = re.search(r'(\d{4}-\d\d)', os.path.basename(f)).group(1); dst = os.path.join(pq, f'{m}.parquet')
+        m = os.path.basename(f).replace('stan_zminy_', '').replace('.tsv.xz', ''); dst = os.path.join(pq, f'{m}.parquet')
         if os.path.exists(dst): continue
         tmp = os.path.join(a.work, f'tmp_{m}.tsv')
         subprocess.run(f'xz -dc -T2 "{f}" > "{tmp}"', shell=True, check=True)
@@ -170,6 +173,15 @@ def cmd_build(a):
         p = os.path.join(a.out, f + '.parquet'); say(f, g.execute(f"select count(*) from '{p}'").fetchall()[0][0], os.path.getsize(p) // 1024, 'КБ')
     g.close(); os.remove(db); shutil.rmtree(pq); shutil.rmtree(part, ignore_errors=True)
     shutil.rmtree(os.path.join(a.work, 'tmp_duck'), ignore_errors=True)
+    c2 = con_for(a.work)
+    lo, hi = c2.execute(f"select min(snapshot_date), max(snapshot_date) from read_parquet('{a.out}/stan_istoriia_*.parquet') "
+                        "where change<>'знімок'").fetchall()[0]
+    meta = {'vid': lo, 'do': hi, 'misiats_do': mdo, 'intervaly_do': ido, 'zibrano': time.strftime('%Y-%m-%d %H:%M'),
+            'stari_shardy': len(old), 'novi_faily': [os.path.basename(f) for f in months], 'khvist_folder': a.khvist_folder,
+            'skrypt': 'stan_indeks.py 1.3'}
+    json.dump(meta, open(os.path.join(a.out, 'stan_indeks_meta.json'), 'w'), ensure_ascii=False, indent=1)
+    say('meta', json.dumps(meta, ensure_ascii=False))
+    shutil.rmtree(os.path.join(a.work, 'tmp_duck'), ignore_errors=True)
     say('BUILD DONE', round((time.time() - t) / 60, 1), 'хв')
 
 
@@ -211,7 +223,7 @@ def main():
     p = sp.add_parser('build'); p.add_argument('--old', required=True); p.add_argument('--months', nargs='+', required=True)
     p.add_argument('--out', required=True); p.add_argument('--work', required=True)
     p.add_argument('--prodovzh', action='store_true'); p.add_argument('--vid', default='2023-01-01'); p.add_argument('--misiats-do', default='2026-09')
-    p.add_argument('--intervaly-do', default='2026-10-30')
+    p.add_argument('--intervaly-do', default='2026-10-30'); p.add_argument('--khvist-folder', dest='khvist_folder', default='')
     p = sp.add_parser('perevir'); p.add_argument('--dir', required=True); p.add_argument('--old'); p.add_argument('--months', nargs='*')
     p.add_argument('--case')
     a = ap.parse_args()
