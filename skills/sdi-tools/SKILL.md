@@ -51,4 +51,4 @@ cd /home/claude/sdi-tools && bash get.sh
 
 ## Оновлення скіла
 
-Джерело коду — репозиторій sdi-tools: скрипти, шаблони й CSV змінювати лише там (commit і push за правилами проєкту), разом зі зміною піднімати `version` у `.claude-plugin/plugin.json`. Після push користувач натискає «Check for updates» у Customize → Plugins. Копії скриптів з інших репозиторіїв (`edrsr_vybirka.py`) оновлює `bash skil/onovyty-kopii.sh`. Запасний шлях — ZIP скіла, який після push сам з'являється в Releases.
+Джерело коду — репозиторій sdi-tools: скрипти, шаблони й CSV змінювати лише там (commit і push за правилами проєкту), разом зі зміною піднімати `version` у `.claude-plugin/plugin.json`. Після push користувач натискає «Check for updates» у Customize → Plugins. Копії скриптів з інших репозиторіїв (`edrsr_vybirka.py`; скрипти скілів «npa-redaktsii» і «praktyka-vs-lpd» у теках `skills/…/scripts/` цього ж плагіна) оновлює `bash skil/onovyty-kopii.sh`. Запасний шлях — ZIP скіла, який після push сам з'являється в Releases.

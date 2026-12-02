@@ -6,7 +6,7 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: '17 4 * * *'   # щодня: чи не змінився edrsr.py в edrsr-tool
+    - cron: '17 4 * * *'   # щодня: чи не змінилися скрипти в репозиторіях-джерелах
 permissions:
   contents: write
 concurrency:
@@ -21,6 +21,18 @@ jobs:
         with:
           repository: viacheslavpleskach-cpu/edrsr-tool
           path: _edrsr-tool
+      - uses: actions/checkout@v4
+        with:
+          repository: viacheslavpleskach-cpu/npa-redaktsii
+          path: _npa-redaktsii
+          sparse-checkout: |
+            skrypty
+      - uses: actions/checkout@v4
+        with:
+          repository: viacheslavpleskach-cpu/case-law-supreme-court_lpd.court.gov.ua
+          path: _lpd
+          sparse-checkout: |
+            scripts
       - name: Зібрати ZIP
         run: bash skil/zibraty.sh "$RUNNER_TEMP/skil" "$GITHUB_WORKSPACE/_edrsr-tool"
       - name: Опублікувати, якщо вміст змінився
@@ -43,4 +55,4 @@ jobs:
             --title "Скіл sdi-tools, $(TZ=Europe/Kyiv date +%d.%m.%Y)" \
             --notes-file "$RUNNER_TEMP/skil/notes.md" --target "$GITHUB_SHA"
       - name: Чи не відстали копії скриптів з інших репозиторіїв
-        run: bash skil/onovyty-kopii.sh --perevirka "$GITHUB_WORKSPACE/_edrsr-tool"
+        run: bash skil/onovyty-kopii.sh --perevirka --edrsr "$GITHUB_WORKSPACE/_edrsr-tool" --npa "$GITHUB_WORKSPACE/_npa-redaktsii" --lpd "$GITHUB_WORKSPACE/_lpd"

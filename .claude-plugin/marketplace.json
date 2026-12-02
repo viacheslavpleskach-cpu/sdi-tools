@@ -1,6 +1,6 @@
 {
   "name": "sdi-tools",
-  "description": "Скіли проєкту СДІ зі скриптами: sdi-tools (скрипти, шаблони DOCX, довідкові CSV)",
+  "description": "Скіли проєкту СДІ зі скриптами: sdi-tools, npa-redaktsii, praktyka-vs-lpd",
   "owner": {
     "name": "В'ячеслав Плескач"
   },
@@ -8,7 +8,7 @@
     {
       "name": "sdi-tools",
       "source": "./",
-      "description": "Службовий скіл проєкту СДІ: скрипти, шаблони DOCX і довідкові CSV репозиторію sdi-tools. Використовувати, коли інший скіл чи документ посилається на файл sdi-tools або на «claude/…»."
+      "description": "Три скіли проєкту СДІ зі скриптами: sdi-tools (скрипти, шаблони DOCX і довідкові CSV репозиторію sdi-tools), npa-redaktsii (тексти НПА України та їхні редакції на дату) і praktyka-vs-lpd (практика Верховного Суду з бази lpd.court.gov.ua)."
     }
   ]
 }
