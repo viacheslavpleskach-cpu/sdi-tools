@@ -17,9 +17,9 @@ if [ -z "$EDRSR" ]; then
   EDRSR="$TMP/edrsr-tool"
 fi
 mkdir -p "$S" "$TMP/znimok"
-cp "$KORIN/skil/SKILL.md" "$S/"
-# знімок — лише закомічені файли, без теки skil і .github
-git -C "$KORIN" archive HEAD -- . ':(exclude)skil' ':(exclude).github' | tar -x -C "$TMP/znimok"
+cp "$KORIN/skills/$NAZVA/SKILL.md" "$S/"
+# знімок — лише закомічені файли, без службових тек skil, skills, .claude-plugin і .github
+git -C "$KORIN" archive HEAD -- . ':(exclude)skil' ':(exclude)skills' ':(exclude).claude-plugin' ':(exclude).github' | tar -x -C "$TMP/znimok"
 cp "$EDRSR/edrsr.py" "$TMP/znimok/edrsr_vybirka.py"
 EV="$(grep -o -m1 -E 'Версія [0-9]+(\.[0-9]+)+' "$EDRSR/edrsr.py" | cut -d' ' -f2)"
 ES="$(sha256sum "$EDRSR/edrsr.py" | cut -d' ' -f1)"

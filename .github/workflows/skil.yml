@@ -42,3 +42,5 @@ jobs:
           gh release create "$TAG" "$RUNNER_TEMP/skil/sdi-tools.zip" \
             --title "Скіл sdi-tools, $(TZ=Europe/Kyiv date +%d.%m.%Y)" \
             --notes-file "$RUNNER_TEMP/skil/notes.md" --target "$GITHUB_SHA"
+      - name: Чи не відстали копії скриптів з інших репозиторіїв
+        run: bash skil/onovyty-kopii.sh --perevirka "$GITHUB_WORKSPACE/_edrsr-tool"
