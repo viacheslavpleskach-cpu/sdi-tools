@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки «Case-law: all in one» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.1 (06.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.2 (06.12.2026).
 
 Джерела (лише загальнодоступні відомості):
   • Реєстр_рішень_ВРП.csv (цей репозиторій) — рішення Дисциплінарних палат по суті і рішення ВРП за скаргами на них;
     стовпці hcj, hcj_file — сторінка й файл акта на hcj.gov.ua (мають перевагу над переліками);
   • переліки актів ВРП 2017–2024 (data.gov.ua, набір 04ccf0ad) — повні назви й посилання на hcj.gov.ua;
-  • рішення ВРП з 23.11.2023 (data.gov.ua, набір 16a4fb23) — повніші назви (для ланцюжків);
+  • рішення ВРП з 23.11.2023 (data.gov.ua, набір 16a4fb23) — повніші назви (для ланцюжків), а рішення по суті, яких
+    немає в реєстрі (нові або пропущені), додаються з набору: назва, вид, результат за назвою, файл на hcj.gov.ua;
   • реєстр постанов ВП ВС (--vpvs, CSV) і, за наявності, тексти постанов з ЄДРСР (--vpvs-teksty, тека .txt від
-    edrsr.py texts) — для ланцюжка «рішення ВРП → постанова ВП ВС».
+    edrsr.py texts) — для ланцюжка «рішення ВРП → постанова ВП ВС»; для постанов без тексту в цьому запуску ланцюжок
+    береться з попереднього файлу (--poperedni), тож у планованому запуску досить текстів нових постанов.
 Правила: лише рішення по суті щодо суддів (без прокурорів); окремі думки — при основному рішенні; суддя — лише
 перша літера прізвища (ініціали лишаються), імен скаржників немає; повні ПІБ з наборів (votingTitle) не беруться.
 Перед записом скрипт перевіряє, що в даних немає жодного прізвища з назв файлів реєстру і жодного «Прізвище І.Б.».
 
-  python3 -I ua_dysc.py --vpvs <Реєстр_постанов_ВП_ВС.csv> [--vpvs-teksty <тека>] [--utochnennia ua/utochnennia.csv] --out ua/dani.json
+  python3 -I ua_dysc.py --vpvs <Реєстр_постанов_ВП_ВС.csv> [--vpvs-teksty <тека>] [--poperedni ua/dani.json]
+                        [--utochnennia ua/utochnennia.csv] [--bez-naboru] --out ua/dani.json
 """
 import argparse, csv, datetime as dt, glob, json, os, re, sys, types
 
@@ -93,6 +96,22 @@ def vyd(org, title):
     return "інше"
 
 
+def merit(org, title):
+    """Рішення по суті щодо судді (а не процесуальне чи щодо прокурора) — за назвою з набору 16a4fb23."""
+    t = title.lower()
+    if "прокурор" in t:
+        return False
+    if org == "ВРП":
+        return bool(re.match(r"про (залишення без змін|скасування|зміну|часткове скасування)[^.]{0,40}рішення[^.]{0,80}"
+                             r"дисциплінарної палати", t))
+    return bool(re.match(r"про (притягнення|відмову (у|в) притягнен)", t))
+
+
+REZ = {"притягнення": "притягнуто до відповідальності", "відмова у притягненні": "відмовлено у притягненні",
+       "залишено без змін": "рішення ДП залишено без змін", "скасовано": "рішення ДП скасовано",
+       "скасовано частково": "рішення ДП скасовано частково", "змінено": "рішення ДП змінено"}
+
+
 def kval(q):
     out = []
     for p in [x.strip() for x in (q or "").split(";") if x.strip()]:
@@ -106,6 +125,8 @@ def main():
     ap.add_argument("--vpvs", required=True, help="Реєстр_постанов_ВП_ВС.csv")
     ap.add_argument("--vpvs-teksty", default="", help="тека з текстами постанов (edrsr.py texts), для ланцюжків")
     ap.add_argument("--utochnennia", default="", help="CSV: id;pole;znachennia — ручні уточнення")
+    ap.add_argument("--poperedni", default="", help="попередній ua/dani.json: ланцюжки ВРП → ВП ВС для постанов без тексту")
+    ap.add_argument("--bez-naboru", action="store_true", help="не додавати рішень, яких немає в реєстрі, з набору 16a4fb23")
     ap.add_argument("--out", required=True)
     ap.add_argument("--onovyty", action="store_true", help="наново завантажити набори data.gov.ua")
     a = ap.parse_args()
@@ -119,7 +140,9 @@ def main():
         d = d.strftime("%Y-%m-%d") if hasattr(d, "strftime") else str(d or "")[:10]
         xl[(nnum(x.get("number")), d)] = x
     js = {}
-    for x in vod.load_json(na):
+    nabir = vod.load_json(na)
+    nabir_do = max((x["day"] for x in nabir), default="")      # останній день голосувань у наборі 16a4fb23
+    for x in nabir:
         k = (nnum(x["decisionNum"]), x["day"])
         if len(x.get("title") or "") > len((js.get(k) or {}).get("title") or ""):
             js[k] = x
@@ -174,6 +197,31 @@ def main():
             r["s"] = sud_iz(anon(full))
         if r["id"] not in rec:     # дублікат номера в реєстрі — лишаємо перший запис
             rec[r["id"]] = r
+    # рішення по суті з набору 16a4fb23, яких немає в реєстрі (нові після останнього поповнення або пропущені)
+    z_naboru = 0
+    if not a.bez_naboru:
+        v_reiestri = {nnum(r["n"]) for r in rec.values()} | {nnum(x["number"]) for x in reg}
+        for x in nabir:
+            t0 = re.sub(r"\s+", " ", x.get("title") or "").strip()
+            org = (x.get("org") or "").lower() if x.get("org") != "ВРП" else "ВРП"
+            n = nnum(x["decisionNum"])
+            if org not in ORG or org == "ВП ВС" or n in v_reiestri or not merit(org, t0):
+                continue
+            if f"/{'0' if org == 'ВРП' else org}/" not in x["decisionNum"]:     # номер суперечить органу — помилка набору
+                skip["номер не відповідає органу"] = skip.get("номер не відповідає органу", 0) + 1
+                continue
+            v_reiestri.add(n)
+            fl = [f for f in (x.get("texts") or []) if "_od" not in f]
+            r = {"id": f"{org}:{x['decisionNum']}", "o": org, "d": x["day"], "n": x["decisionNum"],
+                 "t": anon(t0), "s": sud_iz(anon(t0)), "v": vyd(org, t0), "rz": [REZ.get(vyd(org, t0), "")] if REZ.get(vyd(org, t0)) else [],
+                 "kv": [], "tm": [], "hcj": "", "hcjf": f"https://hcj.gov.ua/sites/default/files/field/file/{fl[0]}" if fl else "",
+                 "od": [], "_full": t0}
+            if org == "ВРП":
+                m = NUMRX.search(t0)
+                r["_dp"] = m[1] if m and "дп" in m[1] else ""
+            rec[r["id"]] = r
+            z_naboru += 1
+
     # окремі думки — до основного рішення (за номером)
     by_num = {}
     for r in rec.values():
@@ -209,6 +257,10 @@ def main():
             m = re.search(r"(\d{6,})", os.path.basename(p))
             if m:
                 teksty[m[1]] = open(p, encoding="utf-8", errors="ignore").read()
+    prev = {}
+    if a.poperedni and os.path.exists(a.poperedni):
+        prev = {r["id"]: r for r in json.load(open(a.poperedni, encoding="utf-8")).get("rishennia", [])}
+    z_poperednogo = 0
     vrp_by_num = {nnum(r["n"]): r for r in rec.values() if r["o"] == "ВРП"}
     dp_any = {nnum(r["n"]): r for r in rec.values() if r["o"] != "ВРП"}
     chains_vp = 0
@@ -235,6 +287,12 @@ def main():
                     v = dp_any.get(nnum(n))
                     if v:
                         r["dpx"] = v["id"]; v.setdefault("vpx", []).append(r["id"]); break
+        elif prev.get(r["id"]):      # тексту в цьому запуску немає — ланцюжок із попереднього файлу
+            old = prev[r["id"]]
+            if old.get("vrp") in rec:
+                r["vrp"] = old["vrp"]; rec[old["vrp"]]["vp"] = r["id"]; chains_vp += 1; z_poperednogo += 1
+            elif old.get("dpx") in rec:
+                r["dpx"] = old["dpx"]; rec[old["dpx"]].setdefault("vpx", []).append(r["id"]); z_poperednogo += 1
         rec[r["id"]] = r
 
     # ручні уточнення
@@ -265,12 +323,14 @@ def main():
 
     meta = {"onovleno": dt.date.today().isoformat(), "temy": TEMY, "orhany": ORG,
             "kilkist": {o: sum(1 for r in out if r["o"] == o) for o in ORG},
-            "dzherela": "Реєстр рішень ВРП; переліки актів ВРП 2017–2024 і рішення ВРП з 23.11.2023 (data.gov.ua); реєстр постанов ВП ВС; ЄДРСР"}
+            "dzherela": "Реєстр рішень ВРП; переліки актів ВРП 2017–2024 і рішення ВРП з 23.11.2023 (data.gov.ua); реєстр постанов ВП ВС; ЄДРСР",
+            "nabir": nabir_do}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump({"meta": meta, "rishennia": out}, f, ensure_ascii=False, separators=(",", ":"))
     print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; "
-          f"ланцюжки ДП→ВРП: {chains_dp}; ВРП→ВП ВС: {chains_vp}; з посиланням hcj.gov.ua: {sum(1 for r in out if r.get('hcj'))}")
+          f"ланцюжки ДП→ВРП: {chains_dp}; ВРП→ВП ВС: {chains_vp}; ланцюжків ВП ВС з попереднього файлу: {z_poperednogo}; "
+          f"з посиланням hcj.gov.ua: {sum(1 for r in out if r.get('hcj') or r.get('hcjf'))}; додано з набору 16a4fb23: {z_naboru}")
 
 
 if __name__ == "__main__":
