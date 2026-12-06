@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки «Case-law: all in one» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.4 (06.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.5 (07.12.2026).
 
 Джерела (лише загальнодоступні відомості):
   • Реєстр_рішень_ВРП.csv (цей репозиторій) — рішення Дисциплінарних палат по суті і рішення ВРП за скаргами на них;
@@ -132,6 +132,22 @@ def sud_naz(g):
         out.append(x)
     n = " ".join(out)
     return n[:1].upper() + n[1:]
+
+
+def sud_rod(n):
+    """Назва суду з називного в родовий («Печерський районний суд міста Києва» → «Печерського районного суду міста Києва»)."""
+    out, done = [], False
+    for x in n.split():
+        if not done:
+            lo = x.lower()
+            if lo == "суд":
+                x = x + "у"; done = True
+            elif lo.endswith("ій"):
+                x = x[:-2] + "ього"
+            elif lo.endswith("ий"):
+                x = x[:-2] + "ого"
+        out.append(x)
+    return " ".join(out)
 
 
 def rezultat(r):
@@ -381,6 +397,13 @@ def main():
                 for k in ("stj", "poz", "rez"):
                     if x.get(k):
                         rec[i][k] = x[k]
+                if x.get("dpn") and rec[i]["o"] == "ВРП" and not rec[i].get("dp"):     # ДП з тексту рішення ВРП
+                    dpr = next((q for q in rec.values() if q["o"] in ("1дп", "2дп", "3дп") and nnum(q["n"]) == nnum(x["dpn"])), None)
+                    if dpr:
+                        rec[i]["dp"] = dpr["id"]; rec[i]["dpn"] = x["dpn"]
+                        dpr.setdefault("vrp", [])
+                        if i not in dpr["vrp"]:
+                            dpr["vrp"].append(i)
                 if x.get("t") and rec[i]["o"] != "ВП ВС":       # повна назва з тексту рішення (знеособлена)
                     rec[i]["t"] = x["t"]
                     sd = sud_naz(sud_iz(x["t"]))
@@ -410,6 +433,90 @@ def main():
 
     for r in rec.values():
         r["rs"] = rezultat(r)
+
+    # назви постанов ВП ВС: суд і область з великої літери, «особа_1» → суддя з рішення ВРП чи ДП за ланцюжком
+    sudy_rod = set()
+    sp0 = os.path.join(HERE, "Суди_ЄДР.csv")
+    if os.path.exists(sp0):
+        for x in csv.DictReader(open(sp0, encoding="utf-8-sig"), delimiter=";"):
+            nz = x["назва"].strip()
+            if nz and not any(w.isupper() and len(w) > 3 for w in nz.split()):   # назви великими літерами — пропустити
+                sudy_rod.add(sud_rod(nz))
+    for r in rec.values():
+        if r["o"] != "ВП ВС" and r.get("t"):
+            g = sud_iz(r["t"])
+            if g:
+                sudy_rod.add(g[:1].upper() + g[1:])
+    sudy_rod = sorted(sudy_rod, key=len, reverse=True)
+    vp_tit = 0
+    for r in rec.values():
+        if r["o"] != "ВП ВС":
+            continue
+        t0 = r.get("t", "")
+        dzh = rec.get(r.get("vrp") or "") or rec.get(r.get("dpx") or "")
+        if dzh and dzh.get("dp") and rec.get(dzh["dp"]):
+            dzh = rec[dzh["dp"]]           # у рішенні ДП суддя названий напевно
+        t0 = t0.replace("`", "’").replace("'", "’")
+        t0 = re.sub(r"(районного|міського|міськрайонного|окружного|апеляційного)(суду)", r"\1 \2", t0)
+        t0 = re.sub(r"(суду)(?=[а-яіїєґ])", r"\1 ", t0)
+        t0 = re.sub(r"(ської|цької|зької|ької)(області)", r"\1 \2", t0)
+        t0 = re.sub(r"\bдо(дисциплінарної)", r"до \1", t0)
+        t0 = re.sub(r"\bсудді(?!в\b|вськ)(?=[а-яіїєґ])", "судді ", t0)
+        t0 = re.sub(r"(маріуполя|києва|одеси|харкова|львова|дніпра)(?=[а-яіїєґ])", r"\1 ", t0)
+        for g in sudy_rod:                  # усі згадки судів, від найдовших назв
+            g = g.replace("'", "’")
+            if g.lower() in t0.lower() and g not in t0:
+                t0 = re.sub(r"(?<![\w’-])" + re.escape(g), g.replace("\\", "\\\\"), t0, flags=re.I)
+        # що лишилося малими: суд після «судді», область, місто
+        t0 = re.sub(r"(судд(?:і|ів)\s+)([а-яіїєґ])", lambda m: m[1] + m[2].upper(), t0)
+        t0 = re.sub(r"\b([а-яіїєґ][а-яіїєґ’-]+(?:ської|цької|зької|ької))(\s+області)", lambda m: m[1][:1].upper() + m[1][1:] + m[2], t0)
+        t0 = re.sub(r"(міста\s+)([а-яіїєґ])", lambda m: m[1] + m[2].upper(), t0)
+        if dzh and len(re.findall(r"особа_\d+", t0, re.I)) == 1:
+            m = re.search(rf"\bсудд(?:і|ю)\s+.+?\s([{U}]\.\s(?:\([{U}]\.\)\s)?[{U}]\.[{U}]\.)", dzh["t"])
+            if m:
+                t0 = re.sub(r"особа_\d+", m[1], t0, flags=re.I)
+        t0 = re.sub(rf"\bсудді(?=[{U}])", "судді ", t0)
+        t0 = re.sub(rf"(області|суду)(?=[{U}])", r"\1 ", t0)
+        t0 = re.sub(r"(особа_\d+)(?=[а-яіїєґ])", r"\1 ", t0)
+        t0 = re.sub(rf"([а-яіїєґ])([{U}]\.)", r"\1 \2", t0)
+        t0 = re.sub(r"(\bм\.\s+)([а-яіїєґ])", lambda m: m[1] + m[2].upper(), t0)
+        t0 = re.sub(r"\s*\bособа_\d+(?:,\s*особа_\d+)*", "", t0, flags=re.I)   # суддю не встановлено за ланцюжком — без позначки
+        if t0 and t0 != r.get("t"):
+            r["t"] = t0; vp_tit += 1
+        if not r.get("s") and dzh and dzh.get("s"):
+            r["s"] = dzh["s"]
+
+    # повна історія справи: усі пов'язані рішення (ДП → ВРП → ВП ВС → ВРП повторно → …)
+    par = {}
+    def kor(x):
+        while par.setdefault(x, x) != x:
+            par[x] = par[par[x]]; x = par[x]
+        return x
+    for r in rec.values():
+        for k in ("dp", "vp", "dpx", "vrp", "vpx"):
+            v = r.get(k)
+            for j in (v if isinstance(v, list) else [v] if v else []):
+                if j in rec:
+                    par[kor(r["id"])] = kor(j)
+    for r in prev.values():          # зв'язки, встановлені раніше (з текстів, яких у цьому запуску немає)
+        ids = [i for i in r.get("lan") or [] if i in rec]
+        for i in ids[1:]:
+            par[kor(i)] = kor(ids[0])
+    grupy = {}
+    for i in rec:
+        grupy.setdefault(kor(i), []).append(i)
+    povt = 0
+    for ids in grupy.values():
+        if len(ids) < 2:
+            continue
+        ids.sort(key=lambda i: (rec[i].get("d", ""), {"1дп": 0, "2дп": 0, "3дп": 0, "ВРП": 1, "ВП ВС": 2}[rec[i]["o"]]))
+        skas = [rec[i]["d"] for i in ids if rec[i]["o"] == "ВП ВС" and str(rec[i].get("dv", "")).startswith(("скасовано", "ухвалу скасовано"))]
+        p = any(rec[i]["o"] == "ВРП" and rec[i].get("d", "") > min(skas) for i in ids) if skas else False
+        povt += p
+        for i in ids:
+            rec[i]["lan"] = ids
+            if p:
+                rec[i]["povt"] = 1
 
     out = []
     for r in sorted(rec.values(), key=lambda r: (r["d"], r["id"]), reverse=True):
@@ -441,7 +548,7 @@ def main():
     print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; "
           f"ланцюжки ДП→ВРП: {chains_dp}; ВРП→ВП ВС: {chains_vp}; ланцюжків ВП ВС з попереднього файлу: {z_poperednogo}; "
           f"з посиланням hcj.gov.ua: {sum(1 for r in out if r.get('hcj') or r.get('hcjf'))}; додано з набору 16a4fb23: {z_naboru}; "
-          f"назв ВРП, складених за рішенням ДП: {tit_dp}; обрізаних назв: {sum(1 for r in out if r.get('t', '').endswith('…'))}")
+          f"назв ВП ВС уточнено: {vp_tit}; справ із повторним розглядом після скасування ВП ВС: {povt}; назв ВРП, складених за рішенням ДП: {tit_dp}; обрізаних назв: {sum(1 for r in out if r.get('t', '').endswith('…'))}")
 
 
 if __name__ == "__main__":

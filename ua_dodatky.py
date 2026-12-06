@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки «Case-law: all in one» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.1 (06.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.2 (07.12.2026).
 
 ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}}; ua_dysc.py (--dodatky) додає ці поля до записів.
   stj — дисциплінарні стягнення з резолютивної частини рішень ДП і ВРП (скриптом, без моделі);
   poz — ключові позиції ВП ВС з індексу практики (жирні тези розділів 1–7 і таблиця розділу 10, з пунктами постанов);
   t   — повна назва рішення з його тексту, знеособлена (прізвище судді — першою літерою), замість обрізаної в реєстрі;
+  dpn — для рішення ВРП: номер рішення ДП, яке переглядалося (перший у вступній частині тексту), — для ланцюжка;
   rez — короткий зміст рішення (пишуть заплановані завдання за Інструкцією резюме; цей скрипт поле лише зберігає).
 
   python3 -I ua_dodatky.py stjahnennia --dani ua/dani.json --dodatky ua/dodatky.json [--teksty <тека кешу>] [--usi]
@@ -72,6 +73,14 @@ def nazva(t):
         if re.match(r"\s*(?:Вища рада правосуддя|(?:Перша|Друга|Третя) Дисциплінарна палата)[, ]", l):
             break           # почалася вступна частина — назви в шапці немає
     return ""
+
+
+def dp_nomer(r, t):
+    """Для рішення ВРП — номер рішення Дисциплінарної палати, яке переглядалося (перший у вступній частині)."""
+    if r["o"] != "ВРП":
+        return ""
+    m = re.search(r"№\s*(\d{1,5}/[123]дп/15-\d{2})", t[:5000].replace("\xa0", " "))
+    return m[1] if m else ""
 
 
 def pozytsii(md):
@@ -161,6 +170,9 @@ def cmd_stjahnennia(a):
         nz = nazva(t)
         if nz:
             dod[r["id"]]["t"] = nz
+        dn = dp_nomer(r, t)
+        if dn:
+            dod[r["id"]]["dpn"] = dn
         nove += 1
         if not s and r.get("v") == "притягнення":
             bez.append(r["id"])
@@ -178,9 +190,13 @@ def cmd_nazvy(a):
         p = os.path.join(a.teksty, fid + ".txt") if fid else ""
         if r["o"] == "ВП ВС" or not p or not os.path.exists(p):
             continue
-        nz = nazva(open(p, encoding="utf-8", errors="ignore").read())
+        t = open(p, encoding="utf-8", errors="ignore").read()
+        nz = nazva(t)
         if nz:
             dod.setdefault(r["id"], {})["t"] = nz; n += 1
+        dn = dp_nomer(r, t)
+        if dn:
+            dod.setdefault(r["id"], {})["dpn"] = dn
     save(a.dodatky, dod)
     print(f"назви з текстів: {n}")
 
