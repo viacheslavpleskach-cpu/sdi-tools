@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки «Case-law: all in one» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (06.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.1 (06.12.2026).
 
 ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}}; ua_dysc.py (--dodatky) додає ці поля до записів.
   stj — дисциплінарні стягнення з резолютивної частини рішень ДП і ВРП (скриптом, без моделі);
   poz — ключові позиції ВП ВС з індексу практики (жирні тези розділів 1–7 і таблиця розділу 10, з пунктами постанов);
+  t   — повна назва рішення з його тексту, знеособлена (прізвище судді — першою літерою), замість обрізаної в реєстрі;
   rez — короткий зміст рішення (пишуть заплановані завдання за Інструкцією резюме; цей скрипт поле лише зберігає).
 
   python3 -I ua_dodatky.py stjahnennia --dani ua/dani.json --dodatky ua/dodatky.json [--teksty <тека кешу>] [--usi]
       тексти — файли рішень на Диску (поле dr запису; тека доступна за посиланням), перетворення — LibreOffice (soffice);
       без --usi опрацьовує лише записи ДП і ВРП без поля stj у dodatky (рішення ДП про відмову в притягненні — пропускає).
+  python3 -I ua_dodatky.py nazvy --dani ua/dani.json --dodatky ua/dodatky.json   (назви з уже завантажених текстів)
   python3 -I ua_dodatky.py pozytsii --dani ua/dani.json --dodatky ua/dodatky.json --indeks <Індекс_практики_ВП_ВС.md>
   python3 -I ua_dodatky.py tekst --dani ua/dani.json --id <id> [--teksty <тека>]   (текст рішення для резюме)
 """
 import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 NUM = {"один": 1, "одного": 1, "два": 2, "двох": 2, "три": 3, "трьох": 3, "чотири": 4, "чотирьох": 4,
        "п'ять": 5, "п’ять": 5, "п'яти": 5, "п’яти": 5, "шість": 6, "шести": 6}
@@ -50,6 +54,24 @@ def stjahnennia(t):
         if k and k not in out:
             out.append(k)
     return out
+
+
+def nazva(t):
+    """Назва рішення («Про …») з шапки тексту, знеособлена; порожньо, якщо в шапці назви немає."""
+    import ua_dysc
+    lines = t[:4000].replace("\xa0", " ").splitlines()
+    for i, l in enumerate(lines):
+        if re.match(r"\s*Про\s", l):
+            out = [l.strip()]
+            for x in lines[i + 1:]:
+                if not x.strip() or re.match(r"\s*(?:Перша|Друга|Третя|Вища|Велика)\s", x):
+                    break
+                out.append(x.strip())
+            n = re.sub(r"\s+", " ", " ".join(out)).strip().rstrip(".")
+            return ua_dysc.anon(n) if len(n) > 25 else ""
+        if re.match(r"\s*(?:Вища рада правосуддя|(?:Перша|Друга|Третя) Дисциплінарна палата)[, ]", l):
+            break           # почалася вступна частина — назви в шапці немає
+    return ""
 
 
 def pozytsii(md):
@@ -136,12 +158,31 @@ def cmd_stjahnennia(a):
             bez_tekstu.append(r["id"]); continue
         s = stjahnennia(t)
         dod.setdefault(r["id"], {})["stj"] = s
+        nz = nazva(t)
+        if nz:
+            dod[r["id"]]["t"] = nz
         nove += 1
         if not s and r.get("v") == "притягнення":
             bez.append(r["id"])
     save(a.dodatky, dod)
     print(f"стягнення: опрацьовано {nove}; рішень про притягнення без стягнення в резолютивній частині: {len(bez)} {bez[:10]}; "
           f"без тексту (немає файлу на Диску): {len(bez_tekstu)} {bez_tekstu[:10]}")
+
+
+def cmd_nazvy(a):
+    recs = load(a.dani, {}).get("rishennia", [])
+    dod = load(a.dodatky, {})
+    n = 0
+    for r in recs:
+        fid = drive_id(r)
+        p = os.path.join(a.teksty, fid + ".txt") if fid else ""
+        if r["o"] == "ВП ВС" or not p or not os.path.exists(p):
+            continue
+        nz = nazva(open(p, encoding="utf-8", errors="ignore").read())
+        if nz:
+            dod.setdefault(r["id"], {})["t"] = nz; n += 1
+    save(a.dodatky, dod)
+    print(f"назви з текстів: {n}")
 
 
 def cmd_pozytsii(a):
@@ -176,7 +217,7 @@ def cmd_tekst(a):
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("stjahnennia", "pozytsii", "tekst"):
+    for n in ("stjahnennia", "nazvy", "pozytsii", "tekst"):
         p = sp.add_parser(n)
         p.add_argument("--dani", required=True)
         p.add_argument("--teksty", default=os.path.expanduser("~/.cache/ua_teksty"))
@@ -186,7 +227,7 @@ def main():
     sp.choices["pozytsii"].add_argument("--indeks", required=True)
     sp.choices["tekst"].add_argument("--id", required=True)
     a = ap.parse_args()
-    {"stjahnennia": cmd_stjahnennia, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst}[a.cmd](a)
+    {"stjahnennia": cmd_stjahnennia, "nazvy": cmd_nazvy, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst}[a.cmd](a)
 
 
 if __name__ == "__main__":
