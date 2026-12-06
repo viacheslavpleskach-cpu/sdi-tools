@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки «Case-law: all in one» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (06.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.1 (06.12.2026).
 
 Джерела (лише загальнодоступні відомості):
   • Реєстр_рішень_ВРП.csv (цей репозиторій) — рішення Дисциплінарних палат по суті і рішення ВРП за скаргами на них;
+    стовпці hcj, hcj_file — сторінка й файл акта на hcj.gov.ua (мають перевагу над переліками);
   • переліки актів ВРП 2017–2024 (data.gov.ua, набір 04ccf0ad) — повні назви й посилання на hcj.gov.ua;
   • рішення ВРП з 23.11.2023 (data.gov.ua, набір 16a4fb23) — повніші назви (для ланцюжків);
   • реєстр постанов ВП ВС (--vpvs, CSV) і, за наявності, тексти постанов з ЄДРСР (--vpvs-teksty, тека .txt від
@@ -161,7 +162,9 @@ def main():
             "s": sud_iz(anon(full)) if org != "ВРП" else "",
             "v": vyd(org, full), "rz": list(dict.fromkeys(re.sub(r"^ВРП:\s*", "", p.strip()) for p in (x.get("result") or "").split(";") if p.strip())),
             "kv": kval(x.get("qual_106")), "tm": (x.get("topics") or "").split(),
-            "hcj": str(xx.get("url") or ""), "hcjf": str(xx.get("link") or ""),
+            # посилання на hcj.gov.ua: стовпці реєстру (hcj, hcj_file), інакше — переліки 2017–2024
+            "hcj": x.get("hcj") or str(xx.get("url") or ""),
+            "hcjf": x.get("hcj_file") or str(xx.get("link") or ""),
             "dr": f"https://drive.google.com/file/d/{x['id']}/view" if x.get("id") else "",
             "od": [], "_full": full,
         }
