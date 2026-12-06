@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки «Case-law: all in one» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.2 (07.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.3 (07.12.2026).
 
 ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}}; ua_dysc.py (--dodatky) додає ці поля до записів.
   stj — дисциплінарні стягнення з резолютивної частини рішень ДП і ВРП (скриптом, без моделі);
@@ -15,6 +15,10 @@ ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}
       без --usi опрацьовує лише записи ДП і ВРП без поля stj у dodatky (рішення ДП про відмову в притягненні — пропускає).
   python3 -I ua_dodatky.py nazvy --dani ua/dani.json --dodatky ua/dodatky.json   (назви з уже завантажених текстів)
   python3 -I ua_dodatky.py pozytsii --dani ua/dani.json --dodatky ua/dodatky.json --indeks <Індекс_практики_ВП_ВС.md>
+  python3 -I ua_dodatky.py dajdzhest --zapysy /tmp/vpvs/zapysy.json --hub <клон сайту>
+      записи дайджесту ВП ВС (завдання «Українська дисциплінарна практика і ВП ВС», PROMT.md) → <hub>/vpvs/dajdzhest.json
+      (розділ «Нові постанови ВП ВС» на вкладці «Практика Верховного Суду») і, для справ 990SCGC, резюме в <hub>/ua/dodatky.json;
+      запис: {doc_id, case, provadzhennia, date, oprylyudneno, grupa, vyd, sut, rezultat, rez, vidstup}
   python3 -I ua_dodatky.py tekst --dani ua/dani.json --id <id> [--teksty <тека>]   (текст рішення для резюме)
 """
 import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
@@ -222,6 +226,54 @@ def cmd_pozytsii(a):
     print(f"позиції ВП ВС: {n} постанов із позиціями з індексу")
 
 
+YUR = {"scgc": "статус суддів (дисциплінарні справи)", "adm": "адміністративна", "civ": "цивільна", "gosp": "господарська",
+       "krym": "кримінальна", "inshe": "інша"}
+
+
+def iso_d(s):
+    m = re.match(r"(\d{2})\.(\d{2})\.(\d{4})", s or "")
+    return f"{m[3]}-{m[2]}-{m[1]}" if m else (s or "")[:10]
+
+
+def cmd_dajdzhest(a):
+    zap = load(a.zapysy, [])
+    if not isinstance(zap, list):
+        sys.exit("zapysy.json: очікується список записів")
+    dp = os.path.join(a.hub, "vpvs", "dajdzhest.json")
+    dj = load(dp, {"meta": {}, "p": []})
+    by = {x["i"]: x for x in dj.get("p", [])}
+    dod_p = os.path.join(a.hub, "ua", "dodatky.json")
+    dod = load(dod_p, {})
+    novi, ua_rez, propusk = 0, 0, []
+    for z in zap:
+        if not z.get("doc_id") or not z.get("rez") or z.get("vyd") == "окрема думка":
+            propusk.append(z.get("doc_id", "?")); continue
+        case = re.sub(r"(?i)990s[cс]g[cс]", "990SCGC", z.get("case", "")).strip()
+        d = iso_d(z.get("date", ""))
+        rec = {"i": "dg" + str(z["doc_id"]), "dg": 1, "r": 6, "s": "Велика Палата", "y": YUR.get(z.get("grupa"), z.get("grupa", "")),
+               "t": "", "h": [], "rb": [], "c": "містить відступ" if z.get("vidstup") else "чинна", "d": d, "ms": case,
+               "n": z.get("sut", "").strip(), "x": z["rez"].strip(), "rz": z.get("rezultat", "").strip(),
+               "op": iso_d(z.get("oprylyudneno", "")), "vr": z.get("vyd", ""),
+               "ds": [[case, d, z.get("provadzhennia", ""), "постанова", str(z["doc_id"])]]}
+        if rec["i"] not in by:
+            novi += 1
+        by[rec["i"]] = rec
+        if z.get("grupa") == "scgc" and z.get("vyd") == "повна постанова":
+            uid = f"ВП ВС:{case}:{d}"
+            if not dod.get(uid, {}).get("rez"):
+                dod.setdefault(uid, {})["rez"] = z["rez"].strip(); ua_rez += 1
+    dj["p"] = sorted(by.values(), key=lambda x: (x["d"], x["i"]), reverse=True)
+    dj["meta"] = {"onovleno": __import__("datetime").date.today().isoformat(), "kilkist": len(dj["p"]),
+                  "dzherelo": "дайджест нових постанов Великої Палати ВС за ЄДРСР; короткий зміст — автоматизований"}
+    os.makedirs(os.path.dirname(dp), exist_ok=True)
+    with open(dp, "w", encoding="utf-8") as f:
+        json.dump(dj, f, ensure_ascii=False, separators=(",", ":"))
+    if ua_rez:
+        save(dod_p, dod)
+    print(f"дайджест ВП ВС: нових записів {novi}, усього {len(dj['p'])}; резюме для української вкладки: {ua_rez}; "
+          f"пропущено (без резюме чи окрема думка): {len(propusk)}")
+
+
 def cmd_tekst(a):
     r = next((x for x in load(a.dani, {}).get("rishennia", []) if x["id"] == a.id), None)
     if not r:
@@ -233,6 +285,9 @@ def cmd_tekst(a):
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
+    pd = sp.add_parser("dajdzhest")
+    pd.add_argument("--zapysy", required=True)
+    pd.add_argument("--hub", required=True)
     for n in ("stjahnennia", "nazvy", "pozytsii", "tekst"):
         p = sp.add_parser(n)
         p.add_argument("--dani", required=True)
@@ -243,7 +298,8 @@ def main():
     sp.choices["pozytsii"].add_argument("--indeks", required=True)
     sp.choices["tekst"].add_argument("--id", required=True)
     a = ap.parse_args()
-    {"stjahnennia": cmd_stjahnennia, "nazvy": cmd_nazvy, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst}[a.cmd](a)
+    {"stjahnennia": cmd_stjahnennia, "nazvy": cmd_nazvy, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst,
+     "dajdzhest": cmd_dajdzhest}[a.cmd](a)
 
 
 if __name__ == "__main__":
