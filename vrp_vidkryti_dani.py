@@ -2,7 +2,9 @@
 """Відкриті дані Вищої ради правосуддя на data.gov.ua: попередні скарги скаржника чи щодо судді, склад
 Дисциплінарної палати на дату, звірка «Реєстру_рішень_ВРП.csv», пошук у текстах актів, одноосібні акти.
 
-Автор: В'ячеслав Плескач. Версія 1.3 (01.12.2026): кеш ~/.cache/vrp_od безпечний для одночасних запусків — завантаження, розпаковування й запис метаданих ідуть під файловим замком (fcntl.flock, <ресурс>.lock), після замка наявність файла перевіряється ще раз, тимчасові файли мають унікальні назви (.part.<pid>); раніше паралельні картки справи падали з FileNotFoundError на os.replace(….part). Версія 1.2 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.1 (27.11.2026): `zvirka` звіряє також «номер без суфікса + дата», тож описки в номерах
+Автор: В'ячеслав Плескач. Версія 1.4 (06.12.2026): архів текстів розпаковується через bezpechne_rozpakuvannia.py —
+перевірка шляхів і символічних посилань, ліміти 20 ГБ і 500 000 файлів, коефіцієнт стиснення, вільне місце
+(зовнішній аудит, № 22). Версія 1.3 (01.12.2026): кеш ~/.cache/vrp_od безпечний для одночасних запусків — завантаження, розпаковування й запис метаданих ідуть під файловим замком (fcntl.flock, <ресурс>.lock), після замка наявність файла перевіряється ще раз, тимчасові файли мають унікальні назви (.part.<pid>); раніше паралельні картки справи падали з FileNotFoundError на os.replace(….part). Версія 1.2 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.1 (27.11.2026): `zvirka` звіряє також «номер без суфікса + дата», тож описки в номерах
 (1175/0/15-19 замість 15-18) не дають хибних пропусків. 1.0 (27.11.2026) — перша версія.
 
 Набори (розпорядник — ВРП; дзеркала на сайті ДСА немає):
@@ -45,6 +47,11 @@
 сайт недоступний — помилка TLS-сертифіката, обходити не можна) або в «Реєстрі_рішень_ВРП.csv».
 """
 import argparse, collections, contextlib, csv, datetime as dt, fcntl, glob, json, os, re, shutil, subprocess, sys, time, zipfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # під python3 -I тека скрипта не в sys.path
+import bezpechne_rozpakuvannia as br
+
+LIMIT_OBSIAH = 20 * br.GiB   # архіви текстів актів ВРП
+LIMIT_FAILIV = 500_000
 
 PKG = {'rishennia': '16a4fb23-e65d-4a4a-956d-32f5f2d14dd4', 'akty': '04ccf0ad-c7e5-4e13-99f5-1b08498d1255'}
 CACHE = os.path.expanduser('~/.cache/vrp_od')
@@ -249,20 +256,11 @@ def unpack(path, d, r):
     say(f'Розпаковую {os.path.basename(path)} (один раз, ~1–3 хв)…')
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
-    with open(path, 'rb') as f:
-        sig = f.read(6)
-    if sig.startswith(b'7z\xbc\xaf'):
-        try:
-            import py7zr
-        except ImportError:
-            sys.exit('Немає пакета «py7zr». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages "py7zr>=1.1.4")')
-        v = tuple(int(x) for x in re.findall(r'\d+', py7zr.__version__)[:3])
-        if v < (1, 1, 4):   # CVE-2026-23879 (виправлено в 1.1.3) і неповне виправлення symlink-ланцюжків (1.1.4)
-            sys.exit(f'py7zr {py7zr.__version__} має відомі вразливості розпакування; потрібна версія 1.1.4 або новіша: bash get.sh')
-        with py7zr.SevenZipFile(path) as z:
-            z.extractall(d)
-    else:
-        zipfile.ZipFile(path).extractall(d)
+    try:
+        n, obsiah = br.rozpakuvaty(path, d, maks_obsiah=LIMIT_OBSIAH, maks_failiv=LIMIT_FAILIV)
+    except br.PomylkaArkhivu as e:
+        shutil.rmtree(d, ignore_errors=True)
+        sys.exit(f'Архів {os.path.basename(path)} не розпаковано: {e}')
     open(os.path.join(d, '.ok'), 'w').write(r.get('last_modified') or '')
 
 

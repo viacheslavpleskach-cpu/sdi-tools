@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Збирає DOCX висновку на скаргу на рішення Дисциплінарної палати ВРП і файлу рекомендацій до розділу IV.
 
+Версія 1.2 (06.12.2026): шаблон DOCX розпаковується через bezpechne_rozpakuvannia.py (зовнішній аудит, № 22).
 Версія 1.1 (20.11.2026): дата без --date — з поточним роком. Автор у властивостях документа — «В'ячеслав Плескач».
 
 Використання:
@@ -26,6 +27,8 @@ abstractNumId=5 для маркованих переліків).
 Апостроф ' -> ’, нерозривні пробіли після «№», «від» перед датою, між прізвищем та ініціалами — автоматично.
 """
 import os, re, shutil, sys, tempfile, zipfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # під python3 -I тека скрипта не в sys.path
+import bezpechne_rozpakuvannia as br
 from xml.sax.saxutils import escape
 
 NB = ' '
@@ -119,8 +122,7 @@ def check(src):
 def build(template, src, out, mode, date=None):
     blocks = parse(src)
     tmp = tempfile.mkdtemp()
-    with zipfile.ZipFile(template) as z:
-        z.extractall(tmp)
+    br.rozpakuvaty_zip(template, tmp, maks_obsiah=500 * br.MiB, maks_failiv=2000)   # шаблон DOCX — шляхи й ліміти перевіряються
     dp = os.path.join(tmp, 'word/document.xml')
     doc = open(dp, encoding='utf8').read()
     head = doc[:doc.index('<w:body>') + len('<w:body>')]

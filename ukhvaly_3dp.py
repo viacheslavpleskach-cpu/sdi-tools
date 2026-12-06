@@ -5,6 +5,8 @@ ukhvaly_3dp.py — підготовка проєктів ухвал Третьо
   «Про відмову у відкритті дисциплінарних справ» (розділ 2 порядку денного)
 
 Автор: В'ячеслав Плескач
+Версія 1.10 (06.12.2026): архіви розпаковуються через bezpechne_rozpakuvannia.py — перевірка шляхів і
+символічних посилань, ліміти 2 ГБ і 5000 файлів, коефіцієнт стиснення, вільне місце (зовнішній аудит, № 22).
 Версія 1.9 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.8 (26.11.2026): назви файлів зі ZIP без позначки UTF-8 — і в кодуванні cp1125 (7-Zip, WinRAR в
 українській DOS-розкладці): «Данўлова» → «Данілова»; той самий текст висновку в кількох файлах (DOC і RTF тощо)
 відкидається не мовчки, а з рядком у звіті «однаковий текст».
@@ -28,6 +30,11 @@ ukhvaly_3dp.py — підготовка проєктів ухвал Третьо
 Залежності: pandoc, LibreOffice (для DOC/RTF), python-docx, py7zr (для .7z).
 """
 import argparse, base64, copy, glob, io, json, os, re, shutil, subprocess, sys, tempfile, zipfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # під python3 -I тека скрипта не в sys.path
+import bezpechne_rozpakuvannia as br
+
+LIMIT_OBSIAH = 2 * br.GiB    # архів висновків до засідання
+LIMIT_FAILIV = 5000
 
 MONTHS = ['січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня',
           'вересня', 'жовтня', 'листопада', 'грудня']
@@ -107,30 +114,27 @@ def zip_name(n):
 
 
 def unpack(path, dest):
+    """Розпаковує архів висновків (ліміти: 2 ГБ, 5000 файлів; шляхи й посилання — bezpechne_rozpakuvannia)."""
     os.makedirs(dest, exist_ok=True)
     if path.lower().endswith('.zip'):
-        z = zipfile.ZipFile(path)
-        for i in z.infolist():
-            n = i.filename
-            if not (i.flag_bits & 0x800):
-                n = zip_name(n)
-            if n.endswith('/'):
-                continue
-            p = os.path.join(dest, os.path.basename(n))
-            if os.path.exists(p):                          # та сама назва в іншій підтеці архіву
-                p = os.path.join(dest, n.strip('/').replace('/', '__'))
-            with open(p, 'wb') as f:
-                f.write(z.read(i))
+        with zipfile.ZipFile(path) as z:
+            chleny, vsogo = br.perevirka_zip(z, LIMIT_OBSIAH, LIMIT_FAILIV, 200)
+            br._misce(dest, vsogo)
+            for i in chleny:
+                n = i.filename
+                if not (i.flag_bits & 0x800):
+                    n = zip_name(n)
+                p = br._bezpechnyi_shliakh(os.path.basename(n.rstrip('/')), dest)
+                if os.path.exists(p):                          # та сама назва в іншій підтеці архіву
+                    p = br._bezpechnyi_shliakh(n.strip('/').replace('/', '__'), dest)
+                with open(p, 'wb') as f:
+                    f.write(z.read(i))
     elif path.lower().endswith('.7z'):
         try:
-            import py7zr
-        except ImportError:
-            sys.exit('Немає пакета «py7zr». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages "py7zr>=1.1.4")')
-        v = tuple(int(x) for x in re.findall(r'\d+', py7zr.__version__)[:3])
-        if v < (1, 1, 4):   # CVE-2026-23879 (виправлено в 1.1.3) і неповне виправлення symlink-ланцюжків (1.1.4)
-            sys.exit(f'py7zr {py7zr.__version__} має відомі вразливості розпакування; потрібна версія 1.1.4 або новіша: bash get.sh')
-        with py7zr.SevenZipFile(path) as z:
-            z.extractall(dest)
+            br.py7zr_bezpechnyi()
+        except br.PomylkaArkhivu as e:                        # без py7zr чи зі старою версією — зупинка, а не «битий архів»
+            sys.exit(str(e))
+        br.rozpakuvaty_7z(path, dest, maks_obsiah=LIMIT_OBSIAH, maks_failiv=LIMIT_FAILIV)
 
 
 BAD_ARCHIVES = []
