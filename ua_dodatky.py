@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Доповнення до записів української вкладки «Case-law: all in one» → ua/dodatky.json.
+
+Автор: В'ячеслав Плескач. Версія 1.0 (06.12.2026).
+
+ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}}; ua_dysc.py (--dodatky) додає ці поля до записів.
+  stj — дисциплінарні стягнення з резолютивної частини рішень ДП і ВРП (скриптом, без моделі);
+  poz — ключові позиції ВП ВС з індексу практики (жирні тези розділів 1–7 і таблиця розділу 10, з пунктами постанов);
+  rez — короткий зміст рішення (пишуть заплановані завдання за Інструкцією резюме; цей скрипт поле лише зберігає).
+
+  python3 -I ua_dodatky.py stjahnennia --dani ua/dani.json --dodatky ua/dodatky.json [--teksty <тека кешу>] [--usi]
+      тексти — файли рішень на Диску (поле dr запису; тека доступна за посиланням), перетворення — LibreOffice (soffice);
+      без --usi опрацьовує лише записи ДП і ВРП без поля stj у dodatky (рішення ДП про відмову в притягненні — пропускає).
+  python3 -I ua_dodatky.py pozytsii --dani ua/dani.json --dodatky ua/dodatky.json --indeks <Індекс_практики_ВП_ВС.md>
+  python3 -I ua_dodatky.py tekst --dani ua/dani.json --id <id> [--teksty <тека>]   (текст рішення для резюме)
+"""
+import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
+
+NUM = {"один": 1, "одного": 1, "два": 2, "двох": 2, "три": 3, "трьох": 3, "чотири": 4, "чотирьох": 4,
+       "п'ять": 5, "п’ять": 5, "п'яти": 5, "п’яти": 5, "шість": 6, "шести": 6}
+VYRISH = re.compile(r"(?i)\b(?:в\s*и\s*р\s*і\s*ш\s*и\s*л\s*а|ухвалила)\s*:?")
+STJ = re.compile(r"(?i)(?:стягнення|відповідальності)\s+(?:у|в)\s+(?:виді|вигляді)\s+(.{0,200})"
+                 r"|застосувати до (?:неї|нього|судді)\s+(?!дисциплінарн\w+ стягнення)(.{0,200})")
+
+
+def klas(s):
+    s = s.lower()
+    if "звільнен" in s: return "подання про звільнення"
+    if "переведен" in s: return "подання про переведення до суду нижчого рівня"
+    if "відсторонен" in s or "тимчасов" in s:
+        m = re.search(r"на\s+([\w'’]+)\s+місяц", s) or re.search(r"на\s+(\d)\s*\(?\w*\)?\s*місяц", s)
+        n = (int(m[1]) if m[1].isdigit() else NUM.get(m[1])) if m else None
+        return f"тимчасове відсторонення ({n} міс.)" if n else "тимчасове відсторонення"
+    if "сувор" in s: return "сувора догана"
+    if "доган" in s: return "догана"
+    if "попередженн" in s: return "попередження"
+    return ""
+
+
+def rezolutyvna(t):
+    t = re.sub(r"\s+", " ", t)
+    ms = list(VYRISH.finditer(t))
+    return t[ms[-1].end():] if ms else ""
+
+
+def stjahnennia(t):
+    out = []
+    for m in STJ.finditer(rezolutyvna(t)):
+        k = klas(m[1] or m[2])
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
+def pozytsii(md):
+    """{номер справи чи провадження (малими): [теза (пункти), …]}."""
+    out, sec = {}, 0
+    for line in md.splitlines():
+        h = re.match(r"^## (\d+)\.", line)
+        if h:
+            sec = int(h[1]); continue
+        m = re.match(r"^\d+\.\s+\*\*(.+?)\*\*\s*(.*)", line)
+        if m and 1 <= sec <= 9:
+            teza, rest = m[1].strip().rstrip("."), m[2]
+            c = re.search(r"№\s*(990SCGC/\d+/\d+|11-\d+сап\d+)(?:\s*\((11-\d+сап\d+)\))?[^:;]*?(пп?\.\s*[\d,\s–-]+(?:і\s*\d+)?)?", rest)
+            if c:
+                p = (c[3] or "").strip().rstrip(",")
+                if len(teza.split()) < 4 and not p:      # заголовок групи («Міжнародні стандарти»), а не теза
+                    continue
+                for k in {c[1], c[2]} - {None}:
+                    out.setdefault(k.lower(), []).append(teza + (f" ({p})" if p else ""))
+        t = re.match(r"^\|\s*\d\d\.\d\d\.\d{4}\s*\|\s*(990SCGC/\d+/\d+)\s*\((11-\d+сап\d+)\)\s*\|[^|]*\|[^|]*\|[^|]*\|\s*([^|]+?)\s*\|", line)
+        if t and sec == 10:
+            for k in (t[1], t[2]):
+                out.setdefault(k.lower(), []).append(t[3])
+    return out
+
+
+def load(p, default):
+    return json.load(open(p, encoding="utf-8")) if p and os.path.exists(p) else default
+
+
+def save(p, d):
+    os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(dict(sorted(d.items())), f, ensure_ascii=False, indent=0, separators=(",", ":"))
+        f.write("\n")
+
+
+def drive_id(r):
+    m = re.search(r"/d/([^/]+)/", r.get("dr") or "")
+    return m[1] if m else ""
+
+
+def tekst(r, cache):
+    """Текст рішення з Диска (кеш: <cache>/<drive id>.txt)."""
+    fid = drive_id(r)
+    if not fid:
+        return ""
+    tp = os.path.join(cache, fid + ".txt")
+    if os.path.exists(tp):
+        return open(tp, encoding="utf-8", errors="ignore").read()
+    if not shutil.which("soffice"):
+        sys.exit("Немає LibreOffice (soffice) — перетворити файли рішень на текст неможливо.")
+    with tempfile.TemporaryDirectory() as td:
+        raw = os.path.join(td, "f")
+        r1 = subprocess.run(["curl", "-sS", "-L", "-m", "120", "--retry", "2", "-o", raw,
+                             f"https://drive.google.com/uc?export=download&id={fid}"], capture_output=True)
+        if r1.returncode or not os.path.exists(raw) or os.path.getsize(raw) < 1000:
+            return ""
+        head = open(raw, "rb").read(8)
+        ext = "rtf" if head.startswith(b"{\\rtf") else "doc" if head.startswith(b"\xd0\xcf\x11\xe0") else "docx"
+        src = os.path.join(td, f"{fid}.{ext}")
+        os.rename(raw, src)
+        subprocess.run(["soffice", f"-env:UserInstallation=file://{td}/prof", "--headless", "--convert-to",
+                        "txt:Text (encoded):UTF8", "--outdir", td, src], capture_output=True, timeout=300)
+        out = os.path.join(td, f"{fid}.txt")
+        if not os.path.exists(out):
+            return ""
+        os.makedirs(cache, exist_ok=True)
+        shutil.copy(out, tp)
+        return open(tp, encoding="utf-8", errors="ignore").read()
+
+
+def cmd_stjahnennia(a):
+    recs = load(a.dani, {}).get("rishennia", [])
+    dod = load(a.dodatky, {})
+    nove, bez, bez_tekstu = 0, [], []
+    for r in recs:
+        if r["o"] == "ВП ВС" or (not a.usi and "stj" in dod.get(r["id"], {})):
+            continue
+        if r["o"] != "ВРП" and r.get("v") == "відмова у притягненні" and not a.usi:
+            continue        # стягнення немає; мішані рішення щодо кількох суддів — лише з --usi
+        t = tekst(r, a.teksty)
+        if not t:
+            bez_tekstu.append(r["id"]); continue
+        s = stjahnennia(t)
+        dod.setdefault(r["id"], {})["stj"] = s
+        nove += 1
+        if not s and r.get("v") == "притягнення":
+            bez.append(r["id"])
+    save(a.dodatky, dod)
+    print(f"стягнення: опрацьовано {nove}; рішень про притягнення без стягнення в резолютивній частині: {len(bez)} {bez[:10]}; "
+          f"без тексту (немає файлу на Диску): {len(bez_tekstu)} {bez_tekstu[:10]}")
+
+
+def cmd_pozytsii(a):
+    recs = load(a.dani, {}).get("rishennia", [])
+    dod = load(a.dodatky, {})
+    P = pozytsii(open(a.indeks, encoding="utf-8").read())
+    n = 0
+    for r in recs:
+        if r["o"] != "ВП ВС":
+            continue
+        ps = []
+        for k in (r.get("n", "").lower(), (r.get("pr") or "").lower()):
+            for p in P.get(k, []):
+                if p not in ps:
+                    ps.append(p)
+        if ps:
+            dod.setdefault(r["id"], {})["poz"] = ps; n += 1
+        elif "poz" in dod.get(r["id"], {}):
+            del dod[r["id"]]["poz"]
+    save(a.dodatky, {k: v for k, v in dod.items() if v})
+    print(f"позиції ВП ВС: {n} постанов із позиціями з індексу")
+
+
+def cmd_tekst(a):
+    r = next((x for x in load(a.dani, {}).get("rishennia", []) if x["id"] == a.id), None)
+    if not r:
+        sys.exit(f"Запису {a.id} немає")
+    t = tekst(r, a.teksty)
+    print(t if t else "! тексту немає (немає файлу на Диску)")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    for n in ("stjahnennia", "pozytsii", "tekst"):
+        p = sp.add_parser(n)
+        p.add_argument("--dani", required=True)
+        p.add_argument("--teksty", default=os.path.expanduser("~/.cache/ua_teksty"))
+        if n != "tekst":
+            p.add_argument("--dodatky", required=True)
+    sp.choices["stjahnennia"].add_argument("--usi", action="store_true")
+    sp.choices["pozytsii"].add_argument("--indeks", required=True)
+    sp.choices["tekst"].add_argument("--id", required=True)
+    a = ap.parse_args()
+    {"stjahnennia": cmd_stjahnennia, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки «Case-law: all in one» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.2 (06.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.3 (06.12.2026).
 
 Джерела (лише загальнодоступні відомості):
   • Реєстр_рішень_ВРП.csv (цей репозиторій) — рішення Дисциплінарних палат по суті і рішення ВРП за скаргами на них;
@@ -17,7 +17,9 @@
 Перед записом скрипт перевіряє, що в даних немає жодного прізвища з назв файлів реєстру і жодного «Прізвище І.Б.».
 
   python3 -I ua_dysc.py --vpvs <Реєстр_постанов_ВП_ВС.csv> [--vpvs-teksty <тека>] [--poperedni ua/dani.json]
-                        [--utochnennia ua/utochnennia.csv] [--bez-naboru] --out ua/dani.json
+                        [--utochnennia ua/utochnennia.csv] [--dodatky ua/dodatky.json] [--bez-naboru] --out ua/dani.json
+--dodatky — стягнення, позиції ВП ВС і короткий зміст (ua_dodatky.py; резюме — заплановані завдання); рішення ВРП
+про залишення без змін успадковує стягнення рішення ДП.
 """
 import argparse, csv, datetime as dt, glob, json, os, re, sys, types
 
@@ -126,6 +128,7 @@ def main():
     ap.add_argument("--vpvs-teksty", default="", help="тека з текстами постанов (edrsr.py texts), для ланцюжків")
     ap.add_argument("--utochnennia", default="", help="CSV: id;pole;znachennia — ручні уточнення")
     ap.add_argument("--poperedni", default="", help="попередній ua/dani.json: ланцюжки ВРП → ВП ВС для постанов без тексту")
+    ap.add_argument("--dodatky", default="", help="ua/dodatky.json: stj, poz, rez за id запису")
     ap.add_argument("--bez-naboru", action="store_true", help="не додавати рішень, яких немає в реєстрі, з набору 16a4fb23")
     ap.add_argument("--out", required=True)
     ap.add_argument("--onovyty", action="store_true", help="наново завантажити набори data.gov.ua")
@@ -300,6 +303,17 @@ def main():
         for u in csv.DictReader(open(a.utochnennia, encoding="utf-8-sig"), delimiter=";"):
             if u["id"] in rec:
                 rec[u["id"]][u["pole"]] = u["znachennia"]
+
+    # доповнення: стягнення, позиції ВП ВС, короткий зміст
+    if a.dodatky and os.path.exists(a.dodatky):
+        for i, x in json.load(open(a.dodatky, encoding="utf-8")).items():
+            if i in rec:
+                for k in ("stj", "poz", "rez"):
+                    if x.get(k):
+                        rec[i][k] = x[k]
+        for r in rec.values():          # ВРП залишила рішення ДП без змін — те саме стягнення
+            if r["o"] == "ВРП" and not r.get("stj") and r.get("v") == "залишено без змін" and rec.get(r.get("dp") or "", {}).get("stj"):
+                r["stj"] = rec[r["dp"]]["stj"]
 
     out = []
     for r in sorted(rec.values(), key=lambda r: (r["d"], r["id"]), reverse=True):
