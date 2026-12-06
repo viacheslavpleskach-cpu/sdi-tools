@@ -60,11 +60,12 @@ for d in ../postanovi_vp-vs-monitoring ../postanovi_VP-VS-monitoring; do
 done
 
 # Залежності скриптів sdi-tools і edrsr_vybirka.py (самі скрипти пакетів не встановлюють)
-if python3 -c "import duckdb, openpyxl, docx, py7zr, striprtf, pypdf, pandas" 2>/dev/null; then
-  echo "Залежності: усі вже встановлено"
+# py7zr — не старіше 1.1.4 (CVE-2026-23879 і неповне виправлення symlink-ланцюжків у 1.1.3); версію перевіряти й тоді, коли пакет уже є
+if python3 -c "import duckdb, openpyxl, docx, py7zr, striprtf, pypdf, pandas, re, sys; sys.exit(tuple(int(x) for x in re.findall(r'\d+', py7zr.__version__)[:3]) < (1, 1, 4))" 2>/dev/null; then
+  echo "Залежності: усі вже встановлено (py7zr $(python3 -c 'import py7zr; print(py7zr.__version__)'))"
 else
-  python3 -m pip install -q --break-system-packages duckdb openpyxl python-docx py7zr striprtf pypdf pandas
-  echo "Залежності: встановлено (duckdb, openpyxl, python-docx, py7zr, striprtf, pypdf, pandas)"
+  python3 -m pip install -q --break-system-packages duckdb openpyxl python-docx "py7zr>=1.1.4" striprtf pypdf pandas
+  echo "Залежності: встановлено (duckdb, openpyxl, python-docx, py7zr>=1.1.4, striprtf, pypdf, pandas)"
 fi
 UKR_SHA=640c9fbda1ac45d1c88741ef01c688c337559c37f563c36e62e7e5f990a60893
 if command -v tesseract >/dev/null; then

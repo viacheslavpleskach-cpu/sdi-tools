@@ -255,7 +255,10 @@ def unpack(path, d, r):
         try:
             import py7zr
         except ImportError:
-            sys.exit('Немає пакета «py7zr». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages py7zr)')
+            sys.exit('Немає пакета «py7zr». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages "py7zr>=1.1.4")')
+        v = tuple(int(x) for x in re.findall(r'\d+', py7zr.__version__)[:3])
+        if v < (1, 1, 4):   # CVE-2026-23879 (виправлено в 1.1.3) і неповне виправлення symlink-ланцюжків (1.1.4)
+            sys.exit(f'py7zr {py7zr.__version__} має відомі вразливості розпакування; потрібна версія 1.1.4 або новіша: bash get.sh')
         with py7zr.SevenZipFile(path) as z:
             z.extractall(d)
     else:

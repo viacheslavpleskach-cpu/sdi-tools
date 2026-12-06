@@ -22,7 +22,7 @@ perevir рахує записи нових місяців за .json поруч 
         кількість записів (стара + нові = нова), дублікати row_hash, розміри шардів, приклад справи
 Автор: В'ячеслав Плескач
 """
-import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, time
+import argparse, glob, hashlib, json, lzma, os, re, shutil, subprocess, sys, time
 
 NSHARD = 32
 COLS = ['k', 'snapshot_date', 'change', 'court_name', 'case_number', 'case_proc', 'type', 'registration_date', 'judge',
@@ -33,6 +33,15 @@ SSQL = "(('0x'||md5(k)[1:8])::UBIGINT % 32)::INT"
 
 def say(*a):
     print(time.strftime('%H:%M:%S'), *a, flush=True)
+
+
+def riadky_danykh_xz(path):
+    """Кількість рядків даних у .tsv.xz без заголовка (як `xz -dc | tail -n +2 | wc -l`, але без оболонки)."""
+    n = 0
+    with lzma.open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b''):
+            n += chunk.count(b'\n')
+    return max(n - 1, 0)
 
 
 def duck():
@@ -103,7 +112,8 @@ def cmd_build(a):
         m = os.path.basename(f).replace('stan_zminy_', '').replace('.tsv.xz', ''); dst = os.path.join(pq, f'{m}.parquet')
         if os.path.exists(dst): continue
         tmp = os.path.join(a.work, f'tmp_{m}.tsv')
-        subprocess.run(f'xz -dc -T2 "{f}" > "{tmp}"', shell=True, check=True)
+        with open(tmp, 'wb') as out:   # без оболонки: шлях передається аргументом
+            subprocess.run(['xz', '-dc', '-T2', f], stdout=out, check=True)
         c.execute(f"""COPY (select {KSQL} k, * from read_csv('{tmp}', delim='\t', quote='"', escape='"', header=true,
                       all_varchar=true, strict_mode=false, max_line_size=20000000)) TO '{dst}' (FORMAT parquet, COMPRESSION zstd)""")
         os.remove(tmp)
@@ -202,7 +212,7 @@ def cmd_perevir(a):
                     import json
                     r = json.load(open(j))['result']; n_m += sum(r.get(k, 0) for k in ('нове', 'змінене', 'змінене_було'))
                 else:
-                    n_m += int(subprocess.run(f'xz -dc "{f}" | tail -n +2 | wc -l', shell=True, capture_output=True, text=True).stdout)
+                    n_m += riadky_danykh_xz(f)
         print(f'старий індекс {n_old} + нові місяці {n_m} = {n_old + n_m}; збіг: {n_old + n_m == n_new}')
     bad = c.execute(f"select count(*) from read_parquet({new}, filename=true) where {SSQL} <> "
                     f"cast(regexp_extract(filename, 'stan_istoriia_(\\d+)', 1) as int)").fetchall()[0][0]
