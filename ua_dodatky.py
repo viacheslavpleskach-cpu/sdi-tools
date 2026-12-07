@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки «Case-law: all in one» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.3 (07.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.4 (07.12.2026).
 
 ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}}; ua_dysc.py (--dodatky) додає ці поля до записів.
   stj — дисциплінарні стягнення з резолютивної частини рішень ДП і ВРП (скриптом, без моделі);
   poz — ключові позиції ВП ВС з індексу практики (жирні тези розділів 1–7 і таблиця розділу 10, з пунктами постанов);
   t   — повна назва рішення з його тексту, знеособлена (прізвище судді — першою літерою), замість обрізаної в реєстрі;
   dpn — для рішення ВРП: номер рішення ДП, яке переглядалося (перший у вступній частині тексту), — для ланцюжка;
-  rez — короткий зміст рішення (пишуть заплановані завдання за Інструкцією резюме; цей скрипт поле лише зберігає).
+  rez — короткий зміст рішення (пишуть заплановані завдання за Інструкцією резюме; цей скрипт поле лише зберігає);
+  kv  — кваліфікація за ч. 1 ст. 106 Закону № 1402-VIII, за якою відкривалася дисциплінарна справа (з тексту рішення);
+        kvd — звідки: «відкриття» (речення про відкриття справи) або «висновки» (якщо в тексті підстав відкриття не названо —
+        пункти, які оцінював орган, без пунктів зі скарги й без переказу ст. 109); тексту немає — ua_dysc.py бере реєстр.
 
   python3 -I ua_dodatky.py stjahnennia --dani ua/dani.json --dodatky ua/dodatky.json [--teksty <тека кешу>] [--usi]
       тексти — файли рішень на Диску (поле dr запису; тека доступна за посиланням), перетворення — LibreOffice (soffice);
       без --usi опрацьовує лише записи ДП і ВРП без поля stj у dodatky (рішення ДП про відмову в притягненні — пропускає).
+  python3 -I ua_dodatky.py kvalifikatsii --dani ua/dani.json --dodatky ua/dodatky.json [--teksty <тека кешу>] [--usi]
+      кваліфікація (поле kv) для записів ДП і ВРП без kv (з --usi — для всіх); тексти — як для stjahnennia.
   python3 -I ua_dodatky.py nazvy --dani ua/dani.json --dodatky ua/dodatky.json   (назви з уже завантажених текстів)
   python3 -I ua_dodatky.py pozytsii --dani ua/dani.json --dodatky ua/dodatky.json --indeks <Індекс_практики_ВП_ВС.md>
   python3 -I ua_dodatky.py dajdzhest --zapysy /tmp/vpvs/zapysy.json --hub <клон сайту>
@@ -185,6 +190,89 @@ def cmd_stjahnennia(a):
           f"без тексту (немає файлу на Диску): {len(bez_tekstu)} {bez_tekstu[:10]}")
 
 
+# ---------- кваліфікація: пункти ч. 1 ст. 106, за якими відкривалася справа ----------
+KV_POR = ["п. 1 «а»", "п. 1 «б»", "п. 1 «в»", "п. 1 «г»", "п. 1 «ґ»", "п. 1 «д»", "п. 1"] + [f"п. {i}" for i in range(2, 15)] \
+         + ["п. 14-1"] + [f"п. {i}" for i in range(15, 20)]
+KV_ZAK = (r"статт\w*\s+106\s+(?:(?:чинного\s+)?Закону\s+України\s+«Про судоустрій|Закону\s+№\s*1402|"
+          r"Закону\s+України\s+від\s+2\s+червня\s+2016|Закону\s+«Про судоустрій|(?:цього|вказаного|зазначеного|названого|того\s+ж)\s+Закону)")
+KV_VIDKR = re.compile(r"відкри\w*\s+(?:\S+\s+){0,3}?дисциплінарн\w+\s+справ|дисциплінарн\w+\s+справ\w*\s+(?:\S+\s+){0,8}?відкрит", re.I)
+KV_CHUZH = re.compile(r"скаржни|на\s+(?:думку|переконання)\s+(?:скарж|автор|заявник|ОСОБ|адвокат|представник)|стверджу|"
+                      r"у\s+скарзі|у\s+дисциплінарній\s+скарзі|просить|просив|просила|апелянт|стягнен", re.I)
+KV_REC = re.compile(r"(?<=[.;])\s+(?=[А-ЯІЄЇҐ0-9])")
+
+
+def _bez_duzhok(s):
+    p = None
+    while p != s:
+        p = s; s = re.sub(r"\([^()]*\)", "", s)
+    return s
+
+
+def _punkty(cl, s):
+    pp = r"підпункт\w*\s+((?:«[а-яґ]»(?:\s*,\s*|\s+(?:та|і|й)\s+)?)+)\s*пункту\s+1\b"
+    for m in re.finditer(pp, cl, re.I):
+        for c in re.findall(r"«([а-яґ])»", m[1]):
+            s.add(f"п. 1 «{c}»")
+    cl = re.sub(pp, "", cl, flags=re.I)
+    for m in re.finditer(r"(?<![Пп]ід)[Пп]ункт\w*\s+(\d+(?:-1)?(?:\s*(?:,|та|і|й|[–—-])\s*\d+(?:-1)?)*)", cl):
+        for a, b in re.findall(r"(\d+(?:-1)?)\s*(?:[–—-]\s*(\d+))?", m[1]):
+            s.update(f"п. {i}" for i in range(int(a), int(b) + 1)) if b and "-" not in a else s.add("п. " + a)
+
+
+def _kv_z(seg, s):
+    for q in re.finditer(r"((?:під)?пункт\w*\s[^.]*?)частин\w*\s+першої\s+" + KV_ZAK, seg, re.I):
+        _punkty(q[1], s)
+
+
+def kvalifikatsiia(t):
+    """(пункти, джерело): спершу — з речень про відкриття справи; якщо там пунктів немає — з висновків органу."""
+    t = _bez_duzhok(re.sub(r"\s+", " ", t).replace('"', "«").replace("“", "«").replace("”", "»").replace("„", "«"))
+    s = set()
+    for m in KV_VIDKR.finditer(t):
+        if re.search(r"відмов\w*\s+(?:у|в)\s*$", t[max(0, m.start() - 25):m.start()]):
+            continue
+        rest = t[m.end():m.end() + 1500]
+        end = re.search(r"(?<=[.;])\s+(?=[А-ЯІЄЇҐ0-9])|відмов|залиш\w+ без розгляду|поверн\w+ скарг", rest)
+        seg = rest[:end.start()] if end else rest
+        if not re.search(KV_ZAK, seg):        # пункти перед «відкрито» в тому самому реченні
+            pre = KV_REC.split(t[max(0, m.start() - 700):m.start()])[-1]
+            if not re.search(r"скаржни|на\s+думку|вважа|стверджу", pre, re.I):
+                seg = pre + " " + seg
+        _kv_z(seg, s)
+    dz = "відкриття"
+    if not s:
+        dz = "висновки"
+        for se in KV_REC.split(t):
+            if re.search(KV_ZAK, se, re.I) and not KV_CHUZH.search(se):
+                _kv_z(se, s)
+    if any(x.startswith("п. 1 «") for x in s):
+        s.discard("п. 1")
+    out = [x for x in KV_POR if x in s]
+    return (out, dz) if out else ([], "")
+
+
+def cmd_kvalifikatsii(a):
+    recs = load(a.dani, {}).get("rishennia", [])
+    dod = load(a.dodatky, {})
+    st, bez_tekstu, porozh = {"відкриття": 0, "висновки": 0}, [], []
+    for r in recs:
+        if r["o"] == "ВП ВС" or (not a.usi and "kv" in dod.get(r["id"], {})):
+            continue
+        t = tekst(r, a.teksty)
+        if not t:
+            bez_tekstu.append(r["id"]); continue
+        kv, dz = kvalifikatsiia(t)
+        d = dod.setdefault(r["id"], {})
+        d["kv"] = kv
+        if dz:
+            d["kvd"] = dz; st[dz] += 1
+        else:
+            d.pop("kvd", None); porozh.append(r["id"])
+    save(a.dodatky, dod)
+    print(f"кваліфікація: з речень про відкриття справи {st['відкриття']}, з висновків органу {st['висновки']}; "
+          f"пунктів у тексті не знайдено (лишається реєстр): {len(porozh)}; без тексту (немає файлу на Диску): {len(bez_tekstu)} {bez_tekstu[:10]}")
+
+
 def cmd_nazvy(a):
     recs = load(a.dani, {}).get("rishennia", [])
     dod = load(a.dodatky, {})
@@ -288,17 +376,18 @@ def main():
     pd = sp.add_parser("dajdzhest")
     pd.add_argument("--zapysy", required=True)
     pd.add_argument("--hub", required=True)
-    for n in ("stjahnennia", "nazvy", "pozytsii", "tekst"):
+    for n in ("stjahnennia", "kvalifikatsii", "nazvy", "pozytsii", "tekst"):
         p = sp.add_parser(n)
         p.add_argument("--dani", required=True)
         p.add_argument("--teksty", default=os.path.expanduser("~/.cache/ua_teksty"))
         if n != "tekst":
             p.add_argument("--dodatky", required=True)
     sp.choices["stjahnennia"].add_argument("--usi", action="store_true")
+    sp.choices["kvalifikatsii"].add_argument("--usi", action="store_true")
     sp.choices["pozytsii"].add_argument("--indeks", required=True)
     sp.choices["tekst"].add_argument("--id", required=True)
     a = ap.parse_args()
-    {"stjahnennia": cmd_stjahnennia, "nazvy": cmd_nazvy, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst,
+    {"stjahnennia": cmd_stjahnennia, "kvalifikatsii": cmd_kvalifikatsii, "nazvy": cmd_nazvy, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst,
      "dajdzhest": cmd_dajdzhest}[a.cmd](a)
 
 
