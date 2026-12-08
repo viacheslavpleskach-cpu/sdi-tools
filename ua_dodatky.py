@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки ресурсу «Judex» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.5 (08.12.2026): ідентифікатор файла на Диску береться з Реєстр_рішень_ВРП.csv за id запису (у ua/dani.json посилань на Диск більше немає).
+Автор: В'ячеслав Плескач. Версія 1.6 (08.12.2026): якщо копії рішення на Диску немає (рішення додано з відкритих даних, а не з реєстру), текст береться з архіву текстів набору ВРП на data.gov.ua (16a4fb23, через vrp_vidkryti_dani.py; ~570 МБ, завантажується лише тоді, коли такий текст потрібен). Версія 1.5 (08.12.2026): ідентифікатор файла на Диску береться з Реєстр_рішень_ВРП.csv за id запису (у ua/dani.json посилань на Диск більше немає).
 
 ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}}; ua_dysc.py (--dodatky) додає ці поля до записів.
   stj — дисциплінарні стягнення з резолютивної частини рішень ДП і ВРП (скриптом, без моделі);
@@ -26,7 +26,7 @@ ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}
       запис: {doc_id, case, provadzhennia, date, oprylyudneno, grupa, vyd, sut, rezultat, rez, vidstup}
   python3 -I ua_dodatky.py tekst --dani ua/dani.json --id <id> [--teksty <тека>]   (текст рішення для резюме)
 """
-import argparse, csv, glob, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, csv, glob, json, os, re, shutil, subprocess, sys, tempfile, types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -150,8 +150,53 @@ def drive_id(r):
     return m[1] if m else _DR.get(r.get("id"), "")
 
 
+_NB = None
+
+
+def nabir_fail(r):
+    """Назва файла рішення в архіві текстів набору ВРП 16a4fb23 (data.gov.ua) за номером і датою запису."""
+    global _NB
+    if _NB is None:
+        import vrp_vidkryti_dani as vod
+        _NB = {}
+        for x in vod.load_json(types.SimpleNamespace(onovyty=False)):
+            for f in x.get("texts") or []:
+                if "_od" not in f:
+                    _NB.setdefault(re.sub(r"\s", "", x["decisionNum"]).lower(), []).append(f)
+    d = r.get("d") or ""
+    kand = list(dict.fromkeys(_NB.get(re.sub(r"\s", "", r.get("n") or "").lower(), [])))
+    for f in kand:
+        m = re.match(r"\d+_(\d{2})\.(\d{2})\.(\d{4})", f)
+        if m and f"{m[3]}-{m[2]}-{m[1]}" == d:
+            return f
+    return kand[0] if len(kand) == 1 and not d else ""
+
+
+def tekst_naboru(r, cache):
+    """Текст рішення з архіву текстів набору ВРП на data.gov.ua (кеш: <cache>/nabir_<файл>.txt)."""
+    f = nabir_fail(r)
+    if not f:
+        return ""
+    tp = os.path.join(cache, "nabir_" + f + ".txt")
+    if os.path.exists(tp):
+        return open(tp, encoding="utf-8", errors="ignore").read()
+    import vrp_vidkryti_dani as vod
+    fp = vod.file_path(vod.texts_dir(types.SimpleNamespace(onovyty=False)), f)
+    t = vod.to_text(fp) if fp else ""
+    if len(t.strip()) < 500:
+        return ""
+    os.makedirs(cache, exist_ok=True)
+    open(tp, "w", encoding="utf-8").write(t)
+    return t
+
+
 def tekst(r, cache):
-    """Текст рішення з Диска (кеш: <cache>/<drive id>.txt)."""
+    """Текст рішення: копія на Диску (кеш: <cache>/<drive id>.txt), інакше — архів текстів набору ВРП на data.gov.ua."""
+    t = tekst_dysk(r, cache)
+    return t if t else tekst_naboru(r, cache)
+
+
+def tekst_dysk(r, cache):
     fid = drive_id(r)
     if not fid:
         return ""
