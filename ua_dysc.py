@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки «Case-law: all in one» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.7 (07.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.8 (08.12.2026): посилань на Google Диск у ua/dani.json немає; окремі думки — лише на hcj.gov.ua: звірені посилання з ua_okremi_dumky.csv, для інших записів — файли «…_od…» набору 16a4fb23; ua_dodatky.py бере ідентифікатори Диска з реєстру.
 
 Джерела (лише загальнодоступні відомості):
   • Реєстр_рішень_ВРП.csv (цей репозиторій) — рішення Дисциплінарних палат по суті і рішення ВРП за скаргами на них;
@@ -53,6 +53,9 @@ ORG = {"1дп": "Перша Дисциплінарна палата", "2дп": "
        "ВРП": "Вища рада правосуддя", "ВП ВС": "Велика Палата Верховного Суду"}
 NUMRX = re.compile(r"(\d{1,5}/(?:[123]дп|0)/15-\d{2})")
 
+
+HCJF = "https://hcj.gov.ua/sites/default/files/field/file/"
+HCJ_OD = "https://hcj.gov.ua/sites/default/files/field/"
 
 def iso(ddmmyyyy):
     s = (ddmmyyyy or "").strip()
@@ -264,6 +267,21 @@ def main():
         k = (nnum(x["decisionNum"]), x["day"])
         if len(x.get("title") or "") > len((js.get(k) or {}).get("title") or ""):
             js[k] = x
+    js_num = {}                                                 # той самий набір за номером — файли texts (день буває порожнім)
+    for x in nabir:
+        js_num.setdefault(nnum(x["decisionNum"]), []).append(x)
+
+    def hcj_faily(n, d, od):
+        """Файли акта на hcj.gov.ua з набору 16a4fb23: дата — з назви файла («2764_23.09.2024.docx»)."""
+        out = []
+        for x in js_num.get(n, []):
+            for f in x.get("texts") or []:
+                if ("_od" in f) != od or f in out:
+                    continue
+                m = re.match(r"\d+_(\d{2}\.\d{2}\.\d{4})", f)
+                if (m and iso(m[1]) == d) or (not d and not m and len(js_num[n]) == 1):
+                    out.append(f)
+        return out
 
     surnames = set()      # прізвища з назв файлів — для перевірки знеособлення
     for x in reg:
@@ -312,7 +330,6 @@ def main():
             # посилання на hcj.gov.ua: стовпці реєстру (hcj, hcj_file), інакше — переліки 2017–2024
             "hcj": x.get("hcj") or str(xx.get("url") or ""),
             "hcjf": x.get("hcj_file") or str(xx.get("link") or ""),
-            "dr": f"https://drive.google.com/file/d/{x['id']}/view" if x.get("id") else "",
             "od": [], "_full": full,
         }
         if org == "ВРП":
@@ -338,7 +355,7 @@ def main():
             fl = [f for f in (x.get("texts") or []) if "_od" not in f]
             r = {"id": f"{org}:{x['decisionNum']}", "o": org, "d": x["day"], "n": x["decisionNum"],
                  "t": anon(t0), "s": sud_naz(sud_iz(anon(t0))), "v": vyd(org, t0), "rz": [REZ.get(vyd(org, t0), "")] if REZ.get(vyd(org, t0)) else [],
-                 "kv": [], "tm": [], "hcj": "", "hcjf": f"https://hcj.gov.ua/sites/default/files/field/file/{fl[0]}" if fl else "",
+                 "kv": [], "tm": [], "hcj": "", "hcjf": HCJF + fl[0] if fl else "",
                  "od": [], "_full": t0}
             if org == "ВРП":
                 m = NUMRX.search(t0)
@@ -360,6 +377,21 @@ def main():
             cand[0]["od"].append(f"https://drive.google.com/file/d/{x['id']}/view")
         else:
             od_lost += 1
+    # окремі думки на сайті — лише файли набору на hcj.gov.ua (попередній крок лише перевіряє, що думку прив’язано)
+    # ua_okremi_dumky.csv — посилання, звірені зі сторінками рішень на hcj.gov.ua (порожнє od — думки на сторінці немає);
+    # для інших записів — файли «…_od…» з набору 16a4fb23 (окремі думки лежать у …/files/field/, а не …/field/file/)
+    zvireni = {}
+    p_od = os.path.join(HERE, "ua_okremi_dumky.csv")
+    if os.path.exists(p_od):
+        for x in csv.DictReader(open(p_od, encoding="utf-8-sig"), delimiter=";"):
+            zvireni[x["id"]] = (x.get("od") or "").split()
+    od_hcj = 0
+    for r in rec.values():
+        if r["id"] in zvireni:
+            r["od"] = zvireni[r["id"]]
+        else:
+            r["od"] = [HCJ_OD + x for x in hcj_faily(nnum(r["n"]), r["d"], od=True)]
+        od_hcj += bool(r["od"])
 
     # ланцюжки ДП → ВРП
     dp_by_num = {nnum(r["n"]): r for r in rec.values() if r["o"] != "ВРП"}
@@ -596,7 +628,7 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump({"meta": meta, "rishennia": out}, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; "
+    print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; окремі думки з hcj.gov.ua: {od_hcj} рішень; "
           f"ланцюжки ДП→ВРП: {chains_dp}; ВРП→ВП ВС: {chains_vp}; ланцюжків ВП ВС з попереднього файлу: {z_poperednogo}; "
           f"з посиланням hcj.gov.ua: {sum(1 for r in out if r.get('hcj') or r.get('hcjf'))}; додано з набору 16a4fb23: {z_naboru}; "
           f"назв ВП ВС уточнено: {vp_tit}; справ із повторним розглядом після скасування ВП ВС: {povt}; назв ВРП, складених за рішенням ДП: {tit_dp}; обрізаних назв: {sum(1 for r in out if r.get('t', '').endswith('…'))}")

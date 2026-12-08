@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки «Case-law: all in one» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.4 (07.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.5 (08.12.2026): ідентифікатор файла на Диску береться з Реєстр_рішень_ВРП.csv за id запису (у ua/dani.json посилань на Диск більше немає).
 
 ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}}; ua_dysc.py (--dodatky) додає ці поля до записів.
   stj — дисциплінарні стягнення з резолютивної частини рішень ДП і ВРП (скриптом, без моделі);
@@ -26,7 +26,7 @@ ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}
       запис: {doc_id, case, provadzhennia, date, oprylyudneno, grupa, vyd, sut, rezultat, rez, vidstup}
   python3 -I ua_dodatky.py tekst --dani ua/dani.json --id <id> [--teksty <тека>]   (текст рішення для резюме)
 """
-import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, csv, glob, json, os, re, shutil, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -127,9 +127,27 @@ def save(p, d):
         f.write("\n")
 
 
+_DR = None
+
+
 def drive_id(r):
+    """Ідентифікатор файла рішення на Диску — з Реєстр_рішень_ВРП.csv (id запису = «орган:номер», як в ua_dysc.py)."""
+    global _DR
+    if _DR is None:
+        _DR = {}
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Реєстр_рішень_ВРП.csv")
+        for x in csv.DictReader(open(p, encoding="utf-8-sig")) if os.path.exists(p) else []:
+            f = (x.get("folder") or "").lower()
+            if "прокурор" in f or "окремі думки" in f or not x.get("id"):
+                continue
+            org = x["org"] if x.get("org") in ("1дп", "2дп", "3дп", "ВРП") else ""
+            if not org:
+                m = re.search(r"/([123]дп|0)/", x.get("number") or "")
+                org = ("ВРП" if m[1] == "0" else m[1]) if m else ""
+            if org:
+                _DR.setdefault(f"{org}:{x['number']}", x["id"])
     m = re.search(r"/d/([^/]+)/", r.get("dr") or "")
-    return m[1] if m else ""
+    return m[1] if m else _DR.get(r.get("id"), "")
 
 
 def tekst(r, cache):
