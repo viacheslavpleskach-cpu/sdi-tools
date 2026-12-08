@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (дані ДСА, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 1.5 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.4 (27.11.2026): повідомлення про межі покажчика вказує, що протоколи з 28.04.2021 до
+Автор: В'ячеслав Плескач. Версія 1.6 (08.12.2026): завантаження файлів покажчика — під блокуванням (fcntl.flock на
+<файл>.lock) і в тимчасовий файл з PID процесу; раніше кілька одночасних запусків (напр. kartka.py для кількох скарг)
+писали в один «.part», і всі, крім першого, падали з FileNotFoundError. Версія 1.5 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.4 (27.11.2026): повідомлення про межі покажчика вказує, що протоколи з 28.04.2021 до
 16.11.2023 і після 08.02.2026 є на сайті ДСА (protokoly_portal.py). Версія 1.3 (26.11.2026): межі покажчика (до 08.02.2026) виводяться щоразу, коли проміжок пошуку не закінчується
 до 08.02.2026 (зокрема --case без дат): раніше за знайденими протоколами мовчки не було видно, що пізніші не перевірено.
 Версія 1.2 (25.11.2026): дати — РРРР-ММ-ДД або ДД.ММ.РРРР; для номера справи з роком
@@ -25,7 +27,7 @@
 --type (частина виду протоколу), --from/--to (дата розподілу або внесення, РРРР-ММ-ДД), --years (роки файлів).
 Без --out друкує результат на екран (до 200 рядків).
 """
-import argparse, csv, datetime, os, re, subprocess, sys, time
+import argparse, csv, datetime, fcntl, os, re, subprocess, sys, time
 
 POKRYTTIA = ('Покажчик охоплює протоколи, опубліковані 16.11.2023–08.02.2026; ранніші (з 28.04.2021) і пізніші '
              '(ДСА дозавантажує період після 08.02.2026, зі звітом про розподіл) — protokoly_portal.py.')
@@ -48,21 +50,31 @@ def need(mod):
 
 
 def fetch(fid, path):
-    if not os.path.exists(path):
-        t = time.time()
-        rc = subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '1800', '-o', path + '.part',
-                             f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t']).returncode
-        ok = False
-        if not rc:
-            with open(path + '.part', 'rb') as fh:     # Диск замість файла може віддати сторінку (HTTP 200)
-                ok = fh.read(2) == b'\x1f\x8b'
-        if not ok:
-            if os.path.exists(path + '.part'):
-                os.remove(path + '.part')
-            sys.exit(f'Не вдалося завантажити {os.path.basename(path)} з Диска (id {fid}): мережа, закритий доступ за посиланням '
-                     'або ліміт завантажень.')
-        os.replace(path + '.part', path)
-        print(f'  завантажено {os.path.basename(path)} за {time.time() - t:.0f} с', file=sys.stderr)
+    if os.path.exists(path):
+        return path
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    with open(path + '.lock', 'w') as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)        # інший процес уже завантажує цей файл — чекаємо на нього
+        try:
+            if os.path.exists(path):          # завантажив процес, на який чекали
+                return path
+            t = time.time()
+            part = f'{path}.{os.getpid()}.part'   # власний тимчасовий файл кожного процесу
+            rc = subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '1800', '-o', part,
+                                 f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t']).returncode
+            ok = False
+            if not rc and os.path.exists(part):
+                with open(part, 'rb') as fh:     # Диск замість файла може віддати сторінку (HTTP 200)
+                    ok = fh.read(2) == b'\x1f\x8b'
+            if not ok:
+                if os.path.exists(part):
+                    os.remove(part)
+                sys.exit(f'Не вдалося завантажити {os.path.basename(path)} з Диска (id {fid}): мережа, закритий доступ за посиланням '
+                         'або ліміт завантажень.')
+            os.replace(part, path)
+            print(f'  завантажено {os.path.basename(path)} за {time.time() - t:.0f} с', file=sys.stderr)
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
     return path
 
 
