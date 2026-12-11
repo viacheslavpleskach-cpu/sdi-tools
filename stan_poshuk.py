@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Пошук в індексі історії «Стан розгляду справ» (з 01.01.2023; кінець періоду — у stan_indeks_meta.json) для висновків.
 
+Версія 1.9 (11.12.2026): виправлено гонку потоків на чистому кеші — `spysok` (усі шарди в 4 потоки) падав із
+«curl: (23) Failure writing output» / «Не вдалося завантажити stan_istoriia_NN.parquet»: поки один потік читав
+stan_indeks_meta.json, інші бачили неповні метадані, обчислювали теку кешу «idx_bez_meta» і видаляли теки одне одного.
+Тепер метадані читаються під замком і публікуються лише повністю, `all_shards` читає їх до запуску потоків, а старі
+теки кешу прибираються один раз за запуск, а не під час кожного завантаження.
+
 Версія 1.8 (02.12.2026): період індексу читається з stan_indeks_meta.json у теці індексу (з 02.12.2026 — 01.2023–30.11.2026,
 жовтень і листопад 2026 включено; без файла — як раніше, до 30.10.2026); кеш — окрема тека для кожної збірки індексу
 (після заміни частин індексу старий кеш не використовується); `--repo` додає з клону stan-rozghliadu-arkhiv лише дні після
@@ -136,24 +142,31 @@ def list_folder(folder):
 
 DEFAULT_META = {'vid': '2023-01-02', 'do': '2026-10-30', 'misiats_do': '2026-09', 'intervaly_do': '2026-10-30', 'khvist_folder': ''}
 _meta = None
+_meta_lock = threading.Lock()   # 1.9: метадані читаються один раз і публікуються лише повністю
+_kesh_lock = threading.Lock()   # 1.9: прибирання старих тек кешу — один раз за запуск
+_kesh_prybrano = False
 def meta(a):
     """Період індексу (1.8): stan_indeks_meta.json з теки індексу; без нього — індекс до 30.10.2026."""
     global _meta
-    if _meta is None:
-        _meta = dict(DEFAULT_META)
-        loc = os.path.join(a.dir, 'stan_indeks_meta.json') if a.dir else None
-        try:
-            if loc and os.path.exists(loc):
-                _meta.update(json.load(open(loc, encoding='utf-8')))
-            elif folder_ids().get('stan_indeks_meta.json'):
-                fid = folder_ids()['stan_indeks_meta.json']
-                r = subprocess.run(['curl', '-sS', '-L', '-f', '-m', '120',
-                                    f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t'],
-                                   capture_output=True)
-                if not r.returncode:
-                    _meta.update(json.loads(r.stdout.decode('utf-8')))
-        except (ValueError, OSError) as e:
-            print(f'УВАГА: stan_indeks_meta.json не прочитано ({e}) — вважаю, що індекс закінчується {_meta["do"]}.', file=sys.stderr)
+    if _meta is not None:
+        return _meta
+    with _meta_lock:
+        if _meta is None:
+            m = dict(DEFAULT_META)
+            loc = os.path.join(a.dir, 'stan_indeks_meta.json') if a.dir else None
+            try:
+                if loc and os.path.exists(loc):
+                    m.update(json.load(open(loc, encoding='utf-8')))
+                elif folder_ids().get('stan_indeks_meta.json'):
+                    fid = folder_ids()['stan_indeks_meta.json']
+                    r = subprocess.run(['curl', '-sS', '-L', '-f', '-m', '120',
+                                        f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t'],
+                                       capture_output=True)
+                    if not r.returncode:
+                        m.update(json.loads(r.stdout.decode('utf-8')))
+            except (ValueError, OSError) as e:
+                print(f'УВАГА: stan_indeks_meta.json не прочитано ({e}) — вважаю, що індекс закінчується {m["do"]}.', file=sys.stderr)
+            _meta = m
     return _meta
 
 
@@ -185,10 +198,14 @@ def get(name, a):
     # оновлює файли Диска під тим самим ID, тож старий кеш інакше віддавав би попередню версію. Теки старих збірок видаляються.
     tag = 'idx_' + (re.sub(r'\W', '', meta(a).get('zibrano') or '') or 'bez_meta')
     kd = os.path.join(a.kesh, tag)
-    os.makedirs(kd, exist_ok=True)
-    for old in os.listdir(a.kesh):
-        if old.startswith('idx_') and old != tag:
-            shutil.rmtree(os.path.join(a.kesh, old), ignore_errors=True)
+    global _kesh_prybrano
+    with _kesh_lock:                                   # 1.9: один раз за запуск, не з кожного потоку
+        os.makedirs(kd, exist_ok=True)
+        if not _kesh_prybrano:
+            for old in os.listdir(a.kesh):
+                if old.startswith('idx_') and old != tag:
+                    shutil.rmtree(os.path.join(a.kesh, old), ignore_errors=True)
+            _kesh_prybrano = True
     p = os.path.join(kd, name)
     if os.path.exists(p) and os.path.getsize(p) > 0:
         return p
@@ -212,6 +229,7 @@ def get(name, a):
 def all_shards(a):
     names = [f'stan_istoriia_{i:02d}.parquet' for i in range(NSHARD)]
     folder_ids()                                       # один раз, до потоків
+    meta(a)                                            # 1.9: і метадані (тека кешу) — теж до потоків
     with cf.ThreadPoolExecutor(4) as ex:
         return list(ex.map(lambda n: get(n, a), names))
 
