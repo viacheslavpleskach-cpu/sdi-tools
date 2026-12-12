@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (дані ДСА, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 1.6 (08.12.2026): завантаження файлів покажчика — під блокуванням (fcntl.flock на
+Автор: В'ячеслав Плескач. Версія 1.7 (12.12.2026): --uchasnyk — протоколи, де суддя --judge є членом колегії
+(головуючим чи суддею-учасником), але не доповідачем (рішення таких справ у ЄДРСР записані на доповідача; далі —
+edrsr_vybirka.py meta --case-file <out.tsv> --court <код>). Версія 1.6 (08.12.2026): завантаження файлів покажчика — під блокуванням (fcntl.flock на
 <файл>.lock) і в тимчасовий файл з PID процесу; раніше кілька одночасних запусків (напр. kartka.py для кількох скарг)
 писали в один «.part», і всі, крім першого, падали з FileNotFoundError. Версія 1.5 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.4 (27.11.2026): повідомлення про межі покажчика вказує, що протоколи з 28.04.2021 до
 16.11.2023 і після 08.02.2026 є на сайті ДСА (protokoly_portal.py). Версія 1.3 (26.11.2026): межі покажчика (до 08.02.2026) виводяться щоразу, коли проміжок пошуку не закінчується
@@ -100,11 +102,17 @@ def main():
     ap.add_argument('--from', dest='dfrom'); ap.add_argument('--to', dest='dto')
     ap.add_argument('--years', default='2022-2026')
     ap.add_argument('--details', action='store_true', help='приєднати деталі (склад, виключені судді, ПІБ повністю)')
+    ap.add_argument('--uchasnyk', action='store_true',
+                    help='лише протоколи, де --judge — член колегії (головуючий чи учасник), але не доповідач; вмикає --details')
     ap.add_argument('--cache', default=os.path.expanduser('~/.cache/protokoly'))
     ap.add_argument('--out')
     a = ap.parse_args()
     if not any([a.case, a.court, a.judge, a.type, a.dfrom]):
         sys.exit('Задайте хоча б один фільтр (--case, --court, --judge, --type, --from).')
+    if a.uchasnyk and not a.judge:
+        sys.exit('--uchasnyk потребує --judge (прізвище, можна з ініціалами: «Крейбух О.Г.»).')
+    if a.uchasnyk:
+        a.details = True
     duckdb = need('duckdb')
     os.makedirs(a.cache, exist_ok=True)
     a.dfrom = iso(a.dfrom, '--from') if a.dfrom else None
@@ -131,6 +139,14 @@ def main():
     if a.dfrom: w.append(f"substr({dexpr},1,10) >= '{a.dfrom}'")
     if a.dto: w.append(f"substr({dexpr},1,10) <= '{a.dto}'")
     jw = f"(reporting_judge ILIKE '%{esc(a.judge)}%'" + (f" OR judges_field ILIKE '%{esc(a.judge)}%')" if a.details else ')') if a.judge else None
+    if a.uchasnyk:                                   # поле judges_field: «Роль: Прізвище І.Б., Роль: …»
+        toks = [t for t in re.split(r"[\s.,]+", a.judge) if t]
+        slova = [re.escape(t) for t in toks if len(t) > 1]
+        inits = [t for t in toks if len(t) == 1]
+        imia = '(' + '|'.join(slova) + ')' + (r'\s+' + r'\.?\s*'.join(re.escape(i) for i in inits[:2]) if inits else r'[\s,]')
+        rol = lambda r: esc(f"(?i)(^|, ){r}: {imia}")
+        jw = (f"regexp_matches(judges_field, '{rol('(Головуючий суддя|Суддя-учасник колегії)')}') "
+              f"AND NOT regexp_matches(judges_field, '{rol('Суддя-доповідач')}')")
     parts = []
     for y in years:
         core = fetch(FILES[y][0], os.path.join(a.cache, f'protokoly_core_{y}.tsv.gz'))
