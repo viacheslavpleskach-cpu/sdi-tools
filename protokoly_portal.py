@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Пошук протоколів автоматизованого розподілу прямо у відкритих даних (без покажчика на Диску).
 
-Автор: В'ячеслав Плескач. Версія 2.3 (27.11.2026): --dzherelo auto — основне джерело сайт ДСА (повніший набір:
+Автор: В'ячеслав Плескач. Версія 2.4 (13.12.2026): колонка uchasnyky — учасники справи з протоколу (як їх записав суд;
+у категоріях, де закон забороняє оприлюднення, їх немає); розбір дня — і для покажчика protokoly_indeks.py.
+Версія 2.3 (27.11.2026): --dzherelo auto — основне джерело сайт ДСА (повніший набір:
 28.04.2021 і далі, дозавантаження після 08.02.2026), data.gov.ua лише доповнює дні, яких немає на ДСА (напр. 18.07.2025);
 звірка 27.11.2026: спільні дні побайтово однакові (sha256). Версія 2.2 (26.11.2026): --from / --to / --around — РРРР-ММ-ДД або ДД.ММ.РРРР, як в інших скриптах (раніше
 ДД.ММ.РРРР давало traceback). Версія 2.1 (25.11.2026): мітки полів усередині квадратних дужок («[Примітки: Наказ…]» у причині
@@ -46,7 +48,8 @@ F = ['day_file', 'court_code', 'court_name', 'case_number', 'proc_number', 'doc_
      'distribution_start', 'distribution_end', 'entry_date', 'ground', 'category', 'subject', 'reporting_judge',
      'collegium', 'excluded_count', 'participating_count', 'participating_judges', 'excluded_judges',
      'replaced_judges', 'doc_create_date', 'doc_dbid', 'doc_id', 'judges_field',
-     'dzherelo', 'zvit_rozpodil_start', 'zvit_vykliucheni', 'zvit_uchasnyky', 'zvit_vypadkove_chyslo', 'zvit_obrano']
+     'dzherelo', 'zvit_rozpodil_start', 'zvit_vykliucheni', 'zvit_uchasnyky', 'zvit_vypadkove_chyslo', 'zvit_obrano',
+     'uchasnyky']
 
 
 def text(b64):
@@ -229,7 +232,8 @@ def row(x, day, src='', zdir=None):
             entry, clean(ground, 300), clean(f.get('category', ''), 250), clean(f.get('subject', ''), 250), clean(rj, 150),
             clean(f.get('coll', ''), 400), exn, pan, clean(pa, 3000), clean(ex, 8000), clean(repl, 600), cd,
             x.get('DOC_DBID', ''), x.get('DOC_ID', ''), clean(x.get('JUDGES', ''), 400),
-            src, norm_dt(zs) if zs else '', clean(zx, 8000), clean(zp, 4000), zr, clean(zo, 200)]
+            src, norm_dt(zs) if zs else '', clean(zx, 8000), clean(zp, 4000), zr, clean(zo, 200),
+            clean(f.get('parties', ''), 3000)]
 
 
 def _span(n):

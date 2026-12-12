@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Покажчик протоколів автоматизованого розподілу судових справ (сайт ДСА, oddata/757) для protokoly_poshuk.py.
+
+Автор: В'ячеслав Плескач. Версія 1.0 (13.12.2026).
+
+Джерело — набір ДСА «Протоколи (та звіти) автоматизованого розподілу…» (з 28.04.2021; архів на день публікації);
+дні, яких на ДСА немає (напр. 18.07.2025), — з data.gov.ua. Розбір протоколу — той самий, що в protokoly_portal.py
+(колонки F, зокрема звіт про розподіл zvit_* і учасники справи uchasnyky). Покажчик містить учасників справ, тому
+публікується лише в ПРИВАТНОМУ репозиторії (viacheslavpleskach-cpu/protokoly-indeks).
+
+Команди:
+  dni   --rik РРРР --out ТЕКА [--obrobleno файл.json] [--procesiv N] [--dni РРРРММДД,…]
+        обробити дні публікації року (лише ті, чиїх архівів ще немає в obrobleno) → ТЕКА/den_РРРРММДД.parquet;
+        obrobleno.json: {день: [адреси архівів]} — зміна адреси (ДСА переопублікував архів) = день обробляється знову.
+  rik   --rik РРРР --dni ТЕКА --out ТЕКА2 [--ranishi kliuchi_РРРР.parquet,…]
+        зібрати рік: повтори одного протоколу (doc_dbid+doc_id) — лише найраніший день публікації; протоколи, що вже є
+        в покажчиках попередніх років (--ranishi), відкидаються. Результат: sud_РРРР_NN (усі колонки, 64 групи за
+        кодом суду, код % 64), sprava_РРРР_NN (тонкий покажчик «ключ справи → суд, протокол», 16 шардів, md5 % 16),
+        storony_РРРР (учасники — для пошуку за учасником), kliuchi_РРРР (doc_dbid, doc_id, день),
+        chastyna_РРРР.json (кількість, дні, sha256 файлів).
+  perevir --rik РРРР --dir ТЕКА2   — перевірка: шарди, кількість, ключі без повторів, sha256.
+  plan  --stan ТЕКА                — JSON-перелік років, у яких є нові чи переопубліковані дні (порівняння паспорта
+        набору з ТЕКА/obrobleno_РРРР.json); для щоденного запуску.
+  publikuj --rik РРРР --dir ТЕКА2 --repo ВЛАСНИК/РЕПО --meta meta.json
+        реліз ix-РРРР-<час> з файлами року (gh, токен GH_TOKEN), перевірка кількості файлів, запис у meta.json;
+        старі релізи ix-РРРР — видаляються, крім двох найновіших (уже після запису meta.json).
+
+Учасники справ: покажчик публікується лише в приватному репозиторії; читання з чатів — після add_repo (читання).
+
+Ключ справи k — як у edrsr.py 3.11+: без усіх пробільних символів і регістру, без кінцевого літерного суфікса.
+"""
+import argparse, glob, hashlib, json, os, re, subprocess, sys, time, zipfile
+from concurrent.futures import ProcessPoolExecutor
+
+TUT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TUT)
+import protokoly_portal as P  # noqa: E402
+
+SHARDIV = 16      # тонкий покажчик за справою
+GRUP = 64         # повні рядки за кодом суду
+PROBILY_SQL = r'[\s\x{0B}\x{1C}-\x{1F}\x{85}\pZ\x{200B}\x{2060}\x{FEFF}]+'
+KEY_SQL = (f"regexp_replace(lower(regexp_replace(coalesce(case_number,''), '{PROBILY_SQL}', '', 'g')), "
+           f"'-[^/0-9-]{{1,4}}$', '')")
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def need(mod):
+    try:
+        return __import__(mod)
+    except ImportError:
+        sys.exit(f'Немає пакета «{mod}»: python3 -m pip install -q --break-system-packages {mod}')
+
+
+def sha256(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def obrobyty_den(args):
+    """Один день публікації: усі його архіви → den_РРРРММДД.parquet. → (день, протоколів, помилка)."""
+    day, files, out = args
+    duckdb = need('duckdb')
+    rows, errs = [], []
+    for url, name, src in files:
+        z = os.path.join(out, f'_{day}_{name}')
+        for att in range(4):
+            rc = subprocess.run(['curl', '-sS', '-L', '-f', '-m', '1200', '-o', z, url], capture_output=True, text=True)
+            if rc.returncode == 0:
+                break
+            time.sleep(10 * (att + 1))
+        else:
+            errs.append(f'{name}: {rc.stderr[:120]}')
+            continue
+        try:
+            with zipfile.ZipFile(z) as zf:
+                for nm in zf.namelist():
+                    if nm.endswith('.json'):
+                        for x in json.loads(zf.read(nm)).get('items', []):
+                            rows.append(P.row(x, day, src))
+        except Exception as e:
+            errs.append(f'{name}: {repr(e)[:120]}')
+        finally:
+            if os.path.exists(z):
+                os.remove(z)
+    if errs:
+        return day, None, '; '.join(errs)[:400]
+    con = duckdb.connect()
+    con.execute('CREATE TABLE t (' + ', '.join(f'"{c}" VARCHAR' for c in P.F) + ')')
+    if rows:
+        con.executemany('INSERT INTO t VALUES (' + ','.join('?' * len(P.F)) + ')',
+                        [[None if v is None else str(v) for v in r] for r in rows])
+    tmp = os.path.join(out, f'den_{day}.parquet.part')
+    con.execute(f"COPY t TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)")
+    os.replace(tmp, os.path.join(out, f'den_{day}.parquet'))
+    return day, len(rows), ''
+
+
+def cmd_dni(a):
+    os.makedirs(a.out, exist_ok=True)
+    res, note = P.resources('auto')
+    if note:
+        log(note)
+    obr = json.load(open(a.obrobleno, encoding='utf-8')) if a.obrobleno and os.path.exists(a.obrobleno) else {}
+    days = sorted(d for d in res if d.startswith(str(a.rik)))
+    if a.dni:
+        days = [d for d in days if d in set(a.dni.split(','))]
+    todo = [d for d in days if sorted(u for u, _, _ in res[d]) != sorted(obr.get(d, []))]
+    log(f'{a.rik}: днів у наборі {len(days)}, до обробки {len(todo)} (процесів {a.procesiv})')
+    t, done, fail = time.time(), 0, []
+    with ProcessPoolExecutor(a.procesiv) as ex:
+        for day, n, err in ex.map(obrobyty_den, [(d, res[d], a.out) for d in todo]):
+            if n is None:
+                fail.append(day)
+                log(f'  {day}: ПОМИЛКА {err}')
+                continue
+            obr[day] = sorted(u for u, _, _ in res[day])
+            done += 1
+            if done % 20 == 0 or done == len(todo):
+                log(f'  оброблено {done}/{len(todo)} днів за {time.time() - t:.0f} с')
+                if a.obrobleno:
+                    json.dump(obr, open(a.obrobleno, 'w', encoding='utf-8'), ensure_ascii=False, indent=0, sort_keys=True)
+    if a.obrobleno:
+        json.dump(obr, open(a.obrobleno, 'w', encoding='utf-8'), ensure_ascii=False, indent=0, sort_keys=True)
+    log(f'Готово: {done} днів за {time.time() - t:.0f} с; помилок {len(fail)}' + (f': {", ".join(fail[:10])}' if fail else ''))
+    if fail:
+        sys.exit(3)
+
+
+def cmd_rik(a):
+    duckdb = need('duckdb')
+    os.makedirs(a.out, exist_ok=True)
+    y = str(a.rik)
+    fs = sorted(glob.glob(os.path.join(a.dni, f'den_{y}*.parquet')))
+    if not fs:
+        sys.exit(f'Немає файлів днів {y} у {a.dni}')
+    con = duckdb.connect()
+    con.execute(f"SET memory_limit='{a.memory}'")
+    lst = '[' + ','.join("'" + f.replace("'", "''") + "'" for f in fs) + ']'
+    con.execute(f"""CREATE TABLE r AS SELECT * FROM (
+        SELECT *, {KEY_SQL} AS k,
+               row_number() OVER (PARTITION BY doc_dbid, doc_id ORDER BY day_file, dzherelo) AS _n
+        FROM read_parquet({lst}, union_by_name=true)) WHERE _n = 1""")
+    con.execute('ALTER TABLE r DROP COLUMN _n')
+    vsogo = con.execute('SELECT count(*) FROM r').fetchone()[0]
+    vidkynuto = 0
+    if a.ranishi:
+        rl = '[' + ','.join("'" + f + "'" for f in a.ranishi.split(',') if f) + ']'
+        n0 = vsogo
+        con.execute(f"DELETE FROM r WHERE (doc_dbid, doc_id) IN (SELECT doc_dbid, doc_id FROM read_parquet({rl}))")
+        vsogo = con.execute('SELECT count(*) FROM r').fetchone()[0]
+        vidkynuto = n0 - vsogo
+    for f in glob.glob(os.path.join(a.out, f'*_{y}_*.parquet')) + glob.glob(os.path.join(a.out, f'*_{y}.parquet')):
+        os.remove(f)
+    # повні рядки — лише за судом (GRUP груп); за справою — тонкий покажчик «справа → суд, протокол» (SHARDIV шардів)
+    for p in range(GRUP):
+        con.execute(f"""COPY (SELECT * FROM r WHERE coalesce(TRY_CAST(court_code AS INT), 0) % {GRUP} = {p}
+                              ORDER BY court_code, k, day_file)
+                        TO '{a.out}/sud_{y}_{p:02d}.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 50000)""")
+    for p in range(SHARDIV):
+        con.execute(f"""COPY (SELECT k, case_number, court_code, doc_dbid, doc_id, day_file FROM r
+                              WHERE coalesce(TRY_CAST('0x' || substr(md5(k), 1, 8) AS BIGINT) % {SHARDIV}, 0) = {p} ORDER BY k)
+                        TO '{a.out}/sprava_{y}_{p:02d}.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 200000)""")
+    con.execute(f"""COPY (SELECT doc_dbid, doc_id, day_file, court_code, case_number, k, proc_number, protocol_type,
+                                 distribution_start, entry_date, reporting_judge, uchasnyky
+                          FROM r WHERE coalesce(uchasnyky, '') <> '' ORDER BY court_code, k)
+                    TO '{a.out}/storony_{y}.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 200000)""")
+    con.execute(f"COPY (SELECT doc_dbid, doc_id, day_file FROM r ORDER BY doc_dbid, doc_id) TO '{a.out}/kliuchi_{y}.parquet' (FORMAT parquet, COMPRESSION zstd)")
+    d1, d2, zv, uch = con.execute("""SELECT min(day_file), max(day_file), count(*) FILTER (WHERE coalesce(zvit_vypadkove_chyslo,'') <> ''),
+                                            count(*) FILTER (WHERE coalesce(uchasnyky,'') <> '') FROM r""").fetchone()
+    dni = sorted(os.path.basename(f)[4:12] for f in fs)
+    files = {os.path.basename(f): {'sha256': sha256(f), 'bytes': os.path.getsize(f)}
+             for f in sorted(glob.glob(os.path.join(a.out, f'*_{y}_*.parquet')) + glob.glob(os.path.join(a.out, f'*_{y}.parquet')))}
+    meta = {'rik': int(y), 'protokoliv': vsogo, 'vidkynuto_bulo_v_ranishykh_rokakh': vidkynuto, 'zi_zvitom': zv,
+            'z_uchasnykamy': uch, 'den_pershyi': d1, 'den_ostannii': d2, 'dniv': len(dni), 'shardiv': SHARDIV, 'grup': GRUP,
+            'zibrano': time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime()), 'fajly': files}
+    json.dump(meta, open(os.path.join(a.out, f'chastyna_{y}.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    log(f'{y}: {vsogo} протоколів ({d1}–{d2}, {len(dni)} днів), зі звітом {zv}, з учасниками {uch}; '
+        f'відкинуто як уже наявні в попередніх роках: {vidkynuto}; файлів {len(files)}')
+
+
+def cmd_perevir(a):
+    duckdb = need('duckdb')
+    y = str(a.rik)
+    meta = json.load(open(os.path.join(a.dir, f'chastyna_{y}.json'), encoding='utf-8'))
+    con = duckdb.connect()
+    pomylky = []
+    for n, f in meta['fajly'].items():
+        p = os.path.join(a.dir, n)
+        if not os.path.exists(p) or (a.sha and sha256(p) != f['sha256']):
+            pomylky.append(f'{n}: немає або sha256 не збігається')
+    for vyd in ('sprava', 'sud'):
+        n = con.execute(f"SELECT count(*) FROM read_parquet('{a.dir}/{vyd}_{y}_*.parquet')").fetchone()[0]
+        if n != meta['protokoliv']:
+            pomylky.append(f'{vyd}: {n} рядків замість {meta["protokoliv"]}')
+    n, u = con.execute(f"SELECT count(*), count(DISTINCT (doc_dbid, doc_id)) FROM read_parquet('{a.dir}/kliuchi_{y}.parquet')").fetchone()
+    if n != u or n != meta['protokoliv']:
+        pomylky.append(f'kliuchi: {n} рядків, {u} унікальних, очікується {meta["protokoliv"]}')
+    zle = con.execute(f"""SELECT count(*) FROM (SELECT k, filename FROM read_parquet('{a.dir}/sprava_{y}_*.parquet', filename=true))
+                          WHERE (TRY_CAST('0x' || substr(md5(k), 1, 8) AS BIGINT) % {SHARDIV}) <> TRY_CAST(regexp_extract(filename, '_(\\d+)\\.parquet$', 1) AS INT)""").fetchone()[0]
+    if zle:
+        pomylky.append(f'sprava: {zle} записів не у своєму шарді')
+    if pomylky:
+        sys.exit('Перевірка НЕ пройдена:\n  ' + '\n  '.join(pomylky))
+    log(f'{y}: перевірку пройдено ({meta["protokoliv"]} протоколів, {len(meta["fajly"])} файлів)')
+
+
+def cmd_plan(a):
+    res, note = P.resources('auto')
+    if note:
+        log(note)
+    roky = set()
+    for d, files in res.items():
+        p = os.path.join(a.stan, f'obrobleno_{d[:4]}.json')
+        obr = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else {}
+        if sorted(u for u, _, _ in files) != sorted(obr.get(d, [])):
+            roky.add(int(d[:4]))
+    print(json.dumps(sorted(roky)))
+
+
+def gh(*args, check=True):
+    r = subprocess.run(['gh', *args], capture_output=True, text=True)
+    if check and r.returncode:
+        raise SystemExit(f'gh {" ".join(args[:3])}: {r.stderr.strip()[:300]}')
+    return r.stdout
+
+
+def cmd_publikuj(a):
+    y = str(a.rik)
+    ch = json.load(open(os.path.join(a.dir, f'chastyna_{y}.json'), encoding='utf-8'))
+    tag = f'ix-{y}-' + time.strftime('%Y%m%d-%H%M', time.gmtime())
+    files = [os.path.join(a.dir, n) for n in ch['fajly']] + [os.path.join(a.dir, f'chastyna_{y}.json')]
+    gh('release', 'create', tag, '--repo', a.repo, '--title', f'Покажчик протоколів {y} ({ch["den_pershyi"]}–{ch["den_ostannii"]})',
+       '--notes', f'Протоколів: {ch["protokoliv"]}; днів: {ch["dniv"]}; зібрано {ch["zibrano"]}.', '--latest=false')
+    for i in range(0, len(files), 20):
+        gh('release', 'upload', tag, '--repo', a.repo, '--clobber', *files[i:i + 20])
+    n = len(json.loads(gh('release', 'view', tag, '--repo', a.repo, '--json', 'assets'))['assets'])
+    if n != len(files):
+        raise SystemExit(f'{tag}: завантажено {n} файлів із {len(files)} — meta.json не оновлено')
+    meta = json.load(open(a.meta, encoding='utf-8')) if os.path.exists(a.meta) else {'roky': {}}
+    meta['roky'][y] = {'tag': tag, **{k: v for k, v in ch.items() if k != 'fajly'},
+                       'fajly': {k: v['sha256'] for k, v in ch['fajly'].items()}}
+    meta['onovleno'] = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())
+    meta['den_ostannii'] = max(v['den_ostannii'] for v in meta['roky'].values())
+    meta['den_pershyi'] = min(v['den_pershyi'] for v in meta['roky'].values())
+    json.dump(meta, open(a.meta, 'w', encoding='utf-8'), ensure_ascii=False, indent=1, sort_keys=True)
+    log(f'{tag}: опубліковано {n} файлів; meta.json оновлено')
+
+
+def cmd_prybraty(a):
+    """Видалити старі релізи ix-РРРР (крім двох найновіших і тих, що в meta.json)."""
+    meta = json.load(open(a.meta, encoding='utf-8'))
+    chynni = {v['tag'] for v in meta['roky'].values()}
+    tags = [t['tagName'] for t in json.loads(gh('release', 'list', '--repo', a.repo, '--limit', '200', '--json', 'tagName'))]
+    for y in meta['roky']:
+        stari = sorted((t for t in tags if t.startswith(f'ix-{y}-')), reverse=True)[2:]
+        for t in stari:
+            if t not in chynni:
+                gh('release', 'delete', t, '--repo', a.repo, '--yes', '--cleanup-tag', check=False)
+                log(f'видалено {t}')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest='cmd', required=True)
+    d = sp.add_parser('dni'); d.add_argument('--rik', type=int, required=True); d.add_argument('--out', required=True)
+    d.add_argument('--obrobleno'); d.add_argument('--procesiv', type=int, default=max(1, (os.cpu_count() or 2)))
+    d.add_argument('--dni', help='лише ці дні, РРРРММДД через кому')
+    r = sp.add_parser('rik'); r.add_argument('--rik', type=int, required=True); r.add_argument('--dni', required=True)
+    r.add_argument('--out', required=True); r.add_argument('--ranishi', help='kliuchi_РРРР.parquet попередніх років через кому')
+    r.add_argument('--memory', default='6GB')
+    v = sp.add_parser('perevir'); v.add_argument('--rik', type=int, required=True); v.add_argument('--dir', required=True)
+    v.add_argument('--sha', action='store_true')
+    pl = sp.add_parser('plan'); pl.add_argument('--stan', required=True)
+    pb = sp.add_parser('publikuj'); pb.add_argument('--rik', type=int, required=True); pb.add_argument('--dir', required=True)
+    pb.add_argument('--repo', required=True); pb.add_argument('--meta', required=True)
+    pr = sp.add_parser('prybraty'); pr.add_argument('--repo', required=True); pr.add_argument('--meta', required=True)
+    a = ap.parse_args()
+    {'dni': cmd_dni, 'rik': cmd_rik, 'perevir': cmd_perevir, 'plan': cmd_plan, 'publikuj': cmd_publikuj,
+     'prybraty': cmd_prybraty}[a.cmd](a)
+
+
+if __name__ == '__main__':
+    main()
