@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Пошук в індексі історії «Стан розгляду справ» (з 01.01.2023; кінець періоду — у stan_indeks_meta.json) для висновків.
 
+Версія 1.10 (12.12.2026): ключ запиту прибирає всі пробільні символи (як edrsr.py 3.11+); 394 номери, які в індексі
+записано з нерозривними пробілами (U+00A0 тощо) і через це лежать під «сирим» ключем в іншому шарді, знаходяться за
+переліком stan_nbsp.csv (поруч зі скриптом; індекс заморожено й не перебудовується).
+
 Версія 1.9 (11.12.2026): виправлено гонку потоків на чистому кеші — `spysok` (усі шарди в 4 потоки) падав із
 «curl: (23) Failure writing output» / «Не вдалося завантажити stan_istoriia_NN.parquet»: поки один потік читав
 stan_indeks_meta.json, інші бачили неповні метадані, обчислювали теку кешу «idx_bez_meta» і видаляли теки одне одного.
@@ -109,8 +113,18 @@ def need_duckdb():
 
 
 def key(case):
-    s = re.sub(r'\s+', '', (case or '')).lower()
+    s = re.sub(r'[\s\u200b\u2060\ufeff]+', '', (case or '')).lower()
     return re.sub(r'-[^/0-9-]{1,4}$', '', s)
+
+
+def nbsp_kliuchi(k):
+    """1.10: [(сирий ключ індексу, шард)] для номера, записаного в індексі з нерозривними пробілами (stan_nbsp.csv)."""
+    import csv
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stan_nbsp.csv')
+    if not os.path.exists(p):
+        return []
+    with open(p, encoding='utf-8', newline='') as fh:
+        return [(r['kliuch_indeksu'], int(r['shard'])) for r in csv.DictReader(fh) if r['kliuch'] == k]
 
 
 def court_norm(s):
@@ -350,6 +364,9 @@ def cmd_sprava(a):
     con = duckdb.connect()
     q = f"select {', '.join(COLS)} from read_parquet('{f}') where k = ?"
     rows = [dict(zip(COLS, r)) for r in con.execute(q, [k]).fetchall()]
+    for kr, sh in nbsp_kliuchi(k):                      # 1.10: номер з нерозривними пробілами в індексі
+        fr = get(f'stan_istoriia_{sh:02d}.parquet', a)
+        rows += [dict(zip(COLS, r)) for r in con.execute(f"select {', '.join(COLS)} from read_parquet('{fr}') where k = ?", [kr]).fetchall()]
     do = meta(a)['do']
     kh_do, kh = khvist_files(a)
     if kh:
