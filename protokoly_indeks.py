@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Покажчик протоколів автоматизованого розподілу судових справ (сайт ДСА, oddata/757) для protokoly_poshuk.py.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (13.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.1 (13.12.2026): dni --pivrik 1|2 і plan --pivrichchia — обробка за півріччями (перша збірка
+цілими роками тривала 4,1–4,2 год на рік і впиралася в межу часу GitHub). Версія 1.0 (13.12.2026).
 
 Джерело — набір ДСА «Протоколи (та звіти) автоматизованого розподілу…» (з 28.04.2021; архів на день публікації);
 дні, яких на ДСА немає (напр. 18.07.2025), — з data.gov.ua. Розбір протоколу — той самий, що в protokoly_portal.py
@@ -110,6 +111,8 @@ def cmd_dni(a):
     days = sorted(d for d in res if d.startswith(str(a.rik)))
     if a.dni:
         days = [d for d in days if d in set(a.dni.split(','))]
+    if a.pivrik:                                   # 1.1: півріччя — щоб один запуск укладався в межу часу GitHub
+        days = [d for d in days if (d[4:6] <= '06') == (a.pivrik == 1)]
     todo = [d for d in days if sorted(u for u, _, _ in res[d]) != sorted(obr.get(d, []))]
     log(f'{a.rik}: днів у наборі {len(days)}, до обробки {len(todo)} (процесів {a.procesiv})')
     t, done, fail = time.time(), 0, []
@@ -210,6 +213,11 @@ def cmd_perevir(a):
     log(f'{y}: перевірку пройдено ({meta["protokoliv"]} протоколів, {len(meta["fajly"])} файлів)')
 
 
+def _obr(stan, y):
+    p = os.path.join(stan, f'obrobleno_{y}.json')
+    return json.load(open(p, encoding='utf-8')) if os.path.exists(p) else {}
+
+
 def cmd_plan(a):
     res, note = P.resources('auto')
     if note:
@@ -220,6 +228,10 @@ def cmd_plan(a):
         obr = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else {}
         if sorted(u for u, _, _ in files) != sorted(obr.get(d, [])):
             roky.add(int(d[:4]))
+    if a.pivrichchia:                              # 1.1: для матриці — «РРРР-1»/«РРРР-2» з новими днями
+        print(json.dumps(sorted({f'{d[:4]}-{1 if d[4:6] <= "06" else 2}' for d in res
+                                 if sorted(u for u, _, _ in res[d]) != sorted(_obr(a.stan, d[:4]).get(d, []))})))
+        return
     print(json.dumps(sorted(roky)))
 
 
@@ -271,12 +283,14 @@ def main():
     d = sp.add_parser('dni'); d.add_argument('--rik', type=int, required=True); d.add_argument('--out', required=True)
     d.add_argument('--obrobleno'); d.add_argument('--procesiv', type=int, default=max(1, (os.cpu_count() or 2)))
     d.add_argument('--dni', help='лише ці дні, РРРРММДД через кому')
+    d.add_argument('--pivrik', type=int, choices=[1, 2], help='лише січень–червень (1) або липень–грудень (2)')
     r = sp.add_parser('rik'); r.add_argument('--rik', type=int, required=True); r.add_argument('--dni', required=True)
     r.add_argument('--out', required=True); r.add_argument('--ranishi', help='kliuchi_РРРР.parquet попередніх років через кому')
     r.add_argument('--memory', default='6GB')
     v = sp.add_parser('perevir'); v.add_argument('--rik', type=int, required=True); v.add_argument('--dir', required=True)
     v.add_argument('--sha', action='store_true')
     pl = sp.add_parser('plan'); pl.add_argument('--stan', required=True)
+    pl.add_argument('--pivrichchia', action='store_true', help='вивести півріччя «РРРР-1»/«РРРР-2», а не роки')
     pb = sp.add_parser('publikuj'); pb.add_argument('--rik', type=int, required=True); pb.add_argument('--dir', required=True)
     pb.add_argument('--repo', required=True); pb.add_argument('--meta', required=True)
     pr = sp.add_parser('prybraty'); pr.add_argument('--repo', required=True); pr.add_argument('--meta', required=True)
