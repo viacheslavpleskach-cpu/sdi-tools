@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Покажчик протоколів автоматизованого розподілу судових справ (сайт ДСА, oddata/757) для protokoly_poshuk.py.
 
-Автор: В'ячеслав Плескач. Версія 1.1 (13.12.2026): dni --pivrik 1|2 і plan --pivrichchia — обробка за півріччями (перша збірка
+Автор: В'ячеслав Плескач. Версія 1.2 (13.12.2026): rik — база на диску й відбір повторів за вузькими колонками (перша збірка
+зупинилася на 2023 році: рік цілком у пам'яті перевищив ресурси сервера GitHub). Версія 1.1 (13.12.2026): dni --pivrik 1|2 і plan --pivrichchia — обробка за півріччями (перша збірка
 цілими роками тривала 4,1–4,2 год на рік і впиралася в межу часу GitHub). Версія 1.0 (13.12.2026).
 
 Джерело — набір ДСА «Протоколи (та звіти) автоматизованого розподілу…» (з 28.04.2021; архів на день публікації);
@@ -142,14 +143,26 @@ def cmd_rik(a):
     fs = sorted(glob.glob(os.path.join(a.dni, f'den_{y}*.parquet')))
     if not fs:
         sys.exit(f'Немає файлів днів {y} у {a.dni}')
-    con = duckdb.connect()
+    # 1.2: база на диску (а не в пам'яті) — рік має кілька ГБ широких рядків; повтори — за вузькими колонками
+    db = os.path.join(a.out, f'_rik_{y}.duckdb')
+    for f in (db, db + '.wal'):
+        if os.path.exists(f):
+            os.remove(f)
+    con = duckdb.connect(db)
     con.execute(f"SET memory_limit='{a.memory}'")
+    con.execute(f"SET temp_directory='{os.path.join(a.out, '_tmp')}'")
+    con.execute('SET preserve_insertion_order=false')
     lst = '[' + ','.join("'" + f.replace("'", "''") + "'" for f in fs) + ']'
-    con.execute(f"""CREATE TABLE r AS SELECT * FROM (
-        SELECT *, {KEY_SQL} AS k,
-               row_number() OVER (PARTITION BY doc_dbid, doc_id ORDER BY day_file, dzherelo) AS _n
-        FROM read_parquet({lst}, union_by_name=true)) WHERE _n = 1""")
-    con.execute('ALTER TABLE r DROP COLUMN _n')
+    con.execute(f"""CREATE TABLE vybir AS SELECT doc_dbid, doc_id, min(day_file || '|' || dzherelo) AS pershyi
+                    FROM read_parquet({lst}, union_by_name=true) GROUP BY doc_dbid, doc_id""")
+    con.execute(f"""CREATE TABLE r AS SELECT p.*, {KEY_SQL.replace('case_number', 'p.case_number')} AS k
+                    FROM read_parquet({lst}, union_by_name=true) p
+                    JOIN vybir v ON p.doc_dbid = v.doc_dbid AND p.doc_id = v.doc_id
+                                AND p.day_file || '|' || p.dzherelo = v.pershyi""")
+    # той самий протокол двічі в одному дні й джерелі (повтор в архіві) — лишити один рядок
+    con.execute("""DELETE FROM r WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER
+                    (PARTITION BY doc_dbid, doc_id ORDER BY rowid) AS n FROM r) WHERE n > 1)""")
+    con.execute('DROP TABLE vybir')
     vsogo = con.execute('SELECT count(*) FROM r').fetchone()[0]
     vidkynuto = 0
     if a.ranishi:
@@ -183,6 +196,12 @@ def cmd_rik(a):
             'z_uchasnykamy': uch, 'den_pershyi': d1, 'den_ostannii': d2, 'dniv': len(dni), 'shardiv': SHARDIV, 'grup': GRUP,
             'zibrano': time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime()), 'fajly': files}
     json.dump(meta, open(os.path.join(a.out, f'chastyna_{y}.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    con.close()
+    for f in (db, db + '.wal'):
+        if os.path.exists(f):
+            os.remove(f)
+    import shutil
+    shutil.rmtree(os.path.join(a.out, '_tmp'), ignore_errors=True)
     log(f'{y}: {vsogo} протоколів ({d1}–{d2}, {len(dni)} днів), зі звітом {zv}, з учасниками {uch}; '
         f'відкинуто як уже наявні в попередніх роках: {vidkynuto}; файлів {len(files)}')
 
@@ -286,7 +305,7 @@ def main():
     d.add_argument('--pivrik', type=int, choices=[1, 2], help='лише січень–червень (1) або липень–грудень (2)')
     r = sp.add_parser('rik'); r.add_argument('--rik', type=int, required=True); r.add_argument('--dni', required=True)
     r.add_argument('--out', required=True); r.add_argument('--ranishi', help='kliuchi_РРРР.parquet попередніх років через кому')
-    r.add_argument('--memory', default='6GB')
+    r.add_argument('--memory', default='4GB')
     v = sp.add_parser('perevir'); v.add_argument('--rik', type=int, required=True); v.add_argument('--dir', required=True)
     v.add_argument('--sha', action='store_true')
     pl = sp.add_parser('plan'); pl.add_argument('--stan', required=True)
