@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Відкриті дані Вищої ради правосуддя на data.gov.ua: попередні скарги скаржника чи щодо судді, склад
-Дисциплінарної палати на дату, звірка «Реєстру_рішень_ВРП.csv», пошук у текстах актів, одноосібні акти.
+Дисциплінарної палати на дату, звірка «Реєстру_рішень_ВРП.csv», пошук у текстах актів, одноосібні акти;
+автоматизований розподіл матеріалів, проєкти порядків денних, стягнення, відсторонення, звільнення, втручання.
 
-Автор: В'ячеслав Плескач. Версія 1.5 (13.12.2026): `suddia --sud` порівнює назву суду за основами слів, без відмінка: у голосуваннях суд записано в родовому («Київського окружного адміністративного суду»), і пошук за
+Автор: В'ячеслав Плескач. Версія 2.0 (13.12.2026): команди `rozpodil` (набір 83d567d1 — розподіл матеріалів між
+членами ВРП та інспекторами; JSON 1,7 ГБ стискається в компактний індекс у кеші без повних звітів, звіт — `--zvit`),
+`poriadok` (9234110d — проєкти порядків денних ВРП і палат за роками) і `stiahnennia` (305877d5 притягнення,
+9328aad3 звільнення, 0bf18f2b відсторонення, a1eaafbc повідомлення про втручання); `stan` показує й ці набори;
+вибір ресурсу не залежить від запису формату («JSON» і «.json»). Для індексу розподілу потрібен пакет ijson (bash get.sh).
+Версія 1.5 (13.12.2026): `suddia --sud` порівнює назву суду за основами слів, без відмінка: у голосуваннях суд записано в родовому («Київського окружного адміністративного суду»), і пошук за
 назвою в називному давав 0 (картка справи, крок «суддя-ВРП»); допускається одна пропущена літера в основі (описки на
 кшталт «оружного»); голосування з довгим переліком суддів (понад 260 знаків) більше не втрачають поле судді. Версія 1.4 (06.12.2026): архів текстів розпаковується через bezpechne_rozpakuvannia.py —
 перевірка шляхів і символічних посилань, ліміти 20 ГБ і 500 000 файлів, коефіцієнт стиснення, вільне місце
@@ -20,6 +26,14 @@
       «Акти ВРП»: переліки XLSX колегіальних актів 2017–27.11.2024 (номер, дата, назва, посилання на hcj.gov.ua),
       одноосібних актів 2019–2026 (з 2025 р. — ухвали дисциплінарних інспекторів, хоч стовпець зветься «Член ВРП»),
       тексти лише за 2017 – січень 2021 р. (тут не використовуються), окремі думки 2016–2023.
+  rozpodil — https://data.gov.ua/dataset/83d567d1-4111-468a-b6cb-d3ac4d0f0ec2
+      розподіл матеріалів (скарг, висновків інспекторів тощо) між членами ВРП та дисциплінарними інспекторами:
+      надходження з 2017 р., оновлення щомісяця. ОДИН ЗАПИС = ОДИН РОЗПОДІЛ: той самий номер буває розподілено кілька
+      разів (зміна доповідача, розподіл висновку). Середня частина номера — порядковий номер скарги особи з тим самим
+      основним номером: «К-2972/0/7-24» і «К-2972/6/7-24» — різні скарги. Це розподіл, а не результат.
+  poriadok — https://data.gov.ua/dataset/9234110d-de5e-40fa-86a2-33879d803671
+      проєкти порядків денних ВРП і палат (XLSX за роками, 2021–2026; включно з майбутніми засіданнями).
+  stiahnennia — 305877d5 (притягнення), 9328aad3 (звільнення), 0bf18f2b (відсторонення), a1eaafbc (втручання).
 
 Команди:
   stan                                   — ресурси наборів, дати оновлення, охоплення JSON
@@ -38,10 +52,29 @@
                                          — витягти файл(и) акта з архіву
   odnoosibni [--khto "Прізвище"] [--rik 2026] [--nazva "регулярний вираз"]
                                          — одноосібні акти (з 2025 р. — ухвали інспекторів) за переліками XLSX
+  rozpodil [--skarzhnyk ПІБ] [--suddia ПІБ] [--sud "частина назви"] [--uchasnyk ПІБ] [--nomer № матеріалу]
+           [--dopovidach ПІБ] [--typ chlen|inspektor] [--kategoriia вираз] [--sut вираз] [--vid/--do РРРР-ММ-ДД]
+           [--zvit] [--limit 200]
+                                         — розподіли матеріалів (дата надходження, номер, категорія, учасники,
+                                           доповідач, час розподілу, виключені члени); хоч один фільтр обов'язковий;
+                                           --vid/--do — за датою надходження; --zvit — повні звіти про розподіл
+                                           знайдених записів (до 30; потоково з повного файлу, ~15 с)
+  poriadok [--nomer № скарги] [--suddia ПІБ] [--sud "частина"] [--skarzhnyk ПІБ] [--dopovidach ПІБ]
+           [--palata 1|2|3|vrp] [--data | --vid/--do РРРР-ММ-ДД] [--tekst вираз] [--limit 200]
+                                         — питання проєктів порядків денних (зокрема майбутніх засідань)
+  stiahnennia ["ПІБ судді"] [--sud "частина"] [--palata 1|2|3] [--vid/--do РРРР-ММ-ДД]
+              [--nabir prytiahnennia,zvilnennia,vidstoronennia,vtruchannia]
+                                         — стягнення, звільнення, відсторонення судді й повідомлення про втручання
+                                           (без ПІБ — перелік за періодом чи палатою з підсумком за видами стягнень)
 Спільні: --out файл.tsv|csv, --onovyty (завантажити заново, без кешу).
 
 Кеш — ~/.cache/vrp_od/ (метадані — 12 год; файли — доки на порталі не з'явиться новий ресурс). Архів текстів
 розпаковується один раз (~0,9 ГБ) лише для --teksty, poshuk, tekst і перевірки окремих думок у zvirka.
+Розподіл: distributions.json (1,7 ГБ, ≈3 хв) завантажується один раз і стискається в rozpodil_indeks.jsonl.gz
+(без reportText і списку обраних членів, ≈1 хв); індекс чинний, доки на порталі той самий ресурс, і повний файл для
+нього не потрібен — його можна видалити з кешу, тоді --zvit завантажить файл знову.
+Персональні дані: ПІБ скаржників брати лише для доводів конкретної скарги (повторні скарги, конфлікт інтересів),
+переліків звернень особи для інших цілей не складати.
 Перший рядок виводу — джерело й дата даних: зазначати у звіті в чаті (у тексті висновку — ні).
 
 Застереження: пошук за прізвищем дає й тезок — перевіряти ініціали, суд і текст ухвали; скарги, ще не розглянуті
@@ -55,7 +88,10 @@ import bezpechne_rozpakuvannia as br
 LIMIT_OBSIAH = 20 * br.GiB   # архіви текстів актів ВРП
 LIMIT_FAILIV = 500_000
 
-PKG = {'rishennia': '16a4fb23-e65d-4a4a-956d-32f5f2d14dd4', 'akty': '04ccf0ad-c7e5-4e13-99f5-1b08498d1255'}
+PKG = {'rishennia': '16a4fb23-e65d-4a4a-956d-32f5f2d14dd4', 'akty': '04ccf0ad-c7e5-4e13-99f5-1b08498d1255',
+       'rozpodil': '83d567d1-4111-468a-b6cb-d3ac4d0f0ec2', 'poriadok': '9234110d-de5e-40fa-86a2-33879d803671',
+       'prytiahnennia': '305877d5-f250-4849-a1b7-96d2344fea4e', 'zvilnennia': '9328aad3-cfd8-4934-9b90-c50d2dedbf81',
+       'vidstoronennia': '0bf18f2b-10d6-4f9c-b01e-9378f5e181e5', 'vtruchannia': 'a1eaafbc-241d-4099-a752-e99b95ec492c'}
 CACHE = os.path.expanduser('~/.cache/vrp_od')
 META_AGE = 12 * 3600
 ORGAN = {'Вища рада правосуддя': 'ВРП', 'Перша дисциплінарна палата': '1ДП',
@@ -131,16 +167,31 @@ def meta(kind, fresh=False):
         sys.exit(f'data.gov.ua не відповідає і кешу немає: {e}')
 
 
-def resource(kind, fmt, fresh=False):
-    """Найсвіжіший ресурс формату fmt ('JSON'/'ZIP') → (шлях, ресурс). Кеш за назвою файлу ресурсу."""
+def fmt_of(r):
+    """Формат ресурсу без крапок і пробілів у верхньому регістрі: портал пише і «JSON», і «.json»."""
+    return (r.get('format') or '').strip(' .').upper()
+
+
+def pick(kind, fmt, fresh=False):
+    """Найсвіжіший ресурс формату fmt без завантаження → (шлях у кеші, ресурс, позначка версії)."""
     m = meta(kind, fresh)
-    rs = [r for r in m['resources'] if (r.get('format') or '').upper() == fmt]
+    rs = [r for r in m['resources'] if fmt_of(r) == fmt]
     if not rs:
         sys.exit(f'У наборі {PKG[kind]} немає ресурсу {fmt}')
     r = max(rs, key=lambda r: r.get('last_modified') or r.get('created') or '')
-    name = r['url'].rsplit('/', 1)[-1]
-    path = os.path.join(CACHE, name)
-    stamp = r.get('last_modified') or r.get('created') or ''
+    return os.path.join(CACHE, r['url'].rsplit('/', 1)[-1]), r, r.get('last_modified') or r.get('created') or ''
+
+
+def resource(kind, fmt, fresh=False):
+    """Найсвіжіший ресурс формату fmt ('JSON'/'ZIP') → (шлях, ресурс). Кеш за назвою файлу ресурсу."""
+    path, r, stamp = pick(kind, fmt, fresh)
+    fetch(path, r, stamp, fresh)
+    return path, r
+
+
+def fetch(path, r, stamp, fresh=False):
+    """Завантажити ресурс у кеш, якщо його немає чи на порталі новіша версія (позначка — <файл>.stamp)."""
+    name = os.path.basename(path)
     sp = path + '.stamp'
 
     def stale():
@@ -154,7 +205,6 @@ def resource(kind, fmt, fresh=False):
                 with open(sp + f'.{os.getpid()}', 'w') as f:
                     f.write(stamp)
                 os.replace(sp + f'.{os.getpid()}', sp)
-    return path, r
 
 
 def norm_num(s):
@@ -208,7 +258,7 @@ def name_rx(q):
     if not rest:
         return re.compile(rf'(?<![А-ЯІЇЄҐа-яіїєґ]){stem}\w*', re.I)
     ini = [p[0] for p in rest[:2]]
-    tail = r'\s*'.join(rf'(?:{i}\.|{i}\w+)' for i in ini)
+    tail = r'\s*'.join(rf"(?:{i}\.|{i}[\w'’ʼ`]+)" for i in ini)     # «В’ячеслав» — з апострофом
     return re.compile(rf'(?<![А-ЯІЇЄҐа-яіїєґ]){stem}\w*\s+{tail}', re.I)
 
 
@@ -364,9 +414,15 @@ def write(rows, cols, a, sep='\t'):
 def cmd_stan(a):
     for k in PKG:
         m = meta(k, a.onovyty)
-        print(f'== {m["title"][:110]}\n   https://data.gov.ua/dataset/{PKG[k]}  змінено {m["metadata_modified"][:10]}')
-        for r in sorted(m['resources'], key=lambda r: r.get('name') or ''):
-            print(f'   {r.get("format","?"):5} {(r.get("size") or 0) / 1e6:8.1f} МБ  {(r.get("last_modified") or r.get("created") or "")[:10]}  {r.get("name")}')
+        print(f'== {k}: {m["title"][:110]}\n   https://data.gov.ua/dataset/{PKG[k]}  змінено {m["metadata_modified"][:10]}')
+        rs = sorted(m['resources'], key=lambda r: r.get('last_modified') or r.get('created') or '', reverse=True)
+        if k in ('rishennia', 'akty'):
+            rs = sorted(rs, key=lambda r: r.get('name') or '')
+        elif len(rs) > 3:      # у наборах стягнень — десятки щотижневих знімків 2020–2022 рр.
+            print(f'   ресурсів {len(rs)}; три найновіші:')
+            rs = rs[:3]
+        for r in rs:
+            print(f'   {fmt_of(r) or "?":5} {(r.get("size") or 0) / 1e6:8.1f} МБ  {(r.get("last_modified") or r.get("created") or "")[:10]}  {(r.get("name") or "").strip()[:90]}')
     d = load_json(a)
     c = collections.Counter((x['org'], x['day'][:4]) for x in d)
     docs = {(x['decisionNum'], x['day']) for x in d}
@@ -681,6 +737,458 @@ def cmd_odnoosibni(a):
     write(out, ['data', 'nomer', 'khto', 'nazva', 'posylannia', 'resurs'], a)
 
 
+# ---------- спільне для наборів розподілу, порядків денних і стягнень ----------
+
+NUM = re.compile(r'(?<![\w/-])([А-ЯІЇЄҐA-Z]{0,3}-?\d+/\d+/\d+-\d+)')
+LAT = str.maketrans('ABCEHIKMOPTXY', 'АВСЕНІКМОРТХУ')
+
+
+def num_key(s):
+    """Номер матеріалу для порівняння: без пробілів, «№», «вх.», латиниця → кирилиця, великі літери."""
+    s = re.sub(r'\s|№|вх\.?', '', str(s or ''), flags=re.I).upper().translate(LAT)
+    return s.replace('–', '-').replace('—', '-')
+
+
+def num_match(q):
+    """«К-2972/6/7-24» — точно (середня частина — номер окремої скарги особи); «К-2972/7-24» — будь-яка середня."""
+    k = num_key(q)
+    m = re.fullmatch(r'(.*?\d+)/(\d+-\d+)', k)
+    if m and k.count('/') == 1:
+        rx = re.compile(re.escape(m[1]) + r'/\d+/' + re.escape(m[2]))
+        return lambda s: bool(rx.fullmatch(num_key(s)))
+    return lambda s: num_key(s) == k
+
+
+def iso(d):
+    """«ДД.ММ.РРРР», datetime чи «РРРР-ММ-ДДT…» → «РРРР-ММ-ДД» (порожньо, якщо дати немає)."""
+    if hasattr(d, 'strftime'):
+        return d.strftime('%Y-%m-%d')
+    s = str(d or '').strip()
+    m = re.search(r'(\d{1,2})\.(\d{1,2})\.(\d{4})', s)
+    if m:
+        return f'{m[3]}-{int(m[2]):02d}-{int(m[1]):02d}'
+    m = re.match(r'\d{4}-\d\d-\d\d', s)
+    return m[0] if m else ''
+
+
+def in_period(day, a):
+    return day and (not a.vid or day >= a.vid) and (not a.do or day <= a.do) or (not day and not a.vid and not a.do)
+
+
+def stdout_limit(rows, a):
+    if not a.out and a.limit and len(rows) > a.limit:
+        print(f'# Показано перші {a.limit} з {len(rows)} рядків (--limit 0 — усі, --out файл — у файл)')
+        return rows[:a.limit]
+    return rows
+
+
+def short_name(v):
+    """«Плескач Вячеслав Юрійович» → «Плескач В.Ю.»; уже скорочене лишається."""
+    v = re.sub(r'\s+', ' ', str(v or '')).strip()
+    p = v.split(' ')
+    if len(p) == 3 and all(len(x) > 2 for x in p[1:]) and not any('.' in x for x in p):
+        return f'{p[0]} {p[1][0]}.{p[2][0]}.'
+    return v
+
+
+# ---------- rozpodil: автоматизований розподіл (83d567d1) ----------
+
+IDX_VER = 2
+TYP = {'Член Вищої ради правосуддя': 'член ВРП', 'Дициплінарний інспектор Вищої ради правосуддя': 'інспектор',
+       'Дисциплінарний інспектор Вищої ради правосуддя': 'інспектор'}
+
+
+def ijson_mod():
+    try:
+        import ijson
+    except ImportError:
+        sys.exit('Немає пакета «ijson» (потоковий розбір distributions.json, 1,7 ГБ). Встановіть залежності окремою '
+                 'командою: bash get.sh (або python3 -m pip install -q --break-system-packages ijson)')
+    return ijson
+
+
+def compact(x):
+    """Запис розподілу без reportText і списку обраних членів: лише те, що потрібно для пошуку й таблиці."""
+    s = x.get('assign') or {}
+    return {'i': x.get('id'), 'n': (x.get('caseNum') or '').strip(), 'r': (x.get('received') or '')[:10],
+            'c': (x.get('caseCategory') or '').strip(), 'e': re.sub(r'\s+', ' ', x.get('essence') or '').strip(),
+            'p': x.get('proceedingNum'),
+            'u': [[re.sub(r'\s+', ' ', p.get('name') or '').strip(), (p.get('roleName') or '').strip(), p.get('role') or '',
+                   re.sub(r'\s+', ' ', p.get('workplaceName') or '').strip()] for p in x.get('parties') or []],
+            'a': re.sub(r'^0000.*', '', s.get('assignDate') or '')[:16].replace('T', ' '), 's': re.sub(r'\s+', ' ', s.get('speaker') or '').strip(),
+            't': TYP.get((s.get('speakerType') or '').strip(), (s.get('speakerType') or '').strip()),
+            'url': s.get('reportUrl') or '', 'v': len(s.get('membersSelect') or []) or None,
+            'x': [[d.get('name') or '', d.get('reason') or ''] for d in s.get('membersDeselect') or [] if isinstance(d, dict)]}
+
+
+def rozpodil_index(a):
+    """Компактний індекс у кеші; перебудовується, коли на порталі новий ресурс. → (записи, заголовок)."""
+    import gzip
+    path, r, stamp = pick('rozpodil', 'JSON', a.onovyty)
+    ip = os.path.join(CACHE, 'rozpodil_indeks.jsonl.gz')
+    want = {'ver': IDX_VER, 'stamp': stamp, 'url': r['url']}
+
+    def header():
+        try:
+            with gzip.open(ip, 'rt', encoding='utf-8') as f:
+                return json.loads(f.readline())
+        except Exception:
+            return {}
+
+    def valid():
+        h = header()
+        return all(h.get(k) == v for k, v in want.items())
+
+    if a.onovyty or not valid():
+        ijson = ijson_mod()
+        with cache_lock('rozpodil_indeks'):
+            if a.onovyty or not valid():
+                fetch(path, r, stamp, a.onovyty)
+                say(f'Будую індекс розподілу з {os.path.basename(path)} (один раз, ≈1 хв)…')
+                tmp = f'{ip}.part.{os.getpid()}'
+                n, days = 0, []
+                try:
+                    with open(path, 'rb') as f, gzip.open(tmp + '.body', 'wt', encoding='utf-8') as g:
+                        for x in ijson.items(f, 'item'):
+                            c = compact(x)
+                            g.write(json.dumps(c, ensure_ascii=False, separators=(',', ':')) + '\n')
+                            n += 1
+                            if c['r']:
+                                days.append(c['r'])
+                    h = dict(want, zapysiv=n, vid=min(days), do=max(days), name=(r.get('name') or '').strip(),
+                             zbudovano=dt.datetime.now().strftime('%Y-%m-%d %H:%M'))
+                    with gzip.open(tmp, 'wt', encoding='utf-8') as g, gzip.open(tmp + '.body', 'rt', encoding='utf-8') as b:
+                        g.write(json.dumps(h, ensure_ascii=False) + '\n')
+                        shutil.copyfileobj(b, g)
+                    os.replace(tmp, ip)
+                finally:
+                    for t in (tmp, tmp + '.body'):
+                        if os.path.exists(t):
+                            os.remove(t)
+    with gzip.open(ip, 'rt', encoding='utf-8') as f:
+        h = json.loads(f.readline())
+        rows = [json.loads(line) for line in f]
+    return rows, h
+
+
+def zvity(ids, a):
+    """Повні звіти про розподіл (reportText) для записів з ids — потоково з distributions.json."""
+    ijson = ijson_mod()
+    path, r, stamp = pick('rozpodil', 'JSON', False)
+    fetch(path, r, stamp)
+    say(f'Шукаю звіти в {os.path.basename(path)} (≈15 с)…')
+    out = {}
+    with open(path, 'rb') as f:
+        for x in ijson.items(f, 'item'):
+            if x.get('id') in ids:
+                out[x['id']] = ((x.get('assign') or {}).get('reportText') or '').replace('\r\n', '\n').replace('\r', '\n')
+                if len(out) == len(ids):
+                    break
+    return out
+
+
+def parties(c, roles):
+    return [p for p in c['u'] if p[2] in roles]
+
+
+JUDGE = ('суддя',)
+COMPL = ('скаржник', 'представик')
+
+
+def cmd_rozpodil(a):
+    if not any([a.skarzhnyk, a.suddia, a.sud, a.uchasnyk, a.nomer, a.dopovidach, a.kategoriia, a.sut]):
+        sys.exit('Потрібен хоч один фільтр: --skarzhnyk, --suddia, --sud, --uchasnyk, --nomer, --dopovidach, '
+                 '--kategoriia чи --sut (лише період — забагато записів).')
+    R, h = rozpodil_index(a)
+    print(f'# Джерело: data.gov.ua {PKG["rozpodil"]}, ресурс «{h.get("name")}», оновлено {h["stamp"][:10]}; '
+          f'{h["zapysiv"]} розподілів, надходження {h["vid"]} – {h["do"]}. Розподіл — не результат: рішення за '
+          f'скаргою брати з ухвали чи набору рішень (skarzhnyk, suddia).')
+    rs = name_rx(a.skarzhnyk) if a.skarzhnyk else None
+    rj = name_rx(a.suddia) if a.suddia else None
+    ru = name_rx(a.uchasnyk) if a.uchasnyk else None
+    rd = name_rx(a.dopovidach) if a.dopovidach else None
+    sm = sud_match(a.sud) if a.sud else None
+    nm = num_match(a.nomer) if a.nomer else None
+    rk = re.compile(a.kategoriia, re.I) if a.kategoriia else None
+    re_ = re.compile(a.sut, re.I) if a.sut else None
+    typ = {'chlen': 'член ВРП', 'inspektor': 'інспектор'}.get(a.typ or '')
+    found, hit_names = [], collections.Counter()
+    for c in R:
+        if (a.vid or a.do) and not in_period(c['r'], a):
+            continue
+        if nm and not nm(c['n']) or rk and not rk.search(c['c']) or re_ and not re_.search(c['e']):
+            continue
+        if typ and c['t'] != typ or rd and not rd.search(c['s']):
+            continue
+        if rs:
+            hs = [p[0] for p in parties(c, COMPL) if rs.search(p[0].translate(APO))]
+            if not hs:
+                continue
+            hit_names.update(hs)
+        if rj or sm:
+            js = [p for p in parties(c, JUDGE) if (not rj or rj.search(p[0].translate(APO))) and (not sm or sm(p[3]))]
+            if not js and rj and not sm:      # суддя без ролі «суддя» (старі записи) — в суті «(суддя …)»
+                js = [['', '', '', '']] if rj.search(c['e'].translate(APO)) else []
+            if not js:
+                continue
+            hit_names.update(p[0] for p in js if p[0] and rj)
+        if ru:
+            hs = [p[0] for p in c['u'] if ru.search(p[0].translate(APO))]
+            if not hs:
+                continue
+            hit_names.update(hs)
+        found.append(c)
+    found.sort(key=lambda c: (c['r'], c['n'], c['a']))
+    nums = collections.Counter(c['n'] for c in found)
+    print(f'# Знайдено розподілів: {len(found)}, матеріалів (номерів): {len(nums)}; розподілено більше одного разу: '
+          f'{sum(1 for v in nums.values() if v > 1)}')
+    if found:
+        yc = collections.Counter(c['r'][:4] for c in found)
+        print('# За роком надходження: ' + ', '.join(f'{y} — {yc[y]}' for y in sorted(yc)))
+        if not a.dopovidach:
+            sc = collections.Counter(short_name(c['s']) + (' (інсп.)' if c['t'] == 'інспектор' else '') for c in found)
+            print('# Доповідачі: ' + '; '.join(f'{k} — {v}' for k, v in sc.most_common(10)))
+        else:
+            cc = collections.Counter(c['c'] for c in found)
+            print('# Категорії: ' + '; '.join(f'{k} — {v}' for k, v in cc.most_common(6)))
+    if len(hit_names) > 1:
+        print('# Варіанти запису ПІБ — перевірте тезок: ' + '; '.join(f'{k} — {v}' for k, v in hit_names.most_common(10)))
+    if a.skarzhnyk or a.uchasnyk:
+        print('# ПІБ скаржників — персональні дані: брати лише для доводів цієї скарги.')
+    rows = []
+    for c in found:
+        js = parties(c, JUDGE)
+        rows.append({'nadiishlo': ddmm(c['r']), 'nomer': c['n'], 'kategoriia': c['c'],
+                     'skarzhnyk': '; '.join(p[0] for p in parties(c, COMPL)),
+                     'suddia': '; '.join(p[0] for p in js), 'sud': '; '.join(dict.fromkeys(p[3] for p in js if p[3])),
+                     'inshi': '; '.join(f'{p[0]} ({p[1]})' for p in c['u'] if p[2] not in JUDGE + COMPL),
+                     'dopovidach': c['s'], 'typ': c['t'],
+                     'rozpodil': (ddmm(c['a'][:10]) + c['a'][10:]) if c['a'] else '',
+                     'vykliucheno': '; '.join(f'{x[0]} ({x[1]})' if x[1] else x[0] for x in c['x']),
+                     'sut': c['e'] if a.out else c['e'][:200], 'zvit': c['url'], '_i': c['i']})
+    cols = ['nadiishlo', 'nomer', 'kategoriia', 'skarzhnyk', 'suddia', 'sud', 'dopovidach', 'typ', 'rozpodil',
+            'vykliucheno', 'sut']
+    if a.out:
+        cols += ['inshi', 'zvit']
+    write(stdout_limit(rows, a), cols, a)
+    if a.zvit:
+        if not rows:
+            return
+        if len(rows) > 30:
+            print(f'# --zvit: знайдено {len(rows)} розподілів; звіти видаються не більше ніж для 30 — звузьте фільтр '
+                  f'(--nomer, --vid/--do).')
+            return
+        zv = zvity({r['_i'] for r in rows}, a)
+        for r in rows:
+            print(f'\n== Звіт про розподіл: {r["nomer"]}, {r["rozpodil"]}, доповідач {r["dopovidach"]} ({r["typ"]})')
+            print(zv.get(r['_i']) or '(звіту в записі немає)')
+
+
+# ---------- poriadok: проєкти порядків денних (9234110d) ----------
+
+ORG_PD = {'вища рада правосуддя': 'ВРП', 'перша дисциплінарна палата': '1ДП', 'друга дисциплінарна палата': '2ДП',
+          'третя дисциплінарна палата': '3ДП'}
+PAL_PD = {'1': '1ДП', '1дп': '1ДП', '2': '2ДП', '2дп': '2ДП', '3': '3ДП', '3дп': '3ДП', 'vrp': 'ВРП', 'врп': 'ВРП', '0': 'ВРП'}
+JSEG = re.compile(r'(?is)(?:щодо|стосовно)\s+(?:судді|суддів)\s+(?P<j>.+?)(?=,\s*відкрит|\s*\(|\s*$)')
+
+
+def poriadok_resources(a):
+    """XLSX набору за роками: рік → найсвіжіший ресурс (рік — з назви файлу, інакше з дати створення)."""
+    m = meta('poriadok', a.onovyty)
+    by = {}
+    for r in m['resources']:
+        if fmt_of(r) not in ('XLSX', 'XLS'):
+            continue
+        y = re.search(r'(20\d\d)', r['url'].rsplit('/', 1)[-1])
+        y = y[1] if y else (r.get('created') or '')[:4]
+        if y not in by or (r.get('last_modified') or '') > (by[y].get('last_modified') or ''):
+            by[y] = r
+    return by
+
+
+def poriadok_rows(r, a):
+    """Рядки XLSX одного року (кеш розбору — poriadok_<файл>.json з позначкою версії ресурсу)."""
+    path = os.path.join(CACHE, r['url'].rsplit('/', 1)[-1])
+    stamp = r.get('last_modified') or r.get('created') or ''
+    cp = path + '.rows.json'
+    if not a.onovyty and os.path.exists(cp):
+        c = json.load(open(cp, encoding='utf-8'))
+        if c.get('stamp') == stamp:
+            return c['rows']
+    try:
+        import openpyxl
+    except ImportError:
+        sys.exit('Немає пакета «openpyxl». Встановіть залежності окремою командою: bash get.sh (або python3 -m pip install -q --break-system-packages openpyxl)')
+    fetch(path, r, stamp, a.onovyty)
+    ws = openpyxl.load_workbook(path, read_only=True).worksheets[0]
+    rows, head = [], {}
+    for i, v in enumerate(ws.iter_rows(values_only=True)):
+        if i < 2 or not v or not any(v):
+            continue
+        v = list(v) + [None] * 10
+        org = re.sub(r'\s+', ' ', str(v[3] or '')).strip()
+        x = {'d': iso(v[1]), 'o': ORG_PD.get(org.lower(), org), 'pd': str(v[2] or '').strip(),
+             'p': str(v[4] or '').strip(), 'pp': str(v[5] or '').strip(),
+             't': re.sub(r'\s+', ' ', str(v[6] or '')).strip(), 's': re.sub(r'\s+', ' ', str(v[7] or '')).strip(),
+             's2': re.sub(r'\s+', ' ', str(v[8] or '')).strip()}
+        key = (x['d'], x['o'], x['pd'], x['p'])
+        if not x['pp']:
+            head[key] = x['t']
+            x['h'] = ''
+        else:
+            x['h'] = head.get(key, '')
+        rows.append(x)
+    tmp = f'{cp}.{os.getpid()}'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'stamp': stamp, 'rows': rows}, f, ensure_ascii=False)
+    os.replace(tmp, cp)
+    return rows
+
+
+def pd_parts(t):
+    """Текст питання → (частина про суддю, решта — скаржник, представник тощо)."""
+    m = JSEG.search(t)
+    if not m:
+        return '', t
+    return m['j'], t[:m.start()] + ' ' + t[m.end():]
+
+
+def cmd_poriadok(a):
+    if a.data:
+        a.vid = a.do = a.data
+    if not any([a.nomer, a.suddia, a.sud, a.skarzhnyk, a.dopovidach, a.tekst, a.vid, a.do]):
+        sys.exit('Потрібен хоч один фільтр: --nomer, --suddia, --sud, --skarzhnyk, --dopovidach, --tekst, --data чи --vid/--do.')
+    by = poriadok_resources(a)
+    years = sorted(by)
+    if a.vid:
+        years = [y for y in years if y >= a.vid[:4]]
+    if a.do:
+        years = [y for y in years if y <= a.do[:4]]
+    R = []
+    for y in years:
+        R += poriadok_rows(by[y], a)
+    last = max((x['d'] for x in R if x['d']), default='')
+    upd = max(((by[y].get('last_modified') or '')[:10] for y in years), default='')
+    print(f'# Джерело: data.gov.ua {PKG["poriadok"]}, XLSX за {", ".join(years)} (найновіший оновлено {upd}); '
+          f'засідання до {ddmm(last)}. Це проєкти: питання можуть зняти чи перенести, результат — в ухвалі чи рішенні.')
+    org = PAL_PD.get((a.palata or '').lower())
+    nm = num_match(a.nomer) if a.nomer else None
+    rj = name_rx(a.suddia) if a.suddia else None
+    sm = sud_match(a.sud) if a.sud else None
+    rs = name_rx(a.skarzhnyk) if a.skarzhnyk else None
+    rd = name_rx(a.dopovidach) if a.dopovidach else None
+    rt = re.compile(a.tekst, re.I) if a.tekst else None
+    today = dt.date.today().isoformat()
+    out = []
+    for x in R:
+        if org and x['o'] != org or (a.vid or a.do) and not in_period(x['d'], a):
+            continue
+        t = x['t'].translate(APO)
+        if nm and not any(nm(n) for n in NUM.findall(num_key(t))):
+            continue
+        j, rest = pd_parts(t)
+        if rj and not rj.search(j or t) or sm and not sm(j or t) or rs and not rs.search(rest):
+            continue
+        if rd and not (rd.search(x['s'].translate(APO)) or rd.search(x['s2'].translate(APO))):
+            continue
+        if rt and not rt.search(t):
+            continue
+        out.append({'data': ddmm(x['d']), 'organ': x['o'], 'pd': x['pd'],
+                    'pytannia': x['p'] + ('.' + x['pp'] if x['pp'] else ''),
+                    'rozdil': x['h'][:120], 'tekst': x['t'], 'dopovidach': x['s'], 'spivdopovidach': x['s2'],
+                    'stan': 'заплановано' if x['d'] > today else '', '_d': x['d']})
+    out.sort(key=lambda r: (r['_d'], r['organ'], r['pd'], r['pytannia']))
+    oc = collections.Counter(r['organ'] for r in out)
+    print(f'# Питань: {len(out)}' + (' (' + ', '.join(f'{k} — {v}' for k, v in sorted(oc.items())) + ')' if oc else '') +
+          (f'; майбутніх засідань: {sum(1 for r in out if r["stan"])}' if any(r['stan'] for r in out) else ''))
+    if not a.dopovidach and out:
+        sc = collections.Counter(r['dopovidach'] for r in out if r['dopovidach'])
+        print('# Доповідачі: ' + '; '.join(f'{k} — {v}' for k, v in sc.most_common(8)))
+    write(stdout_limit(out, a), ['data', 'organ', 'pd', 'pytannia', 'stan', 'rozdil', 'tekst', 'dopovidach',
+                                 'spivdopovidach'], a)
+
+
+# ---------- stiahnennia: притягнення, звільнення, відсторонення, втручання ----------
+
+NABORY = {
+    'prytiahnennia': ('Притягнення до дисциплінарної відповідальності', [
+        ('data', 'Дата прийняття рішення'), ('nomer', 'Номер рішення'), ('vyd', 'Вид дисциплінарного стягнення'),
+        ('prymitky', 'Примітки'), ('avtor', 'Автор звернення'), ('dopovidach', 'Доповідач')]),
+    'zvilnennia': ('Звільнення за істотний дисциплінарний проступок', [
+        ('data', 'Дата рішення ВРП'), ('nomer', 'Номер рішення ВРП'),
+        ('palata', 'Дата прийняття рішення палатою'), ('palata_nomer', 'Номер рішення палати'),
+        ('avtor', 'Автор звернення'), ('dopovidach', 'Доповідач')]),
+    'vidstoronennia': ('Тимчасове відсторонення від здійснення правосуддя', [
+        ('data', 'Дата прийняття рішення'), ('nomer', 'Номер рішення'), ('orhan', 'Орган'),
+        ('pidstava', 'Підстава'), ('strok', 'Граничний строк'), ('avtor', 'Автор звернення'), ('dopovidach', 'Доповідач')]),
+    'vtruchannia': ('Повідомлення судді про втручання в діяльність', [
+        ('data', 'Дата надходження'), ('nomer', 'Справа № / документ'), ('rishennia', 'Результат перевірки'),
+        ('reahuvannia', 'Реагування'), ('dopovidach', 'Доповідач'), ('prymitky', 'Примітки')]),
+}
+
+
+def pole(x, prefix):
+    """Значення поля за початком назви (у назвах полів є «’» і довгі хвости: «Дата прийняття рішення палатою / …»)."""
+    for k, v in x.items():
+        if k.translate(APO).lower().startswith(prefix.translate(APO).lower()):
+            return re.sub(r'\s*\n\s*', ' ', str(v or '')).strip()
+    return ''
+
+
+def cmd_stiahnennia(a):
+    nab = [n.strip() for n in (a.nabir or ','.join(NABORY)).split(',') if n.strip()]
+    bad = [n for n in nab if n not in NABORY]
+    if bad:
+        sys.exit(f'Невідомий набір: {", ".join(bad)}; є: {", ".join(NABORY)}')
+    if not any([a.imia, a.sud, a.palata, a.vid, a.do]):
+        sys.exit('Потрібен ПІБ судді або фільтр: --sud, --palata, --vid/--do.')
+    rj = name_rx(a.imia) if a.imia else None
+    sm = sud_match(a.sud) if a.sud else None
+    pal = (a.palata or '').lower().replace('дп', '')
+    allrows = []
+    for k in nab:
+        path, r = resource(k, 'JSON', a.onovyty)
+        d = json.load(open(path, encoding='utf-8-sig'))
+        title, fields = NABORY[k]
+        days = [iso(pole(x, fields[0][1])) for x in d]
+        days = [x for x in days if x]
+        print(f'\n# {title}: data.gov.ua {PKG[k]}, ресурс оновлено {(r.get("last_modified") or "")[:10]}; '
+              f'{len(d)} записів, {ddmm(min(days)) if days else "?"} – {ddmm(max(days)) if days else "?"}')
+        rows = []
+        for x in d:
+            who = pole(x, 'Прізвище')
+            if rj and not rj.search(who.translate(APO)) or sm and not sm(pole(x, 'Назва суду')):
+                continue
+            row = {'suddia': who, 'sud': pole(x, 'Назва суду')}
+            for c, f in fields:
+                row[c] = pole(x, f)
+            row['_d'] = iso(row['data'])
+            if pal and not re.search(rf'/{pal}дп/', (row.get('nomer', '') + ' ' + row.get('palata_nomer', '')).lower()):
+                continue
+            if (a.vid or a.do) and not in_period(row['_d'], a):
+                continue
+            row['nabir'] = k
+            rows.append(row)
+        rows.sort(key=lambda r: r['_d'])
+        if k == 'prytiahnennia' and rows and not a.imia:
+            vc = collections.Counter(r['vyd'] for r in rows)
+            print('# Види стягнень: ' + '; '.join(f'{v_} — {n}' for v_, n in vc.most_common()))
+        if k == 'prytiahnennia':
+            print('# Прогалина джерела: 2022 р. записів немає, 2023 р. — 6; відсутність запису не доводить, що стягнень не було.')
+        if k == 'vtruchannia' and rows:
+            print('# Без результату перевірки: ' + str(sum(1 for r in rows if not r['rishennia'])))
+        print(f'# Знайдено: {len(rows)}')
+        if len({r['suddia'] for r in rows}) > 1 and a.imia:
+            print('# Варіанти запису — перевірте тезок і суд: ' + '; '.join(
+                f'{n} ({s})' for n, s in list(dict.fromkeys((r['suddia'], r['sud']) for r in rows))[:8]))
+        if not a.out:
+            write(stdout_limit(rows, a), ['suddia', 'sud'] + [c for c, _ in fields], a)
+        allrows += rows
+    if a.out:
+        cols = ['nabir', 'suddia', 'sud'] + list(dict.fromkeys(c for k in nab for c, _ in NABORY[k][1]))
+        write(allrows, cols, a)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest='cmd', required=True)
@@ -696,9 +1204,29 @@ def main():
     p.add_argument('--context', type=int, default=300); p.add_argument('--max', type=int, default=3); p.add_argument('--limit', type=int, default=0)
     p = sp.add_parser('tekst', parents=[com]); p.add_argument('nomer'); p.add_argument('--data'); p.add_argument('--dir', default='vrp_teksty')
     p = sp.add_parser('odnoosibni', parents=[com]); p.add_argument('--khto'); p.add_argument('--rik'); p.add_argument('--nazva')
+    per = argparse.ArgumentParser(add_help=False)
+    per.add_argument('--vid', help='РРРР-ММ-ДД'); per.add_argument('--do', help='РРРР-ММ-ДД')
+    per.add_argument('--limit', type=int, default=200, help='рядків у виводі на екран (0 — усі)')
+    p = sp.add_parser('rozpodil', parents=[com, per], help='автоматизований розподіл матеріалів (83d567d1)')
+    for o in ('--skarzhnyk', '--suddia', '--sud', '--uchasnyk', '--nomer', '--dopovidach', '--kategoriia', '--sut'):
+        p.add_argument(o)
+    p.add_argument('--typ', choices=['chlen', 'inspektor']); p.add_argument('--zvit', action='store_true')
+    p = sp.add_parser('poriadok', parents=[com, per], help='проєкти порядків денних (9234110d)')
+    for o in ('--nomer', '--suddia', '--sud', '--skarzhnyk', '--dopovidach', '--palata', '--data', '--tekst'):
+        p.add_argument(o)
+    p = sp.add_parser('stiahnennia', parents=[com, per], help='стягнення, звільнення, відсторонення, втручання')
+    p.add_argument('imia', nargs='?'); p.add_argument('--sud'); p.add_argument('--palata'); p.add_argument('--nabir')
     a = ap.parse_args()
+    for k in ('vid', 'do', 'data'):
+        v = getattr(a, k, None)
+        if v:
+            try:
+                setattr(a, k, dt.date.fromisoformat(iso(v)).isoformat())
+            except ValueError:
+                sys.exit(f'--{k}: дата РРРР-ММ-ДД або ДД.ММ.РРРР, а не «{v}»')
     {'stan': cmd_stan, 'skarzhnyk': cmd_skarzhnyk, 'suddia': cmd_suddia, 'sklad': cmd_sklad, 'zvirka': cmd_zvirka,
-     'poshuk': cmd_poshuk, 'tekst': cmd_tekst, 'odnoosibni': cmd_odnoosibni}[a.cmd](a)
+     'poshuk': cmd_poshuk, 'tekst': cmd_tekst, 'odnoosibni': cmd_odnoosibni, 'rozpodil': cmd_rozpodil,
+     'poriadok': cmd_poriadok, 'stiahnennia': cmd_stiahnennia}[a.cmd](a)
 
 
 if __name__ == '__main__':

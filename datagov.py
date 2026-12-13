@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""datagov.py 1.0.1 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
+"""datagov.py 1.0.2 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
 
-Автор: В'ячеслав Плескач. 1.0.1 (13.12.2026): у переліку джерел — нові користувачі наборів ВККСУ (suddi_poshuk.py 1.7,
+Автор: В'ячеслав Плескач. 1.0.2 (13.12.2026): набори ВРП — розподіл, порядки денні, притягнення, звільнення,
+відсторонення, втручання — мають частоту оновлення й скрипт (vrp_vidkryti_dani.py 2.0).
+1.0.1 (13.12.2026): у переліку джерел — нові користувачі наборів ВККСУ (suddi_poshuk.py 1.7,
 nav_build.py --posady).
 
 Скрипт нічого не завантажує, крім метаданих: показує, що й коли оновилося, знаходить нові набори
@@ -41,7 +43,7 @@ try:
 except Exception:  # pragma: no cover
     KYIV = timezone(timedelta(hours=2))
 
-VERSIIA = "1.0.1"
+VERSIIA = "1.0.2"
 UA = f"sdi-tools datagov.py/{VERSIIA} (+https://github.com/viacheslavpleskach-cpu/sdi-tools)"
 API = "https://data.gov.ua/api/3/action/"
 DSA_PASPORT = "https://dsa.court.gov.ua/open_data_json.php?json={}"
@@ -65,9 +67,12 @@ PORTAL = [
     ("protokoly", "0eb7722b-2d0e-4d28-86b8-ba0a45cae12d", "Протоколи розподілу (портал)", None, "лише 16.11.2023–08.02.2026; не дозавантажується"),
     ("vrp-rishennia", "16a4fb23-e65d-4a4a-956d-32f5f2d14dd4", "Рішення ВРП і палат з голосуванням і текстами", 75, "vrp_vidkryti_dani.py, ua_dysc.py, смисловий пошук"),
     ("vrp-akty", "04ccf0ad-c7e5-4e13-99f5-1b08498d1255", "Акти ВРП (переліки, одноосібні)", None, "vrp_vidkryti_dani.py odnoosibni, zvirka"),
-    ("vrp-rozpodil", "83d567d1-4111-468a-b6cb-d3ac4d0f0ec2", "Автоматизований розподіл справ між членами ВРП", None, "ще не використовується"),
-    ("vrp-poriadky", "9234110d-de5e-40fa-86a2-33879d803671", "Проєкти порядків денних ВРП і палат", None, "ще не використовується"),
-    ("vrp-prytiahnennia", "305877d5-f250-4849-a1b7-96d2344fea4e", "Притягнення суддів до дисциплінарної відповідальності", None, "ще не використовується"),
+    ("vrp-rozpodil", "83d567d1-4111-468a-b6cb-d3ac4d0f0ec2", "Автоматизований розподіл справ між членами ВРП та інспекторами", 40, "vrp_vidkryti_dani.py rozpodil"),
+    ("vrp-poriadky", "9234110d-de5e-40fa-86a2-33879d803671", "Проєкти порядків денних ВРП і палат", 40, "vrp_vidkryti_dani.py poriadok"),
+    ("vrp-prytiahnennia", "305877d5-f250-4849-a1b7-96d2344fea4e", "Притягнення суддів до дисциплінарної відповідальності", 45, "vrp_vidkryti_dani.py stiahnennia"),
+    ("vrp-zvilnennia", "9328aad3-cfd8-4934-9b90-c50d2dedbf81", "Звільнення суддів за істотний дисциплінарний проступок", 45, "vrp_vidkryti_dani.py stiahnennia"),
+    ("vrp-vidstoronennia", "0bf18f2b-10d6-4f9c-b01e-9378f5e181e5", "Відсторонення суддів від здійснення правосуддя", 45, "vrp_vidkryti_dani.py stiahnennia"),
+    ("vrp-vtruchannia", "a1eaafbc-241d-4099-a752-e99b95ec492c", "Повідомлення суддів про втручання в діяльність", 45, "vrp_vidkryti_dani.py stiahnennia"),
     ("vkksu-suddi", "9338e3fb-41a1-486d-a9b1-c49a0a4f7e4a", "Список суддів (ВККСУ)", 35, "suddi_poshuk.py — основне джерело (PDF vkksu.gov.ua — запасне)"),
     ("vkksu-posady", "f37f5de5-8892-4525-808f-ff3a9475efe2", "Кількість посад суддів, у тому числі вакантних (ВККСУ)", 35, "nav_build.py --posady → Навантаження_посади.csv"),
     ("edr", "a1799820-195b-4982-8141-6e84f58103e7", "ЄДР юридичних осіб (Мін'юст)", 10, "edr_sudy.py", r"^UO\.zip|/UO\.zip"),
