@@ -65,12 +65,13 @@ cd /home/claude/sdi-tools && bash get.sh    # окремою командою: �
 
 ## Скіли і плагін для Claude
 
-У чатах sdi-tools не клонують: репозиторій сам є плагіном для claude.ai з трьома скілами (з 02.12.2026).
+У чатах sdi-tools не клонують: репозиторій сам є плагіном для claude.ai з чотирма скілами (з 02.12.2026; praktyka-espl — з 13.12.2026).
 
 - **Плагін.** `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` (корінь плагіна — корінь репозиторію). Додати: claude.ai → Customize → Plugins → Add → Add marketplace → `viacheslavpleskach-cpu/sdi-tools`. Після push — «Check for updates» там само. Разом з кожною зміною піднімати `version` у `plugin.json`.
 - **Скіли** (текст змінювати тут, а не карткою в чаті):
   - `skills/sdi-tools/SKILL.md` — службовий скіл: робоча тека з файлами цього репозиторію;
   - `skills/npa-redaktsii/` — `SKILL.md` і `scripts/skrypty/` (копія теки `skrypty/` репозиторію npa-redaktsii);
-  - `skills/praktyka-vs-lpd/` — `SKILL.md` і `scripts/lpd/` (копії `scripts/poshuk.py` і `scripts/vidstup_zviazky.py` репозиторію case-law-supreme-court_lpd.court.gov.ua).
+  - `skills/praktyka-vs-lpd/` — `SKILL.md` і `scripts/lpd/` (копії `scripts/poshuk.py` і `scripts/vidstup_zviazky.py` репозиторію case-law-supreme-court_lpd.court.gov.ua);
+  - `skills/praktyka-espl/` — `SKILL.md` і `scripts/hudoc.py` (копія `hudoc.py` репозиторію [espl-hudoc](https://github.com/viacheslavpleskach-cpu/espl-hudoc)).
 - **Копії скриптів з інших репозиторіїв** — `edrsr_vybirka.py` (edrsr-tool: `edrsr.py`) і скрипти двох скілів вище. Джерело — їхні репозиторії: змінювати там, а сюди переносити командою `bash skil/onovyty-kopii.sh` (з `--perevirka` лише перевіряє). GitHub Actions перевіряє копії після кожного push і щодня; якщо копія відстала, запуск завершується помилкою.
-- **Запасний шлях — ZIP трьох скілів**: `bash skil/zibraty.sh <тека для результату>` збирає `sdi-tools.zip` (зі знімком репозиторію), `npa-redaktsii.zip` і `praktyka-vs-lpd.zip`; GitHub Actions (`.github/workflows/skil.yml`) публікує їх у Releases, якщо вміст змінився: https://github.com/viacheslavpleskach-cpu/sdi-tools/releases/latest. Встановити вручну: claude.ai → Customize → Skills → Upload a skill.
+- **Запасний шлях — ZIP чотирьох скілів**: `bash skil/zibraty.sh <тека для результату>` збирає `sdi-tools.zip` (зі знімком репозиторію), `npa-redaktsii.zip`, `praktyka-vs-lpd.zip` і `praktyka-espl.zip`; GitHub Actions (`.github/workflows/skil.yml`) публікує їх у Releases, якщо вміст змінився: https://github.com/viacheslavpleskach-cpu/sdi-tools/releases/latest. Встановити вручну: claude.ai → Customize → Skills → Upload a skill.

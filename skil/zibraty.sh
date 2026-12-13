@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Збирає запасні ZIP трьох скілів плагіна sdi-tools (основний шлях — сам плагін, цей — на випадок, якщо плагін недоступний):
+# Збирає запасні ZIP чотирьох скілів плагіна sdi-tools (основний шлях — сам плагін, цей — на випадок, якщо плагін недоступний):
 #   sdi-tools        — SKILL.md і repo.tar.gz (знімок репозиторію з VERSIIA.txt);
 #   npa-redaktsii    — тека skills/npa-redaktsii як є;
-#   praktyka-vs-lpd  — тека skills/praktyka-vs-lpd як є.
+#   praktyka-vs-lpd  — тека skills/praktyka-vs-lpd як є;
+#   praktyka-espl    — тека skills/praktyka-espl як є.
 # Автор: В'ячеслав Плескач
 # Запуск: bash skil/zibraty.sh <тека для результату>
-# Результат: <тека>/<назва>.zip для кожного скіла, skily.kliuch (ключ вмісту всіх трьох), skily.versiia.txt (з чого зібрано).
+# Результат: <тека>/<назва>.zip для кожного скіла, skily.kliuch (ключ вмісту всіх чотирьох), skily.versiia.txt (з чого зібрано).
 set -euo pipefail
 KORIN="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "${1:?Вкажіть теку для результату}"
 OUT="$(cd "$1" && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-SKILY="sdi-tools npa-redaktsii praktyka-vs-lpd"
+SKILY="sdi-tools npa-redaktsii praktyka-vs-lpd praktyka-espl"
 
 # 1. sdi-tools: знімок — лише закомічені файли, без службових тек skil, skills, .claude-plugin і .github
 S="$TMP/sdi-tools"; mkdir -p "$S" "$TMP/znimok"
@@ -28,8 +29,8 @@ printf '%s\n' "$VERSIIA" > "$TMP/znimok/VERSIIA.txt"
 ( cd "$TMP" && sha256sum sdi-tools/SKILL.md && cd znimok && find . -type f ! -name VERSIIA.txt -print0 | xargs -0 sha256sum ) > "$TMP/vmist.txt"
 tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$S/repo.tar.gz" -C "$TMP/znimok" .
 
-# 2. npa-redaktsii і praktyka-vs-lpd: теки скілів як є
-for N in npa-redaktsii praktyka-vs-lpd; do
+# 2. npa-redaktsii, praktyka-vs-lpd і praktyka-espl: теки скілів як є
+for N in npa-redaktsii praktyka-vs-lpd praktyka-espl; do
   cp -r "$KORIN/skills/$N" "$TMP/$N"
   ( cd "$TMP" && find "$N" -type f -print0 | xargs -0 sha256sum ) >> "$TMP/vmist.txt"
 done
@@ -45,5 +46,5 @@ done
 KLIUCH="$(LC_ALL=C sort "$TMP/vmist.txt" | sha256sum | cut -c1-12)"
 printf '%s\n' "$KLIUCH" > "$OUT/skily.kliuch"
 printf '%s\n' "$VERSIIA" > "$OUT/skily.versiia.txt"
-echo "Зібрано в $OUT: sdi-tools.zip, npa-redaktsii.zip, praktyka-vs-lpd.zip (ключ вмісту $KLIUCH)"
+echo "Зібрано в $OUT: sdi-tools.zip, npa-redaktsii.zip, praktyka-vs-lpd.zip, praktyka-espl.zip (ключ вмісту $KLIUCH)"
 printf '%s\n' "$VERSIIA"

@@ -1,6 +1,6 @@
 {
   "name": "sdi-tools",
-  "description": "Скіли проєкту СДІ зі скриптами: sdi-tools, npa-redaktsii, praktyka-vs-lpd",
+  "description": "Скіли проєкту СДІ зі скриптами: sdi-tools, npa-redaktsii, praktyka-vs-lpd, praktyka-espl",
   "owner": {
     "name": "В'ячеслав Плескач"
   },
@@ -8,7 +8,7 @@
     {
       "name": "sdi-tools",
       "source": "./",
-      "description": "Три скіли проєкту СДІ зі скриптами: sdi-tools (скрипти, шаблони DOCX і довідкові CSV репозиторію sdi-tools), npa-redaktsii (тексти НПА України та їхні редакції на дату) і praktyka-vs-lpd (практика Верховного Суду з бази lpd.court.gov.ua)."
+      "description": "Чотири скіли проєкту СДІ зі скриптами: sdi-tools (скрипти, шаблони DOCX і довідкові CSV репозиторію sdi-tools), npa-redaktsii (тексти НПА України та їхні редакції на дату), praktyka-vs-lpd (практика Верховного Суду з бази lpd.court.gov.ua) і praktyka-espl (практика ЄСПЛ з HUDOC і HUDOC-EXEC)."
     }
   ]
 }

@@ -3,21 +3,23 @@
 #   edrsr_vybirka.py                            ← edrsr-tool: edrsr.py
 #   skills/npa-redaktsii/scripts/skrypty/       ← npa-redaktsii: skrypty/ (усі файли)
 #   skills/praktyka-vs-lpd/scripts/lpd/         ← case-law-supreme-court_lpd.court.gov.ua: scripts/poshuk.py, vidstup_zviazky.py
+#   skills/praktyka-espl/scripts/hudoc.py       ← espl-hudoc: hudoc.py
 # Автор: В'ячеслав Плескач
-# Запуск:    bash skil/onovyty-kopii.sh [--edrsr ТЕКА] [--npa ТЕКА] [--lpd ТЕКА]
+# Запуск:    bash skil/onovyty-kopii.sh [--edrsr ТЕКА] [--npa ТЕКА] [--lpd ТЕКА] [--espl ТЕКА]
 #            (ТЕКА — клон відповідного репозиторію; без неї скрипт сам клонує публічний репозиторій у тимчасову теку)
 # Перевірка: bash skil/onovyty-kopii.sh --perevirka [ті самі параметри]
 #            (нічого не змінює; код 1, якщо якась копія відстала від джерела)
 # Після оновлення: переглянути git diff, підняти version у .claude-plugin/plugin.json, commit і push.
 set -euo pipefail
 KORIN="$(cd "$(dirname "$0")/.." && pwd)"
-PEREVIRKA=0; EDRSR=""; NPA=""; LPD=""
+PEREVIRKA=0; EDRSR=""; NPA=""; LPD=""; ESPL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --perevirka) PEREVIRKA=1; shift ;;
     --edrsr) EDRSR="$2"; shift 2 ;;
     --npa)   NPA="$2";   shift 2 ;;
     --lpd)   LPD="$2";   shift 2 ;;
+    --espl)  ESPL="$2";  shift 2 ;;
     *) echo "Невідомий параметр: $1" >&2; exit 2 ;;
   esac
 done
@@ -30,6 +32,7 @@ chastkovyi() {  # chastkovyi <репозиторій> <тека в ньому> �
 if [ -z "$EDRSR" ]; then git clone -q --depth 1 "$GH/edrsr-tool" "$TMP/edrsr-tool"; EDRSR="$TMP/edrsr-tool"; fi
 if [ -z "$NPA" ]; then chastkovyi npa-redaktsii skrypty; NPA="$TMP/npa-redaktsii"; fi
 if [ -z "$LPD" ]; then chastkovyi case-law-supreme-court_lpd.court.gov.ua scripts; LPD="$TMP/case-law-supreme-court_lpd.court.gov.ua"; fi
+if [ -z "$ESPL" ]; then git clone -q --depth 1 "$GH/espl-hudoc" "$TMP/espl-hudoc"; ESPL="$TMP/espl-hudoc"; fi
 ZMIN=0
 kopiia() {  # kopiia <джерело> <шлях у sdi-tools>
   if [ ! -f "$1" ]; then echo "Помилка: немає джерела $1" >&2; exit 2; fi
@@ -53,6 +56,7 @@ for f in "$KORIN/$N"/*; do  # файл, якого в джерелі вже не
   fi
 done
 for f in poshuk.py vidstup_zviazky.py; do kopiia "$LPD/scripts/$f" "skills/praktyka-vs-lpd/scripts/lpd/$f"; done
+kopiia "$ESPL/hudoc.py" skills/praktyka-espl/scripts/hudoc.py
 if [ "$ZMIN" = 1 ] && [ "$PEREVIRKA" = 1 ]; then
   echo "Запустіть bash skil/onovyty-kopii.sh, підніміть version у .claude-plugin/plugin.json і зробіть push." >&2
   exit 1
