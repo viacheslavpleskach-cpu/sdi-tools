@@ -71,7 +71,7 @@ cd /home/claude/sdi-tools && bash get.sh    # окремою командою: �
 
 У чатах sdi-tools не клонують: репозиторій сам є плагіном для claude.ai з чотирма скілами (з 02.12.2026; praktyka-espl — з 13.12.2026).
 
-- **Плагін.** `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` (корінь плагіна — корінь репозиторію). Додати: claude.ai → Customize → Plugins → Add → Add marketplace → `viacheslavpleskach-cpu/sdi-tools`. Після push — «Check for updates» там само. Разом з кожною зміною піднімати `version` у `plugin.json`.
+- **Плагін.** `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` (корінь плагіна — корінь репозиторію). Додати: claude.ai → Customize → Plugins → Add → Add marketplace → `viacheslavpleskach-cpu/sdi-tools`. Після push — «Check for updates» там само (або Sync automatically, якщо застосунок Claude на GitHub має доступ до репозиторію). Разом з кожною зміною піднімати версію: `python3 skil/versiia.py patch` (або `minor`) — змінює `version` у `plugin.json` і рядок «Версія плагіна sdi-tools: …» у кожному SKILL.md; процес Actions «Версія плагіна sdi-tools» (`.github/workflows/versiia.yml`) після push у main перевіряє, що версію не забули підняти.
 - **Скіли** (текст змінювати тут, а не карткою в чаті):
   - `skills/sdi-tools/SKILL.md` — службовий скіл: робоча тека з файлами цього репозиторію;
   - `skills/npa-redaktsii/` — `SKILL.md` і `scripts/skrypty/` (копія теки `skrypty/` репозиторію npa-redaktsii);
