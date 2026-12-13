@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Пошук у покажчику протоколів автоматизованого розподілу (дані ДСА, 16.11.2023–08.02.2026).
+"""Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 1.7 (12.12.2026): --uchasnyk — протоколи, де суддя --judge є членом колегії
+Автор: В'ячеслав Плескач. Версія 2.0 (13.12.2026): основний покажчик — приватний GitHub-репозиторій
+viacheslavpleskach-cpu/protokoly-indeks (збирач protokoly_indeks.py, раз на два дні; протоколи з 28.04.2021 до останнього
+обробленого дня публікації, звіт про розподіл zvit_*, учасники справи uchasnyky); читання — через gh (у чаті Claude —
+після add_repo, читання). Нове: --storona (пошук за учасником справи), --dzherelo auto|indeks|dysk; покажчик на Диску —
+запасний шлях, якщо protokoly-indeks недоступний. Ключ справи — без усіх пробільних символів (як edrsr.py 3.11+).
+Версія 1.7 (12.12.2026): --uchasnyk — протоколи, де суддя --judge є членом колегії
 (головуючим чи суддею-учасником), але не доповідачем (рішення таких справ у ЄДРСР записані на доповідача; далі —
 edrsr_vybirka.py meta --case-file <out.tsv> --court <код>). Версія 1.6 (08.12.2026): завантаження файлів покажчика — під блокуванням (fcntl.flock на
 <файл>.lock) і в тимчасовий файл з PID процесу; раніше кілька одночасних запусків (напр. kartka.py для кількох скарг)
@@ -15,7 +20,7 @@ edrsr_vybirka.py meta --case-file <out.tsv> --court <код>). Версія 1.6 
 Версія 1.1 (14.11.2026): номер справи порівнюється без пробілів, регістру й кінцевого
 суфікса (-к, -ц, -а), як у edrsr_vybirka.py і stan_poshuk.py.
 
-Файли покажчика лежать на Google Диску (тека https://drive.google.com/drive/folders/1EWOTy7D5kjT3nu2md0p9jEpWQX7aVscx,
+До 2.0 файли покажчика лежали лише на Google Диску (тека https://drive.google.com/drive/folders/1EWOTy7D5kjT3nu2md0p9jEpWQX7aVscx,
 доступ за посиланням); скрипт сам завантажує потрібні роки (рік = рік ПУБЛІКАЦІЇ протоколу) і кешує їх.
 
 Приклади:
@@ -29,7 +34,7 @@ edrsr_vybirka.py meta --case-file <out.tsv> --court <код>). Версія 1.6 
 --type (частина виду протоколу), --from/--to (дата розподілу або внесення, РРРР-ММ-ДД), --years (роки файлів).
 Без --out друкує результат на екран (до 200 рядків).
 """
-import argparse, csv, datetime, fcntl, os, re, subprocess, sys, time
+import argparse, csv, datetime, fcntl, json, os, re, subprocess, sys, time
 
 POKRYTTIA = ('Покажчик охоплює протоколи, опубліковані 16.11.2023–08.02.2026; ранніші (з 28.04.2021) і пізніші '
              '(ДСА дозавантажує період після 08.02.2026, зі звітом про розподіл) — protokoly_portal.py.')
@@ -96,28 +101,13 @@ def iso(s, name):
 CASE_SQL = "regexp_replace(lower(replace(coalesce(case_number,''),' ','')), '-[^/0-9-]{1,4}$', '')"
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--case'); ap.add_argument('--court'); ap.add_argument('--judge'); ap.add_argument('--type')
-    ap.add_argument('--from', dest='dfrom'); ap.add_argument('--to', dest='dto')
-    ap.add_argument('--years', default='2022-2026')
-    ap.add_argument('--details', action='store_true', help='приєднати деталі (склад, виключені судді, ПІБ повністю)')
-    ap.add_argument('--uchasnyk', action='store_true',
-                    help='лише протоколи, де --judge — член колегії (головуючий чи учасник), але не доповідач; вмикає --details')
-    ap.add_argument('--cache', default=os.path.expanduser('~/.cache/protokoly'))
-    ap.add_argument('--out')
-    a = ap.parse_args()
-    if not any([a.case, a.court, a.judge, a.type, a.dfrom]):
-        sys.exit('Задайте хоча б один фільтр (--case, --court, --judge, --type, --from).')
-    if a.uchasnyk and not a.judge:
-        sys.exit('--uchasnyk потребує --judge (прізвище, можна з ініціалами: «Крейбух О.Г.»).')
-    if a.uchasnyk:
-        a.details = True
+def poshuk_dysk(a):
+    """Покажчик на Google Диску (16.11.2023–08.02.2026) — запасний шлях з 2.0."""
     duckdb = need('duckdb')
     os.makedirs(a.cache, exist_ok=True)
     a.dfrom = iso(a.dfrom, '--from') if a.dfrom else None
     a.dto = iso(a.dto, '--to') if a.dto else None
-    y1, _, y2 = a.years.partition('-')
+    y1, _, y2 = (a.years or '2022-2026').partition('-')
     years = [y for y in range(int(y1), int(y2 or y1) + 1) if y in FILES]
     if a.dfrom:  # файл року публікації не раніше року розподілу
         years = [y for y in years if y >= int(a.dfrom[:4])]
@@ -180,6 +170,218 @@ def main():
             print('\t'.join(str(r[i])[:300] for i in idx))
         if len(rows) > 200:
             print(f'… показано 200 з {len(rows)}; повний результат — з параметром --out файл.tsv')
+
+
+# ---------------------------------------------------------------- 2.0: покажчик protokoly-indeks (GitHub, приватний)
+REPO = os.environ.get('PROTOKOLY_INDEKS', 'viacheslavpleskach-cpu/protokoly-indeks')
+SHARDIV, GRUP = 16, 64
+PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u2060\ufeff'
+
+
+def kliuch(s):
+    """Ключ справи як у покажчику й edrsr.py 3.11+: без усіх пробільних символів і регістру, без літерного суфікса."""
+    s = re.sub('[' + re.escape(PROBILY) + ']+', '', s or '').lower()
+    return re.sub(r'-[^/0-9-]{1,4}$', '', s)
+
+
+def shard(k):
+    import hashlib
+    return int(hashlib.md5(k.encode('utf-8')).hexdigest()[:8], 16) % SHARDIV
+
+
+def gh(*args):
+    r = subprocess.run(['gh', *args], capture_output=True)
+    if r.returncode:
+        raise RuntimeError((r.stderr or b'').decode('utf-8', 'replace').strip()[:300])
+    return r.stdout
+
+
+def ix_meta(a):
+    if os.environ.get('PROTOKOLY_META'):          # тести й робота без мережі: локальний meta.json, файли — у кеші
+        return json.load(open(os.environ['PROTOKOLY_META'], encoding='utf-8'))
+    try:
+        return json.loads(gh('api', f'repos/{REPO}/contents/meta.json', '-H', 'Accept: application/vnd.github.raw'))
+    except Exception as e:
+        raise RuntimeError(f'покажчик {REPO} недоступний ({str(e)[:160]}) — у чаті Claude підключіть його через add_repo '
+                           '(читання; інструкція проєкту, п. 3)')
+
+
+_ASSETS = {}
+
+
+def ix_file(a, tag, name):
+    """Файл релізу покажчика → локальний шлях (кеш ~/.cache/protokoly/ix/<тег>/, блокування як у fetch)."""
+    d = os.path.join(a.cache, 'ix', tag)
+    path = os.path.join(d, name)
+    if os.path.exists(path):
+        return path
+    os.makedirs(d, exist_ok=True)
+    with open(path + '.lock', 'w') as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            if not os.path.exists(path):
+                # лише REST: у сесіях Claude GraphQL (а з ним «gh release download») заблоковано
+                if tag not in _ASSETS:
+                    _ASSETS[tag] = {x['name']: x['id'] for x in json.loads(gh('api', f'repos/{REPO}/releases/tags/{tag}'))['assets']}
+                if name not in _ASSETS[tag]:
+                    raise RuntimeError(f'у релізі {tag} немає файла {name}')
+                tmp = f'{path}.{os.getpid()}.part'
+                with open(tmp, 'wb') as fo:
+                    r = subprocess.run(['gh', 'api', f'repos/{REPO}/releases/assets/{_ASSETS[tag][name]}',
+                                        '-H', 'Accept: application/octet-stream'], stdout=fo, stderr=subprocess.PIPE)
+                if r.returncode:
+                    os.remove(tmp)
+                    raise RuntimeError(f'не вдалося завантажити {name}: ' + r.stderr.decode('utf-8', 'replace')[:200])
+                os.replace(tmp, path)
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+    return path
+
+
+def sql_lst(paths):
+    return '[' + ','.join("'" + p.replace("'", "''") + "'" for p in paths) + ']'
+
+
+def poshuk_indeks(a):
+    duckdb = need('duckdb')
+    meta = ix_meta(a)
+    roky = sorted(int(y) for y in meta['roky'])
+    if a.years:
+        y1, _, y2 = a.years.partition('-')
+        roky = [y for y in roky if int(y1) <= y <= int(y2 or y1)]
+    if a.dfrom:                                    # рік публікації — не раніше року розподілу
+        roky = [y for y in roky if y >= int(a.dfrom[:4])]
+    m = re.search(r'/(\d{2})$', kliuch(a.case)) if a.case and ',' not in a.case and '%' not in a.case else None
+    if m and 20 <= int(m.group(1)) <= datetime.date.today().year % 100:
+        roky = [y for y in roky if y >= 2000 + int(m.group(1))]
+    if not roky:
+        sys.exit('Для заданих умов у покажчику немає років (є: ' + ', '.join(meta['roky']) + ').')
+    t = time.time()
+    con = duckdb.connect()
+    esc = lambda x: x.replace("'", "''")
+    tag = lambda y: meta['roky'][str(y)]['tag']
+    sudy = [c.strip().lstrip('0') or '0' for c in a.court.split(',') if c.strip()] if a.court else []
+    kl = [kliuch(c) for c in a.case.split(',') if c.strip() and '%' not in c] if a.case else []
+    like = [c.strip() for c in a.case.split(',') if '%' in c] if a.case else []
+    # які файли sud_РРРР_NN читати
+    if kl or like:
+        grupy = {}
+        for y in roky:
+            names = sorted({f'sprava_{y}_{shard(k):02d}.parquet' for k in kl}) if not like else \
+                [f'sprava_{y}_{p:02d}.parquet' for p in range(SHARDIV)]
+            fs = [ix_file(a, tag(y), n) for n in names]
+            cw = ([f"k IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl)})"] if kl else []) + \
+                 [f"case_number LIKE '{esc(c)}'" for c in like]
+            for (c,) in con.execute(f"SELECT DISTINCT court_code FROM read_parquet({sql_lst(fs)}) WHERE {' OR '.join(cw)}").fetchall():
+                if not sudy or (c or '').lstrip('0') in sudy:
+                    grupy.setdefault(y, set()).add(int(c or 0) % GRUP)
+    elif sudy:
+        grupy = {y: {int(c) % GRUP for c in sudy} for y in roky}
+    else:
+        grupy = None                               # без справи й суду — усі групи (або storony для --storona)
+    w = []
+    if kl or like:
+        w.append('(' + ' OR '.join(([f"k IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl)})"] if kl else []) +
+                                   [f"case_number LIKE '{esc(c)}'" for c in like]) + ')')
+    if sudy:
+        w.append('ltrim(court_code, \'0\') IN (' + ','.join(f"'{c}'" for c in sudy) + ')')
+    if a.type:
+        w.append(f"protocol_type ILIKE '%{esc(a.type)}%'")
+    dexpr = "coalesce(nullif(distribution_start,''), nullif(entry_date,''), doc_create_date)"
+    if a.dfrom: w.append(f"substr({dexpr},1,10) >= '{a.dfrom}'")
+    if a.dto: w.append(f"substr({dexpr},1,10) <= '{a.dto}'")
+    if a.storona:
+        for tok in [x for x in re.split(r"[\s,;]+", a.storona) if len(x) > 1]:
+            w.append(f"uchasnyky ILIKE '%{esc(tok.strip('.'))}%'")
+    if a.judge and a.uchasnyk:
+        toks = [x for x in re.split(r"[\s.,]+", a.judge) if x]
+        slova = [re.escape(x) for x in toks if len(x) > 1]
+        inits = [x for x in toks if len(x) == 1]
+        imia = '(' + '|'.join(slova) + ')' + (r'\s+' + r"[^\s,.]*\.?\s*".join(re.escape(i) for i in inits[:2]) if inits else r'[\s,]')
+        rol = lambda r: esc(f"(?i)(^|, ){r}: {imia}")
+        w.append(f"regexp_matches(judges_field, '{rol('(Головуючий суддя|Суддя-учасник колегії)')}') "
+                 f"AND NOT regexp_matches(judges_field, '{rol('Суддя-доповідач')}')")
+    elif a.judge:
+        w.append(f"(reporting_judge ILIKE '%{esc(a.judge)}%' OR judges_field ILIKE '%{esc(a.judge)}%')")
+    fs = []
+    if grupy is None and a.storona and not (a.type or a.judge):
+        fs = [ix_file(a, tag(y), f'storony_{y}.parquet') for y in roky]     # лише учасник: тонкий файл
+    else:
+        if grupy is None:
+            print(f'  без --case і --court читаються всі файли років {roky[0]}–{roky[-1]} (~1 ГБ на рік уперше)', file=sys.stderr)
+            grupy = {y: set(range(GRUP)) for y in roky}
+        fs = [ix_file(a, tag(y), f'sud_{y}_{g:02d}.parquet') for y, gs in sorted(grupy.items()) for g in sorted(gs)]
+    if not fs:
+        rows, cols = [], ['date_any']
+    else:
+        tonkyi = os.path.basename(fs[0]).startswith('storony_')      # storony_РРРР: без doc_create_date
+        dx = "coalesce(nullif(distribution_start,''), entry_date)" if tonkyi else dexpr
+        res = con.execute(f"SELECT *, {dx} AS date_any FROM read_parquet({sql_lst(fs)}, union_by_name=true)"
+                          + (' WHERE ' + ' AND '.join(w).replace(dexpr, dx) if w else '')
+                          + (' ORDER BY date_any' if tonkyi else ' ORDER BY date_any, doc_create_date'))
+        cols = [c[0] for c in res.description]
+        rows = res.fetchall()
+    print(f'Знайдено {len(rows)} протоколів за {time.time() - t:.1f} с (покажчик {REPO}: '
+          f'дні публікації {meta["den_pershyi"]}–{meta["den_ostannii"]}, оновлено {meta.get("onovleno", "—")})', file=sys.stderr)
+    print(f'Покажчик охоплює протоколи, опубліковані {meta["den_pershyi"][6:]}.{meta["den_pershyi"][4:6]}.{meta["den_pershyi"][:4]}–'
+          f'{meta["den_ostannii"][6:]}.{meta["den_ostannii"][4:6]}.{meta["den_ostannii"][:4]} (сайт ДСА); пізніші — protokoly_portal.py. '
+          'Немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
+          'не віддає (404), на data.gov.ua їх немає.')
+    if a.out:
+        with open(a.out, 'w', encoding='utf-8', newline='') as f:
+            wr = csv.writer(f, delimiter='\t', lineterminator='\n'); wr.writerow(cols); wr.writerows(rows)
+        print(f'  → {a.out}', file=sys.stderr)
+        return
+    show = ['date_any', 'court_code', 'case_number', 'proc_number', 'doc_form', 'protocol_type', 'ground', 'reporting_judge',
+            'excluded_count', 'participating_count']
+    if 'doc_form' not in cols:                     # storony_РРРР: тонкий файл
+        show = ['date_any', 'court_code', 'case_number', 'proc_number', 'protocol_type', 'reporting_judge']
+    if a.details and 'judges_field' in cols:
+        show += ['judges_field', 'excluded_judges', 'zvit_vykliucheni', 'zvit_obrano']
+    if a.storona or a.details:
+        show += ['uchasnyky']
+    idx = [cols.index(c) for c in show]
+    print('\t'.join(show))
+    for r in rows[:200]:
+        print('\t'.join(str(r[i] if r[i] is not None else '')[:300] for i in idx))
+    if len(rows) > 200:
+        print(f'… показано 200 з {len(rows)}; повний результат — з параметром --out файл.tsv')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--case', help='номер(и) справи через кому або шаблон із %%')
+    ap.add_argument('--court'); ap.add_argument('--judge'); ap.add_argument('--type')
+    ap.add_argument('--storona', help='учасник справи: прізвище й ім\'я (усі слова мають бути в полі учасників)')
+    ap.add_argument('--from', dest='dfrom'); ap.add_argument('--to', dest='dto')
+    ap.add_argument('--years', help='роки ПУБЛІКАЦІЇ протоколів, напр. 2024-2026 (типово — усі з покажчика)')
+    ap.add_argument('--details', action='store_true', help='у виводі на екран: склад, виключені судді, звіт про розподіл, учасники')
+    ap.add_argument('--uchasnyk', action='store_true',
+                    help='лише протоколи, де --judge — член колегії (головуючий чи учасник), але не доповідач; вмикає --details')
+    ap.add_argument('--dzherelo', choices=['auto', 'indeks', 'dysk'], default='auto',
+                    help='auto — покажчик protokoly-indeks (GitHub), якщо недоступний — Диск (16.11.2023–08.02.2026)')
+    ap.add_argument('--cache', default=os.path.expanduser('~/.cache/protokoly'))
+    ap.add_argument('--out')
+    a = ap.parse_args()
+    if not any([a.case, a.court, a.judge, a.type, a.dfrom, a.storona]):
+        sys.exit('Задайте хоча б один фільтр (--case, --court, --judge, --storona, --type, --from).')
+    if a.uchasnyk and not a.judge:
+        sys.exit('--uchasnyk потребує --judge (прізвище, можна з ініціалами: «Крейбух О.Г.»).')
+    if a.uchasnyk:
+        a.details = True
+    os.makedirs(a.cache, exist_ok=True)
+    a.dfrom = iso(a.dfrom, '--from') if a.dfrom else None
+    a.dto = iso(a.dto, '--to') if a.dto else None
+    if a.dzherelo != 'dysk':
+        try:
+            return poshuk_indeks(a)
+        except RuntimeError as e:
+            if a.dzherelo == 'indeks':
+                sys.exit(str(e))
+            print(f'УВАГА: {e}. Пошук — у покажчику на Диску (16.11.2023–08.02.2026, без звітів про розподіл і учасників).')
+    if a.storona:
+        sys.exit('--storona працює лише з покажчиком protokoly-indeks (на Диску учасників немає).')
+    poshuk_dysk(a)
 
 
 if __name__ == '__main__':
