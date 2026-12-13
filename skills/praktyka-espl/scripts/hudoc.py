@@ -26,7 +26,7 @@ HUDOC віддає не більше 10 000 записів на запит — �
 import argparse, csv, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.4.0"
+VERSIA = "0.4.1"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -845,21 +845,28 @@ def klasyfikuvaty_pereklad(r):
 
 
 def nazva_ukr(itemid):
-    """Українська назва справи з тексту перекладу: «У справі «… проти …»» або заголовок «СПРАВА «…»»."""
+    """Українська назва справи з тексту перекладу. Основа — заголовок «СПРАВА «…»» у шапці; його звичайне написання
+    береться з тексту («У справі «…»»), бо на початку перекладу можуть цитуватися інші справи (ключові слова, анотація)."""
     p = tekst(itemid)
-    t = " ".join(y["tekst"] for y in p[:60])
-    m = re.search(r"[Уу] справі «(.+? проти [^»\s]+(?: [^»\s]+)?)»", t)
-    if m:
-        return m.group(1)
     sh = [y["tekst"] for y in p if y["rozdil"] == "Шапка"]
+    zaholovok = ""
     for i, x in enumerate(sh):
         if x.upper().startswith("СПРАВА «"):
-            z = x
-            j = i + 1
+            z, j = x, i + 1
             while "ПРОТИ" not in z.upper() and j < len(sh):
                 z += " " + sh[j]; j += 1
-            return z[len("СПРАВА "):].strip("«» ")
-    return ""
+            zaholovok = re.sub(r"\s*\(CASE OF.*$", "", z[len("СПРАВА "):]).strip().strip("«» ")
+            break
+    vsi = " ".join(y["tekst"] for y in p)
+    if zaholovok:
+        for m in re.finditer(r"«([^«»]{3,200}?)»", vsi):
+            if m.group(1).upper() == zaholovok.upper() and m.group(1) != m.group(1).upper():
+                return m.group(1)
+        sl = zaholovok.lower().split()
+        mali = {"та", "і", "й", "проти", "інші", "інших", "на", "у", "в"}
+        return " ".join(w if w in mali else w[:1].upper() + w[1:] for w in sl)
+    m = re.search(r"[Уу] справі «(.+? проти [^»\s]+(?: [^»\s]+)?)»", " ".join(sh))
+    return m.group(1) if m else ""
 
 
 def ukr_pereklady(appno=None, ecli=None):
