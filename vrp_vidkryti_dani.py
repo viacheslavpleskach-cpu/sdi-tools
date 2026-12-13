@@ -3,7 +3,9 @@
 Дисциплінарної палати на дату, звірка «Реєстру_рішень_ВРП.csv», пошук у текстах актів, одноосібні акти;
 автоматизований розподіл матеріалів, проєкти порядків денних, стягнення, відсторонення, звільнення, втручання.
 
-Автор: В'ячеслав Плескач. Версія 2.0 (13.12.2026): команди `rozpodil` (набір 83d567d1 — розподіл матеріалів між
+Автор: В'ячеслав Плескач. Версія 2.1 (13.12.2026): `rozpodil --novishi` — спершу найновіші надходження; `stiahnennia` з ПІБ наприкінці друкує рядок «⚠ …», якщо щодо судді
+є записи про притягнення, звільнення чи відсторонення (картка справи kartka.py 1.4 виносить його в «Що перевірити насамперед»).
+Версія 2.0 (13.12.2026): команди `rozpodil` (набір 83d567d1 — розподіл матеріалів між
 членами ВРП та інспекторами; JSON 1,7 ГБ стискається в компактний індекс у кеші без повних звітів, звіт — `--zvit`),
 `poriadok` (9234110d — проєкти порядків денних ВРП і палат за роками) і `stiahnennia` (305877d5 притягнення,
 9328aad3 звільнення, 0bf18f2b відсторонення, a1eaafbc повідомлення про втручання); `stan` показує й ці набори;
@@ -54,11 +56,12 @@
                                          — одноосібні акти (з 2025 р. — ухвали інспекторів) за переліками XLSX
   rozpodil [--skarzhnyk ПІБ] [--suddia ПІБ] [--sud "частина назви"] [--uchasnyk ПІБ] [--nomer № матеріалу]
            [--dopovidach ПІБ] [--typ chlen|inspektor] [--kategoriia вираз] [--sut вираз] [--vid/--do РРРР-ММ-ДД]
-           [--zvit] [--limit 200]
+           [--zvit] [--novishi] [--limit 200]
                                          — розподіли матеріалів (дата надходження, номер, категорія, учасники,
                                            доповідач, час розподілу, виключені члени); хоч один фільтр обов'язковий;
                                            --vid/--do — за датою надходження; --zvit — повні звіти про розподіл
-                                           знайдених записів (до 30; потоково з повного файлу, ~15 с)
+                                           знайдених записів (до 30; потоково з повного файлу, ~15 с);
+                                           --novishi — спершу найновіші надходження
   poriadok [--nomer № скарги] [--suddia ПІБ] [--sud "частина"] [--skarzhnyk ПІБ] [--dopovidach ПІБ]
            [--palata 1|2|3|vrp] [--data | --vid/--do РРРР-ММ-ДД] [--tekst вираз] [--limit 200]
                                          — питання проєктів порядків денних (зокрема майбутніх засідань)
@@ -938,7 +941,7 @@ def cmd_rozpodil(a):
                 continue
             hit_names.update(hs)
         found.append(c)
-    found.sort(key=lambda c: (c['r'], c['n'], c['a']))
+    found.sort(key=lambda c: (c['r'], c['n'], c['a']), reverse=bool(a.novishi))
     nums = collections.Counter(c['n'] for c in found)
     print(f'# Знайдено розподілів: {len(found)}, матеріалів (номерів): {len(nums)}; розподілено більше одного разу: '
           f'{sum(1 for v in nums.values() if v > 1)}')
@@ -1184,6 +1187,11 @@ def cmd_stiahnennia(a):
         if not a.out:
             write(stdout_limit(rows, a), ['suddia', 'sud'] + [c for c, _ in fields], a)
         allrows += rows
+    if a.imia:
+        nc = collections.Counter(r['nabir'] for r in allrows if r['nabir'] != 'vtruchannia')
+        if nc:
+            print('\n# ⚠ Щодо судді є записи в наборах ВРП: ' + ', '.join(
+                f'{NABORY[k][0].lower()} — {nc[k]}' for k in nab if nc[k]) + '. Звірити ПІБ і суд (тезки).')
     if a.out:
         cols = ['nabir', 'suddia', 'sud'] + list(dict.fromkeys(c for k in nab for c, _ in NABORY[k][1]))
         write(allrows, cols, a)
@@ -1211,6 +1219,7 @@ def main():
     for o in ('--skarzhnyk', '--suddia', '--sud', '--uchasnyk', '--nomer', '--dopovidach', '--kategoriia', '--sut'):
         p.add_argument(o)
     p.add_argument('--typ', choices=['chlen', 'inspektor']); p.add_argument('--zvit', action='store_true')
+    p.add_argument('--novishi', action='store_true', help='спершу найновіші надходження')
     p = sp.add_parser('poriadok', parents=[com, per], help='проєкти порядків денних (9234110d)')
     for o in ('--nomer', '--suddia', '--sud', '--skarzhnyk', '--dopovidach', '--palata', '--data', '--tekst'):
         p.add_argument(o)

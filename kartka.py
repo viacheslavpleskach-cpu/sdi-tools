@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.3.1 (13.12.2026).
+"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.4 (13.12.2026).
 
+Версія 1.4 (13.12.2026): інші набори ВРП (vrp_vidkryti_dani.py 2.1) — розподіл матеріалів за скаржником, суддею й обома разом з 2017 р.
+(зокрема ще не розглянуті скарги; спершу найновіші), стягнення, відсторонення й звільнення судді, повідомлення про втручання; з --skarga —
+розподіл і засідання палат за номером скарги. Для кроків ВРП попередження — лише «⚠» і недоступність (слово
+«звільнення» в назві набору не є попередженням).
 Версія 1.3.1 (13.12.2026): у шапці картки — чинна версія скрипта (раніше завжди «kartka.py 1.1»).
 Версія 1.3 (13.12.2026): --data приймає ДД.ММ.РРРР, Д.М.РРРР і РРРР-ММ-ДД (раніше РРРР-ММ-ДД давало ValueError
 на рядку з роком); неправильна дата — зрозуміле повідомлення до запуску кроків.
@@ -17,9 +21,11 @@
 і зводить результати в один файл. Нічого не вирішує за інспектора: це матеріал для висновку, а не висновок.
 
   python3 -I kartka.py --suddia "ПІБ, як у скарзі" --sud "суд, як у скарзі" [--sprava "номер справи"]
-                       [--skarzhnyk "Прізвище І.Б."] [--data ДД.ММ.РРРР] [--edrsr] [--out kartka]
+                       [--skarzhnyk "Прізвище І.Б."] [--skarga "С-5256/30/7-26"] [--data ДД.ММ.РРРР] [--edrsr]
+                       [--out kartka]
 
   --data   дата подання скарги (для навантаження й статистики; за замовчуванням — сьогодні)
+  --skarga номер скарги з протоколу розподілу ВРП (розподіл і засідання палат саме за цією скаргою)
   --edrsr  ще й вибірка ЄДРСР у справі (meta за роки від року з номера справи до поточного; довше)
 Результат: <out>.md (для чату й для роботи) і <out>.json (статус, тривалість і повний вивід кожного кроку).
 
@@ -32,15 +38,21 @@
   стабільн.  statystyka_sud.py      — стабільність рішень суду в апеляції за останній повний рік
   скаржник   vrp_vidkryti_dani.py skarzhnyk --teksty — попередні скарги скаржника, розглянуті палатами (з --skarzhnyk)
   суддя-ВРП  vrp_vidkryti_dani.py suddia — попередні скарги щодо судді
+  скаржник щодо цього судді  vrp_vidkryti_dani.py rozpodil --skarzhnyk --suddia --sud — чи скаржився вже на цього суддю (з --skarzhnyk)
+  звернення скаржника  vrp_vidkryti_dani.py rozpodil --skarzhnyk — усі розподілені звернення з 2017 р., зокрема ще не розглянуті (з --skarzhnyk)
+  скарги щодо судді    vrp_vidkryti_dani.py rozpodil --suddia --sud — розподілені скарги щодо судді з 2017 р.
+  стягнення  vrp_vidkryti_dani.py stiahnennia — стягнення, звільнення, відсторонення судді, повідомлення про втручання
+  ця скарга  vrp_vidkryti_dani.py rozpodil --nomer і poriadok --nomer — доповідач, розподіл, засідання палат (з --skarga)
   ЄДРСР      edrsr_vybirka.py meta  — документи у справі (з --edrsr)
 """
-VERSIIA = '1.3.1'
+VERSIIA = '1.4'
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, json, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TIMEOUT = 600
 EDRSR_STEPS = {'суддя', 'ЄДРСР'}          # кроки, що читають і поповнюють кеш ЄДРСР
 EDRSR_LOCK = os.path.expanduser('~/.cache/edrsr/.kartka.lock')
+VRP_STEPS = {'скаржник щодо цього судді', 'звернення скаржника', 'скарги щодо судді', 'стягнення', 'ця скарга: розподіл', 'ця скарга: засідання'}
 
 
 def run(name, args, cwd):
@@ -82,11 +94,13 @@ def run_step(name, path, args, cwd, wait):
     return dict(крок=name, статус=st, сек=round(time.time() - t0 + wait, 1), вивід=out.strip())
 
 
-def flags(text):
-    """Попередження, які інспектор має побачити першими."""
+def flags(text, name=''):
+    """Попередження, які інспектор має побачити першими. Для нових кроків ВРП — лише «⚠» і недоступність:
+    у їхньому виводі «звільнення» — назва набору, а не статус судді."""
     f = []
+    rx = r'⚠|недоступн|УВАГА|зупинено' if name in VRP_STEPS else r'⚠|не знайдено|недоступн|УВАГА|застар|зупинено|звільнен'
     for line in text.splitlines():
-        if re.search(r'⚠|не знайдено|недоступн|УВАГА|застар|зупинено|звільнен', line):
+        if re.search(rx, line):
             f.append(line.strip()[:220])
     return f[:8]
 
@@ -105,7 +119,7 @@ def norm_data(s):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--suddia', required=True); ap.add_argument('--sud', required=True)
-    ap.add_argument('--sprava'); ap.add_argument('--skarzhnyk'); ap.add_argument('--data')
+    ap.add_argument('--sprava'); ap.add_argument('--skarzhnyk'); ap.add_argument('--skarga'); ap.add_argument('--data')
     ap.add_argument('--edrsr', action='store_true'); ap.add_argument('--out', default='kartka')
     a = ap.parse_args()
     data = norm_data(a.data) if a.data else dt.date.today().strftime('%d.%m.%Y')
@@ -120,6 +134,15 @@ def main():
     if a.skarzhnyk:
         vrp.append(('скаржник', ['vrp_vidkryti_dani.py', 'skarzhnyk', a.skarzhnyk, '--teksty']))
     vrp.append(('суддя-ВРП', ['vrp_vidkryti_dani.py', 'suddia', a.suddia, '--sud', a.sud]))
+    if a.skarzhnyk:
+        vrp += [('скаржник щодо цього судді', ['vrp_vidkryti_dani.py', 'rozpodil', '--skarzhnyk', a.skarzhnyk, '--suddia', a.suddia,
+                                                '--sud', a.sud, '--novishi', '--limit', '40']),
+                ('звернення скаржника', ['vrp_vidkryti_dani.py', 'rozpodil', '--skarzhnyk', a.skarzhnyk, '--novishi', '--limit', '40'])]
+    vrp.append(('скарги щодо судді', ['vrp_vidkryti_dani.py', 'rozpodil', '--suddia', a.suddia, '--sud', a.sud, '--novishi', '--limit', '40']))
+    vrp.append(('стягнення', ['vrp_vidkryti_dani.py', 'stiahnennia', a.suddia, '--sud', a.sud]))
+    if a.skarga:
+        vrp += [('ця скарга: розподіл', ['vrp_vidkryti_dani.py', 'rozpodil', '--nomer', a.skarga]),
+                ('ця скарга: засідання', ['vrp_vidkryti_dani.py', 'poriadok', '--nomer', a.skarga])]
     if a.sprava:
         jobs += [('рух справи', ['stan_poshuk.py', 'sprava', a.sprava]),
                  ('розподіл', ['protokoly_poshuk.py', '--case', a.sprava, '--details'])]
@@ -135,12 +158,12 @@ def main():
     order = [j[0] for j in jobs] + [j[0] for j in vrp]
     res.sort(key=lambda r: order.index(r['крок']))
     md = [f'# Картка справи: {a.suddia} — {a.sud}', '',
-          f'Скарга від {data}' + (f'; справа № {a.sprava}' if a.sprava else '') + (f'; скаржник {a.skarzhnyk}' if a.skarzhnyk else ''),
+          f'Скарга' + (f' № {a.skarga}' if a.skarga else '') + f' від {data}' + (f'; справа № {a.sprava}' if a.sprava else '') + (f'; скаржник {a.skarzhnyk}' if a.skarzhnyk else ''),
           f'Складено {dt.datetime.now().strftime("%d.%m.%Y %H:%M")}, {round(time.time() - t0)} с (kartka.py {VERSIIA}). Джерела й дати даних — у виводі кожного кроку; у текст висновку їх не переносити.', '',
           '## Що перевірити насамперед', '']
     any_flag = False
     for r in res:
-        fl = ([f"крок не виконано: {r['статус']}"] if r['статус'] != 'ok' else []) + flags(r['вивід'])
+        fl = ([f"крок не виконано: {r['статус']}"] if r['статус'] != 'ok' else []) + flags(r['вивід'], r['крок'])
         for x in fl:
             md.append(f"- **{r['крок']}**: {x}"); any_flag = True
     if not any_flag:
