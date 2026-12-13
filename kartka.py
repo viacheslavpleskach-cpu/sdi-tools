@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.2 (01.12.2026).
+"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.3 (13.12.2026).
+
+Версія 1.3 (13.12.2026): --data приймає ДД.ММ.РРРР, Д.М.РРРР і РРРР-ММ-ДД (раніше РРРР-ММ-ДД давало ValueError
+на рядку з роком); неправильна дата — зрозуміле повідомлення до запуску кроків.
 
 Версія 1.2 (01.12.2026): підказка, якщо бракує edrsr_vybirka.py, — get.sh з дозволеним sha256 (get.sh 2.0).
 
@@ -86,13 +89,24 @@ def flags(text):
     return f[:8]
 
 
+def norm_data(s):
+    """ДД.ММ.РРРР, Д.М.РРРР або РРРР-ММ-ДД → ДД.ММ.РРРР (так дату беруть інші скрипти картки)."""
+    s = s.strip()
+    for f in ('%d.%m.%Y', '%Y-%m-%d'):
+        try:
+            return dt.datetime.strptime(s, f).strftime('%d.%m.%Y')
+        except ValueError:
+            pass
+    sys.exit(f'--data: незрозуміла дата «{s}» — ДД.ММ.РРРР або РРРР-ММ-ДД')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--suddia', required=True); ap.add_argument('--sud', required=True)
     ap.add_argument('--sprava'); ap.add_argument('--skarzhnyk'); ap.add_argument('--data')
     ap.add_argument('--edrsr', action='store_true'); ap.add_argument('--out', default='kartka')
     a = ap.parse_args()
-    data = a.data or dt.date.today().strftime('%d.%m.%Y')
+    data = norm_data(a.data) if a.data else dt.date.today().strftime('%d.%m.%Y')
     rik = str(int(data[-4:]) - 1)
     prizv = a.suddia.replace('судді', '').replace('суддя', '').split()[0].strip(',')
     cwd = os.getcwd()
