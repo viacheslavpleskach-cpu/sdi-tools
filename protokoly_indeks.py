@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Покажчик протоколів автоматизованого розподілу судових справ (сайт ДСА, oddata/757) для protokoly_poshuk.py.
 
-Автор: В'ячеслав Плескач. Версія 1.2 (13.12.2026): rik — база на диску й відбір повторів за вузькими колонками (перша збірка
+Автор: В'ячеслав Плескач. Версія 1.3 (13.12.2026): відомі прогалини ДСА (дні публікації, архіви яких є в паспорті, але
+сервер віддає 404; перелік — VIDOMI_PROGALYNY) не валять dni (лише попередження, код 0) і не роблять півріччя «новим» у plan;
+їх і далі пробують щоразу, коли півріччя обробляється через інші нові дні, — щойно ДСА виправить архів, день буде оброблено.
+Раніше кожен запуск збірки був «червоним» і заново перезбирав і перепубліковував 2026 рік без нових даних. Версія 1.2 (13.12.2026): rik — база на диску й відбір повторів за вузькими колонками (перша збірка
 зупинилася на 2023 році: рік цілком у пам'яті перевищив ресурси сервера GitHub). Версія 1.1 (13.12.2026): dni --pivrik 1|2 і plan --pivrichchia — обробка за півріччями (перша збірка
 цілими роками тривала 4,1–4,2 год на рік і впиралася в межу часу GitHub). Версія 1.0 (13.12.2026).
 
@@ -40,6 +43,13 @@ import protokoly_portal as P  # noqa: E402
 
 SHARDIV = 16      # тонкий покажчик за справою
 GRUP = 64         # повні рядки за кодом суду
+# 1.3: дні публікації, архіви яких є в паспорті ДСА (json=757), але сервер віддає 404 (на data.gov.ua їх немає).
+# Новий такий день додавати сюди лише після перевірки, що 404 стабільний (кілька запусків), і разом із Довідником
+# відкритих даних судів (розд. 2, «Прогалини») та reference/chastyna2.md скіла «edrsr-court-decisions».
+VIDOMI_PROGALYNY = {
+    '20260827': '404 на сайті ДСА (перевірено 13.12.2026)',
+    '20261105': '404 на сайті ДСА (перевірено 13.12.2026)',
+}
 PROBILY_SQL = r'[\s\x{0B}\x{1C}-\x{1F}\x{85}\pZ\x{200B}\x{2060}\x{FEFF}]+'
 KEY_SQL = (f"regexp_replace(lower(regexp_replace(coalesce(case_number,''), '{PROBILY_SQL}', '', 'g')), "
            f"'-[^/0-9-]{{1,4}}$', '')")
@@ -116,10 +126,14 @@ def cmd_dni(a):
         days = [d for d in days if (d[4:6] <= '06') == (a.pivrik == 1)]
     todo = [d for d in days if sorted(u for u, _, _ in res[d]) != sorted(obr.get(d, []))]
     log(f'{a.rik}: днів у наборі {len(days)}, до обробки {len(todo)} (процесів {a.procesiv})')
-    t, done, fail = time.time(), 0, []
+    t, done, fail, progalyny = time.time(), 0, [], []
     with ProcessPoolExecutor(a.procesiv) as ex:
         for day, n, err in ex.map(obrobyty_den, [(d, res[d], a.out) for d in todo]):
             if n is None:
+                if day in VIDOMI_PROGALYNY:        # 1.3: відома прогалина — не помилка запуску
+                    progalyny.append(day)
+                    log(f'  {day}: відома прогалина ({VIDOMI_PROGALYNY[day]}) — пропущено: {err[:160]}')
+                    continue
                 fail.append(day)
                 log(f'  {day}: ПОМИЛКА {err}')
                 continue
@@ -131,7 +145,8 @@ def cmd_dni(a):
                     json.dump(obr, open(a.obrobleno, 'w', encoding='utf-8'), ensure_ascii=False, indent=0, sort_keys=True)
     if a.obrobleno:
         json.dump(obr, open(a.obrobleno, 'w', encoding='utf-8'), ensure_ascii=False, indent=0, sort_keys=True)
-    log(f'Готово: {done} днів за {time.time() - t:.0f} с; помилок {len(fail)}' + (f': {", ".join(fail[:10])}' if fail else ''))
+    log(f'Готово: {done} днів за {time.time() - t:.0f} с; помилок {len(fail)}' + (f': {", ".join(fail[:10])}' if fail else '')
+        + (f'; відомі прогалини пропущено: {", ".join(progalyny)}' if progalyny else ''))
     if fail:
         sys.exit(3)
 
@@ -242,14 +257,12 @@ def cmd_plan(a):
     if note:
         log(note)
     roky = set()
-    for d, files in res.items():
-        p = os.path.join(a.stan, f'obrobleno_{d[:4]}.json')
-        obr = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else {}
-        if sorted(u for u, _, _ in files) != sorted(obr.get(d, [])):
-            roky.add(int(d[:4]))
+    novi = [d for d in res if d not in VIDOMI_PROGALYNY      # 1.3: відома прогалина сама півріччя не запускає
+            and sorted(u for u, _, _ in res[d]) != sorted(_obr(a.stan, d[:4]).get(d, []))]
+    for d in novi:
+        roky.add(int(d[:4]))
     if a.pivrichchia:                              # 1.1: для матриці — «РРРР-1»/«РРРР-2» з новими днями
-        print(json.dumps(sorted({f'{d[:4]}-{1 if d[4:6] <= "06" else 2}' for d in res
-                                 if sorted(u for u, _, _ in res[d]) != sorted(_obr(a.stan, d[:4]).get(d, []))})))
+        print(json.dumps(sorted({f'{d[:4]}-{1 if d[4:6] <= "06" else 2}' for d in novi})))
         return
     print(json.dumps(sorted(roky)))
 

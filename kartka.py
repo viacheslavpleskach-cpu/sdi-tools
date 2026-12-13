@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.3 (13.12.2026).
+"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.3.1 (13.12.2026).
 
+Версія 1.3.1 (13.12.2026): у шапці картки — чинна версія скрипта (раніше завжди «kartka.py 1.1»).
 Версія 1.3 (13.12.2026): --data приймає ДД.ММ.РРРР, Д.М.РРРР і РРРР-ММ-ДД (раніше РРРР-ММ-ДД давало ValueError
 на рядку з роком); неправильна дата — зрозуміле повідомлення до запуску кроків.
 
@@ -33,6 +34,7 @@
   суддя-ВРП  vrp_vidkryti_dani.py suddia — попередні скарги щодо судді
   ЄДРСР      edrsr_vybirka.py meta  — документи у справі (з --edrsr)
 """
+VERSIIA = '1.3.1'
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, json, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -134,7 +136,7 @@ def main():
     res.sort(key=lambda r: order.index(r['крок']))
     md = [f'# Картка справи: {a.suddia} — {a.sud}', '',
           f'Скарга від {data}' + (f'; справа № {a.sprava}' if a.sprava else '') + (f'; скаржник {a.skarzhnyk}' if a.skarzhnyk else ''),
-          f'Складено {dt.datetime.now().strftime("%d.%m.%Y %H:%M")}, {round(time.time() - t0)} с (kartka.py 1.1). Джерела й дати даних — у виводі кожного кроку; у текст висновку їх не переносити.', '',
+          f'Складено {dt.datetime.now().strftime("%d.%m.%Y %H:%M")}, {round(time.time() - t0)} с (kartka.py {VERSIIA}). Джерела й дати даних — у виводі кожного кроку; у текст висновку їх не переносити.', '',
           '## Що перевірити насамперед', '']
     any_flag = False
     for r in res:
