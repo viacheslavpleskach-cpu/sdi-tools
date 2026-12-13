@@ -26,10 +26,18 @@
 Дописати новий період з нового листа ДСА (xlsx у форматі 2024–2026):
     python3 nav_build.py --append <файл.xlsx> 2026_3 "9 місяців 2026 року" 9 30.09.2026 \\
         "інформація ДСА України (вх. ВРП № … від …)" <тека з довідником>
+1.6 (13.12.2026): --posady — посади суддів за даними ВККСУ (набір data.gov.ua f37f5de5, «Інформація про кількість посад
+суддів у судах, у тому числі вакантних») у Навантаження_посади.csv: без дати — найновіший файл набору (datagov.py),
+з датою — файл «станом на» цю дату, або локальний xlsx. Рядки цієї дати замінюються; суди зіставляються за чинною і
+попередніми назвами (норма запису як у --append); суди, яких у довіднику немає (ВС, ВАКС, ВСІВ, ще не утворені суди),
+лише перелічуються. Нечислові значення («підсудність визначено іншому суду», «-») — у колонку «примітка».
+--zvesty переносить на новий id і рядки посад (раніше посади зведеного суду губилися).
+    python3 nav_build.py --posady <тека з довідником> [ДД.ММ.РРРР | файл.xlsx] [--perevirka]
+З --perevirka нічого не записує: друкує розбіжності з рядками тієї самої дати, що вже є в довіднику.
 Методика ДСА (перевірено): днів на суддю = нормативний час / (суддів з повноваженнями × 8);
 середньомісячне надходження = надійшло / (місяців × 11/12) / суддів з повноваженнями.
 """
-import csv, os, re, sys
+import csv, difflib, os, re, sys
 import openpyxl
 
 SECTIONS = ['Місцеві загальні суди', 'Апеляційні загальні суди', 'Окружні адміністративні суди',
@@ -346,7 +354,11 @@ def merge(courts, data, old_id, new_id, record_name=True):
         if x['id'] == old_id:
             x['id'] = new_id
     courts.remove(co)
+    MERGED.append((old_id, new_id))
     return None
+
+
+MERGED = []   # 1.6: пари (старий id, новий id) зведених судів — для перенесення рядків посад
 
 
 def merge_same_names(courts, data):
@@ -411,13 +423,197 @@ def zvesty(argv):
     d = argv[0]
     courts, periods, data = load_compact(d)
     n0 = len(courts)
+    MERGED.clear()
     lines = merge_same_names(courts, data)
     if len(argv) == 2:
         lines += apply_renames(courts, data, read_pairs(argv[1]))
+    trace = list(MERGED)                                 # 1.6: старий id → новий (для посад)
     save_compact(d, courts, periods, data)
+    posady = load_posady(d)
+    if trace and posady:
+        to = dict(trace)
+        for x in posady:
+            while x['id'] in to:
+                x['id'] = to[x['id']]
+        dup = {}
+        for x in posady:                                  # той самий суд і дата двічі — лишається запис новішої назви
+            dup[(x['стан_на'], x['id'])] = x
+        save_posady(d, list(dup.values()))
+        print(f'Посади ВККСУ: перенесено на новий id рядки {len(trace)} зведених суд(ів)')
     print(f'Судів: {n0} → {len(courts)}')
     for x in lines:
         print('  ' + x)
+
+
+# ---- 1.6: посади суддів за даними ВККСУ ----
+POSADY_CSV = 'Навантаження_посади.csv'
+POSADY_FIELDS = ['стан_на', 'id', 'гранична', 'призначено', 'вакантні', 'триває_добір', 'примітка']
+POSADY_NABIR = 'f37f5de5-8892-4525-808f-ff3a9475efe2'
+POSADY_POZA = ('не розпочав роботу', 'не визначено', 'припинено роботу')   # суди поза довідником ДСА — не перелічувати
+POSADY_ARKUSHI = ('МС', 'АС')          # місцеві й апеляційні суди; ВСС і ВС у довіднику ДСА немає
+
+
+def load_posady(d):
+    p = os.path.join(d, POSADY_CSV)
+    if not os.path.exists(p):
+        return []
+    with open(p, encoding='utf-8') as fh:
+        return list(csv.DictReader(fh))
+
+
+def _dkey(s):
+    dd, mm, yy = s.split('.')
+    return yy + mm + dd
+
+
+def save_posady(d, rows):
+    rows = sorted(rows, key=lambda x: (_dkey(x['стан_на']), int(x['id']) if x['id'].isdigit() else 10 ** 9))
+    with open(os.path.join(d, POSADY_CSV), 'w', newline='', encoding='utf-8') as fh:
+        w = csv.DictWriter(fh, fieldnames=POSADY_FIELDS, lineterminator='\n', restval='', extrasaction='ignore')
+        w.writeheader(); w.writerows(rows)
+
+
+def posady_from_xlsx(path):
+    """(дата «станом на», [(аркуш, назва суду, гранична, призначено, вакантні, триває, примітка)], [пропущені аркуші])."""
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    out, stan, skipped = [], None, []
+    for ws in wb.worksheets:
+        rows = list(ws.iter_rows(values_only=True))
+        for r in rows[:3]:
+            m = re.search(r'СТАНОМ НА\s+(\d{2}\.\d{2}\.\d{4})', ' '.join(str(x) for x in r if x), re.I)
+            if m:
+                stan = stan or m.group(1)
+        if ws.title.strip() not in POSADY_ARKUSHI:
+            skipped.append(ws.title.strip())
+            continue
+        hdr = next((i for i, r in enumerate(rows[:6]) if any(str(x or '').strip() == 'Гранична' for x in r)), None)
+        if hdr is None:
+            sys.exit(f'{path}: аркуш «{ws.title}» — немає рядка заголовка з «Гранична»; формат змінився')
+        h = [re.sub(r'\s+', ' ', str(x or '')).strip().lower() for x in rows[hdr]]
+        col = {k: next(i for i, x in enumerate(h) if x.startswith(k)) for k in ('гранична', 'призначено', 'вакантні', 'триває')}
+        name_col = next(i for i, x in enumerate(rows[hdr - 1]) if 'найменування' in str(x or '').lower())
+        for r in rows[hdr + 1:]:
+            if not isinstance(r[0], (int, float)) or not r[name_col]:
+                continue
+            vals, notes = [], []
+            for k in ('гранична', 'призначено', 'вакантні', 'триває'):
+                v = r[col[k]] if col[k] < len(r) else None
+                if isinstance(v, (int, float)):
+                    vals.append(str(int(v)))
+                else:
+                    vals.append('')
+                    t = re.sub(r'\s+', ' ', str(v or '')).strip()
+                    if t and t not in ('-', '–', '—') and t not in notes:
+                        notes.append(t)
+            out.append((ws.title.strip(), re.sub(r'\s+', ' ', str(r[name_col])).strip(), *vals, '; '.join(notes)))
+    if not stan:
+        sys.exit(f'{path}: у заголовках аркушів немає «станом на ДД.ММ.РРРР»')
+    return stan, out, skipped
+
+
+def _posady_file(arg, tmp):
+    """Локальний xlsx або файл набору ВККСУ з data.gov.ua (найновіший чи «станом на» дату)."""
+    if arg and os.path.exists(arg):
+        return arg, 'локальний файл'
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import datagov, urllib.request
+    nabir = datagov.package_show(POSADY_NABIR)
+    if arg:
+        if not re.fullmatch(r'\d{2}\.\d{2}\.\d{4}', arg):
+            sys.exit(f'«{arg}»: потрібна дата ДД.ММ.РРРР або шлях до xlsx')
+        res = datagov.ostannii_resurs(nabir, re.escape(arg))
+        if not res:
+            sys.exit(f'У наборі {POSADY_NABIR} немає файлу станом на {arg}')
+    else:
+        res = datagov.ostannii_resurs(nabir, r'xlsx')
+    path = os.path.join(tmp, 'posady.xlsx')
+    req = urllib.request.Request(res['url'], headers={'User-Agent': datagov.UA})
+    with urllib.request.urlopen(req, timeout=180) as r, open(path, 'wb') as fh:
+        fh.write(r.read())
+    return path, f"data.gov.ua, набір {POSADY_NABIR}: «{res.get('name')}» (змінено {(res.get('last_modified') or '')[:10]})"
+
+
+def posady(argv):
+    perevirka = '--perevirka' in argv
+    argv = [a for a in argv if a != '--perevirka']
+    if len(argv) not in (1, 2):
+        sys.exit('python3 nav_build.py --posady <тека з довідником> [ДД.ММ.РРРР | файл.xlsx] [--perevirka]')
+    import tempfile
+    d = argv[0]
+    courts = load_compact(d)[0]
+    by = {}
+    for c in courts:
+        names = [c['суд']] + [x.rsplit('@', 1)[0] for x in (c.get('попередні_назви') or '').split(' | ') if x]
+        for n in names:
+            by.setdefault(norm_name(n), set()).add(c['id'])
+    with tempfile.TemporaryDirectory() as tmp:
+        path, src = _posady_file(argv[1] if len(argv) == 2 else None, tmp)
+        stan, rows, skipped = posady_from_xlsx(path)
+    new, nomatch, twice, fuzzy_hits = {}, [], [], []
+    keys = list(by)
+    for ark, name, g, pr, v, t, note in rows:
+        ids = by.get(norm_name(name), set())
+        if not ids and ' суд міста ' in norm_name(name):   # norm_name знімає лише «…ської області», а не «Донецької»
+            ids = by.get(re.sub(r" [а-яіїєґ'-]+ої області$", '', norm_name(name)), set())
+        if not ids and not any(x in note for x in POSADY_POZA):   # інший запис назви: «Ржищевський», «міста Чернівці»
+            sc = sorted(((difflib.SequenceMatcher(None, norm_name(name), k).ratio(), k) for k in keys), reverse=True)
+            if sc and sc[0][0] >= 0.95 and (len(sc) < 2 or sc[1][0] < sc[0][0] - 0.02) and len(by[sc[0][1]]) == 1:
+                ids = by[sc[0][1]]
+                fuzzy_hits.append((name, sc[0][1], round(sc[0][0], 3)))
+        if len(ids) != 1:
+            nomatch.append((ark, name, g, note, len(ids)))
+            continue
+        i = next(iter(ids))
+        if i in new:
+            twice.append(name)
+            continue
+        new[i] = {'стан_на': stan, 'id': i, 'гранична': g, 'призначено': pr, 'вакантні': v, 'триває_добір': t, 'примітка': note}
+    old = load_posady(d)
+    same_date = {x['id']: x for x in old if x['стан_на'] == stan}
+    known = {c['id'] for c in courts}
+    print(f'Посади ВККСУ станом на {stan} — {src}')
+    print(f'  рядків у файлі (аркуші {", ".join(POSADY_ARKUSHI)}): {len(rows)}; зіставлено з довідником: {len(new)}'
+          + (f'; пропущено аркуші: {", ".join(skipped)}' if skipped else ''))
+    ne = [x for x in nomatch if x[4] == 0]
+    started = [x for x in ne if not any(p in x[3] for p in POSADY_POZA)]
+    poza = {p: sum(1 for x in ne if p in x[3]) for p in POSADY_POZA}
+    print(f'  судів, яких у довіднику немає: {len(ne)} (' + ', '.join(f'«{p}» — {n}' for p, n in poza.items() if n)
+          + f', інші — {len(started)})')
+    for ark, name, g, note, _ in started:
+        print(f'    {ark}: {name}' + (f' — {note}' if note else f' — гранична {g}'))
+    for name, k, r in fuzzy_hits:
+        print(f'  за схожістю назви ({r}): «{name}» → «{k}»')
+    for ark, name, g, note, k in nomatch:
+        if k > 1:
+            print(f'  НЕОДНОЗНАЧНО ({k} id у довіднику): {name}')
+    for name in twice:
+        print(f'  ДВІЧІ у файлі (взято перший рядок): {name}')
+    dsa_ids = known - set(new)
+    print(f'  судів довідника без рядка у файлі: {len(dsa_ids)}' + (
+        ': ' + '; '.join(sorted(c['суд'] for c in courts if c['id'] in dsa_ids)) if 0 < len(dsa_ids) <= 15 else ''))
+    if same_date:
+        def differs(a, b, k):                             # у листах ВККСУ 2023 р. колонки «триває» не було
+            return a.get(k, '') != b[k] and not (k == 'триває_добір' and a.get(k, '') == '')
+        diff = [(i, same_date[i], new[i]) for i in same_date if i in new and any(
+            differs(same_date[i], new[i], k) for k in ('гранична', 'призначено', 'вакантні', 'триває_добір'))]
+        only_old = [i for i in same_date if i not in new]
+        print(f'  у довіднику вже є {len(same_date)} рядків цієї дати: розбіжностей зі файлом {len(diff)}, '
+              f'немає у файлі {len(only_old)} (з них id, відсутні в довіднику судів: {sum(1 for i in only_old if i not in known)})')
+        name = {c['id']: c['суд'] for c in courts}
+        for i, a, b in diff[:20]:
+            print(f'    {name.get(i, i)}: було {a["гранична"]}/{a["призначено"]}/{a["вакантні"]}/{a["триває_добір"]}, '
+                  f'у файлі {b["гранична"]}/{b["призначено"]}/{b["вакантні"]}/{b["триває_добір"]}')
+    if perevirka:
+        print('  --perevirka: нічого не записано')
+        return
+    rest = [x for x in old if x['стан_на'] != stan]
+    orphans = [x for x in rest if x['id'] not in known]   # id, яких немає в довіднику судів: рядки недосяжні для пошуку
+    if orphans:
+        print(f'  вилучено рядків інших дат з id, яких немає в довіднику судів: {len(orphans)} ('
+              + ', '.join(f'{k} — {sum(1 for x in orphans if x["стан_на"] == k)}' for k in dict.fromkeys(x['стан_на'] for x in orphans)) + ')')
+        rest = [x for x in rest if x['id'] in known]
+    save_posady(d, rest + list(new.values()))
+    print(f'  записано {len(new)} рядків станом на {stan}; усього в {POSADY_CSV}: {len(rest) + len(new)}')
 
 
 def renames_of(courts):
@@ -499,5 +695,7 @@ if __name__ == '__main__':
         ocr_append(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == '--zvesty':
         zvesty(sys.argv[2:])
+    elif len(sys.argv) > 1 and sys.argv[1] == '--posady':
+        posady(sys.argv[2:])
     else:
         main()

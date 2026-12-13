@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Пошук судді у «Списку суддів» ВККСУ (суд призначення, стать, досьє) і перевірка статусу судді.
 
-Автор: В'ячеслав Плескач. Версія 1.6 (01.12.2026): якщо бракує edrsr_vybirka.py — зрозуміла підказка (get.sh з дозволеним sha256) замість ImportError. Версія 1.5 (25.11.2026): суди порівнюються за словами назви (місто й область мають збігатися) —
+Автор: В'ячеслав Плескач. Версія 1.7 (13.12.2026): основне джерело — XLSX «Список суддів» ВККСУ на data.gov.ua
+(набір 9338e3fb, найновіший файл — через datagov.py); PDF з vkksu.gov.ua — запасний: коли портал недоступний або
+список на порталі старший за 10 днів і на сайті ВККСУ є новіший; якщо не відповідає ні те, ні інше — найновіша
+локальна копія suddi_<дата>.csv з попередженням. Попередні списки для перевірки «зник зі списку» — з порталу.
+Версія 1.6 (01.12.2026): якщо бракує edrsr_vybirka.py — зрозуміла підказка (get.sh з дозволеним sha256) замість ImportError. Версія 1.5 (25.11.2026): суди порівнюються за словами назви (місто й область мають збігатися) —
 раніше «Індустріальний районний суд міста Дніпра» і «…міста Харкова» вважалися одним судом; серед тезок із тими самими
 ініціалами береться суддя суду зі скарги; попередження, якщо vkksu.gov.ua недоступний або список старший за 10 днів;
 порожній чи обірваний розбір PDF не кешується; «Верховний Суд» і ВАКС мають свій вид суду; суд зі скарги розпізнається в
@@ -13,7 +17,7 @@
 
 Використання:
     python3 suddi_poshuk.py "Прізвище [І.Б. | Ім'я По батькові]" ["суд, указаний у скарзі / рішенні"]
-        [--url URL] [--bez-edrsr] [--dni 60]
+        [--url URL] [--pdf] [--bez-edrsr] [--dni 60]
 Приклади:
     python3 suddi_poshuk.py "Свіягіна І.М." "Дніпровський апеляційний суд"
     python3 suddi_poshuk.py "Шевчук Юлія Валеріївна" --bez-edrsr
@@ -25,8 +29,10 @@
    («Свиягина»), описка, одна частина подвійного прізвища; а якщо вказано суд — особи цього суду з тим самим
    ім'ям та по батькові (можлива зміна прізвища). Підсумок: «ПІБ за списком ВККСУ: …» і рядок «✓ ПІБ» (збіг) або
    «⚠ ПІБ» (написання в скарзі інше / кілька кандидатів / не знайдено) — у висновку ПІБ і суд лише за списком.
-1. Знаходить найсвіжіший «Список суддів» ВККСУ (spysok_suddiv_na_ДД.ММ.РРРР.pdf; перебирає дати назад від
-   сьогодні, до 120 днів) і шукає в ньому суддю: суд призначення, стать, досьє. Якщо суд зі скарги інший, але
+1. Знаходить найсвіжіший «Список суддів» ВККСУ: XLSX на data.gov.ua (набір 9338e3fb); PDF з vkksu.gov.ua
+   (spysok_suddiv_na_ДД.ММ.РРРР.pdf; перебирає дати назад від сьогодні, до 120 днів, а за наявності списку на
+   порталі — лише новіші за нього) — коли портал недоступний або його список старший за 10 днів. Шукає суддю:
+   суд призначення, стать, досьє. Якщо суд зі скарги інший, але
    особу знайдено в суді того самого виду, — ймовірне відрядження (у рішеннях і скаргах воно не зазначається).
 2. СТАТУС СУДДІ:
    - якщо в найсвіжішому списку судді немає — шукає в попередніх списках і повідомляє, з якого списку суддя зник;
@@ -37,14 +43,22 @@
    відпустка, відсторонення, мобілізація, закінчення строку повноважень) — це треба перевірити до розгляду скарги.
    Рядок «✓ СТАТУС: …» — підстав для такого припущення немає.
 
-Списки кешуються у suddi_<дата>.csv поруч зі скриптом; перелік доступних списків — у suddi_spysky_<сьогодні>.txt.
+Списки кешуються у suddi_<дата>.csv поруч зі скриптом (той самий формат для XLSX і PDF); перелік PDF, знайдених
+перебором, — у suddi_spysky_<сьогодні>_<днів>.txt.
+--url — конкретний список (посилання на XLSX порталу або PDF vkksu.gov.ua); --pdf — не брати портал.
 """
 import argparse, csv, datetime as dt, difflib, os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 URL_TPL = 'https://vkksu.gov.ua/sites/default/files/field/pdf/spysok_suddiv_na_{}.pdf'
-KNOWN = ['09.11.2026', '02.11.2026', '26.10.2026', '19.10.2026']   # перевірені списки (13.11.2026)
+NABIR = '9338e3fb-41a1-486d-a9b1-c49a0a4f7e4a'          # «Список суддів» ВККСУ на data.gov.ua
+SVIZHIST = 10                                            # днів: старіший список на порталі — шукати новіший PDF
 HERE = os.path.dirname(os.path.abspath(__file__))
+FIELDS = ['n', 'dosie', 'pib', 'stat', 'sud']
+
+
+def _d(s):
+    return dt.datetime.strptime(s, '%d.%m.%Y').date()
 
 
 def norm(s):
@@ -52,12 +66,29 @@ def norm(s):
     return re.sub(r'\s+', ' ', s).strip()
 
 
-def load(url):
-    tag = re.search(r'(\d{2}\.\d{2}\.\d{4})', url)
-    cache = os.path.join(HERE, f'suddi_{tag.group(1) if tag else "list"}.csv')
+def _check(rows, what):
+    nums = [int(r['n']) for r in rows]
+    if len(rows) < 1000 or nums != list(range(1, len(rows) + 1)):   # формат змінився — не кешувати хибний розбір
+        raise IOError(f'список ВККСУ {what} розібрано неповно ({len(rows)} рядків, останній № {nums[-1] if nums else "—"}) — '
+                      'перевірте файл вручну; розбір потребує оновлення')
+
+
+def _save(rows, cache):
+    with open(cache, 'w', newline='', encoding='utf-8') as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)
+        w.writeheader(); w.writerows(rows)
+
+
+def load(date, url, kind='pdf'):
+    """(рядки, файл кешу). kind: xlsx (data.gov.ua), pdf (vkksu.gov.ua), cache (лише локальна копія)."""
+    cache = os.path.join(HERE, f'suddi_{date}.csv')
     if os.path.exists(cache):
         with open(cache, encoding='utf-8') as f:
             return list(csv.DictReader(f)), cache
+    if kind == 'xlsx':
+        return load_xlsx(date, url, cache)
+    if kind != 'pdf':
+        raise IOError(f'немає локальної копії {os.path.basename(cache)}')
     pdf = cache[:-4] + '.pdf'
     if subprocess.run(['curl', '-sS', '-f', '-m', '180', '-o', pdf, url]).returncode:
         raise IOError(f'не вдалося завантажити список ВККСУ: {url}')
@@ -73,24 +104,128 @@ def load(url):
         elif last and line.strip() and line.startswith(' ' * 60) and not re.search(r'СПИСОК|досьє|Найменування', line):
             last['sud'] += ' ' + line.strip()   # перенесена назва суду
     os.remove(pdf)
-    nums = [int(r['n']) for r in rows]
-    if len(rows) < 1000 or nums != list(range(1, len(rows) + 1)):   # формат PDF змінився — не кешувати хибний розбір
-        raise IOError(f'список ВККСУ {url} розібрано неповно ({len(rows)} рядків, останній № {nums[-1] if nums else "—"}) — '
-                      'перевірте PDF вручну; розбір потребує оновлення')
-    with open(cache, 'w', newline='', encoding='utf-8') as f:
-        w = csv.DictWriter(f, fieldnames=['n', 'dosie', 'pib', 'stat', 'sud'])
-        w.writeheader(); w.writerows(rows)
+    _check(rows, url)
+    _save(rows, cache)
     return rows, cache
 
 
+def load_xlsx(date, url, cache):
+    """XLSX «Список суддів» з data.gov.ua: № з/п, номер досьє, ПІБ, стать, суд (заголовки шукаються за назвами)."""
+    import tempfile, urllib.request
+    try:
+        import openpyxl
+    except ImportError:
+        raise IOError('немає openpyxl — встановіть: bash get.sh')
+    sys.path.insert(0, HERE)
+    import datagov
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'suddi.xlsx')
+        req = urllib.request.Request(url, headers={'User-Agent': datagov.UA})
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r, open(path, 'wb') as fh:
+                fh.write(r.read())
+        except Exception as e:
+            raise IOError(f'не вдалося завантажити список ВККСУ з data.gov.ua: {e}')
+        ws = openpyxl.load_workbook(path, read_only=True, data_only=True).worksheets[0]
+        rows, col, stan = [], None, None
+        for r in ws.iter_rows(max_col=8, values_only=True):
+            cells = [re.sub(r'\s+', ' ', str(x)).strip() if x is not None else '' for x in r]
+            if col is None:
+                m = re.search(r'СТАНОМ НА\s+(\d{2}\.\d{2}\.\d{4})', ' '.join(cells), re.I)
+                stan = stan or (m and m.group(1))
+                low = [c.lower() for c in cells]
+                if any(c.startswith('номер досьє') for c in low):
+                    col = {k: next(i for i, c in enumerate(low) if c.startswith(p)) for k, p in
+                           (('n', '№'), ('dosie', 'номер досьє'), ('pib', 'прізвище'), ('stat', 'стать'), ('sud', 'найменування суду'))}
+                continue
+            if not cells[col['n']].replace('.0', '').isdigit() or not cells[col['pib']]:
+                continue
+            d = cells[col['dosie']].replace('.0', '')
+            rows.append({'n': cells[col['n']].replace('.0', ''), 'dosie': d.zfill(5) if d.isdigit() else d,
+                         'pib': cells[col['pib']], 'stat': cells[col['stat']].upper()[:1], 'sud': cells[col['sud']]})
+    if col is None:
+        raise IOError(f'у XLSX {url} немає рядка заголовка «Номер досьє» — формат змінився')
+    if stan and stan != date:
+        raise IOError(f'у назві ресурсу — список на {date}, а в самому файлі — «станом на {stan}»; перевірте набір вручну')
+    _check(rows, url)
+    _save(rows, cache)
+    return rows, cache
+
+
+PORTAL_FAILED = False
+
+
+def portal_lists():
+    """[(дата, посилання XLSX)] набору ВККСУ на data.gov.ua від найновішого; [] і PORTAL_FAILED, якщо портал недоступний."""
+    global PORTAL_FAILED
+    sys.path.insert(0, HERE)
+    try:
+        import datagov
+        nabir = datagov.package_show(NABIR)
+    except Exception as e:            # RuntimeError порталу, відсутній datagov.py
+        PORTAL_FAILED = str(e) or type(e).__name__
+        return []
+    best = {}
+    for r in nabir.get('resources') or []:
+        if 'xls' not in ((r.get('format') or '') + (r.get('url') or '')).lower():
+            continue
+        m = re.search(r'(\d{2})\.(\d{2})\.(\d{4})', r.get('name') or '') or \
+            re.search(r'(\d{2})-(\d{2})-(\d{4})\.xlsx', r.get('url') or '')
+        try:
+            date = _d(f'{m[1]}.{m[2]}.{m[3]}').strftime('%d.%m.%Y')
+        except (TypeError, ValueError):
+            continue
+        k = r.get('last_modified') or r.get('created') or ''
+        if date not in best or k > best[date][0]:      # кілька файлів на одну дату — найновіший
+            best[date] = (k, r['url'])
+    return sorted(((d, u) for d, (k, u) in best.items()), key=lambda x: _d(x[0]), reverse=True)
+
+
+def local_lists():
+    """Дати локальних копій suddi_<дата>.csv (від найновішої) — останній запасний варіант."""
+    out = [m[1] for f in os.listdir(HERE) if (m := re.fullmatch(r'suddi_(\d{2}\.\d{2}\.\d{4})\.csv', f))]
+    return sorted(out, key=_d, reverse=True)
+
+
+def available(pdf_only=False):
+    """[(дата, посилання, вид)] від найновішого списку і примітки для звіту.
+    Портал — основне джерело; PDF vkksu.gov.ua — якщо портал недоступний або його список старший за SVIZHIST днів."""
+    today, notes = dt.date.today(), []
+    px = [] if pdf_only else portal_lists()
+    entries = {d: (u, 'xlsx') for d, u in px}
+    newest = _d(px[0][0]) if px else None
+    if not px or (today - newest).days > SVIZHIST:
+        days = (today - newest).days - 1 if newest else 120
+        pdfs = lists_available(days) if days >= 0 else []
+        newer = [d for d in pdfs if not newest or _d(d) > newest]
+        for d in pdfs:
+            entries.setdefault(d, (URL_TPL.format(d), 'pdf'))
+        if PORTAL_FAILED and pdfs:
+            notes.append(f'⚠ СПИСОК: data.gov.ua не відповів ({PORTAL_FAILED}) — список узято з vkksu.gov.ua (запасне джерело).')
+        elif PORTAL_FAILED:
+            notes.append(f'⚠ СПИСОК: data.gov.ua не відповів ({PORTAL_FAILED}); vkksu.gov.ua — теж.')
+        if px and newer:
+            notes.append(f'ℹ СПИСОК: на порталі найновіший список — від {px[0][0]}, на vkksu.gov.ua є новіший (PDF від '
+                         f'{newer[0]}) — узято його (запасне джерело).')
+    loc = local_lists()
+    if not entries and loc:
+        notes.append(f'⚠ СПИСОК: ні data.gov.ua, ні vkksu.gov.ua не відповіли — узято локальну копію списку на {loc[0]}; '
+                     'новіші списки могли вийти. Зазначити це у звіті.')
+    newest = max((_d(d) for d in entries), default=None)
+    for d in loc:                                     # локальні копії (зокрема проміжні PDF) — для перевірки «зник зі списку»
+        if newest is None or _d(d) < newest:
+            entries.setdefault(d, (os.path.join(HERE, f'suddi_{d}.csv'), 'cache'))
+    return sorted(((d, u, k) for d, (u, k) in entries.items()), key=lambda x: _d(x[0]), reverse=True), notes
+
+
 def lists_available(days=120):
-    """Дати опублікованих списків ВККСУ (від найновішої). Результат кешується на добу."""
+    """Дати опублікованих PDF-списків ВККСУ за останні days днів (від найновішої). Результат кешується на добу."""
     today = dt.date.today()
-    cf = os.path.join(HERE, f'suddi_spysky_{today:%Y%m%d}.txt')
+    cf = os.path.join(HERE, f'suddi_spysky_{today:%Y%m%d}_{days}.txt')
     if os.path.exists(cf):
         return open(cf).read().split()
     for old in os.listdir(HERE):                       # переліки попередніх днів більше не потрібні
-        if re.fullmatch(r'suddi_spysky_\d{8}\.txt', old):
+        if re.fullmatch(r'suddi_spysky_\d{8}(_\d+)?\.txt', old) and not old.startswith(f'suddi_spysky_{today:%Y%m%d}'):
             os.remove(os.path.join(HERE, old))
     dates = [(today - dt.timedelta(d)).strftime('%d.%m.%Y') for d in range(days + 1)]
 
@@ -100,16 +235,10 @@ def lists_available(days=120):
         return d if r.stdout.strip() == '200' else None
     with ThreadPoolExecutor(16) as ex:
         found = [d for d in ex.map(ok, dates) if d]
-    global PROBE_FAILED
-    PROBE_FAILED = not found                           # жодної відповіді 200: сайт недоступний, а не «списків немає»
-    found += [d for d in KNOWN if d not in found]
-    found.sort(key=lambda d: dt.datetime.strptime(d, '%d.%m.%Y'), reverse=True)
-    if found and not PROBE_FAILED:                     # вшитий запасний перелік не кешуємо
+    found.sort(key=_d, reverse=True)
+    if found:                                          # порожній перебір (сайт недоступний) не кешуємо
         open(cf, 'w').write('\n'.join(found))
     return found
-
-
-PROBE_FAILED = False
 
 
 # відмінки слова «суд» і закінчення прикметників перед ним: «Печерського районного суду» / «Печерському районному суді» /
@@ -384,45 +513,76 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('pib')
     ap.add_argument('sud', nargs='?')
-    ap.add_argument('--url', help='конкретний список ВККСУ (інакше — найсвіжіший)')
+    ap.add_argument('--url', help='конкретний список ВККСУ: XLSX data.gov.ua або PDF vkksu.gov.ua (інакше — найсвіжіший)')
+    ap.add_argument('--pdf', action='store_true', help='не брати портал data.gov.ua, лише PDF з vkksu.gov.ua')
     ap.add_argument('--bez-edrsr', action='store_true', help='не перевіряти дату останнього рішення в ЄДРСР')
     ap.add_argument('--dni', type=int, default=60, help='поріг «давно не ухвалює рішень», днів (типово 60)')
     ap.add_argument('--cache', help=argparse.SUPPRESS)   # сумісність з версією 1.1; кеш ЄДРСР — ~/.cache/edrsr
     a = ap.parse_args()
 
-    dates = [re.search(r'(\d{2}\.\d{2}\.\d{4})', a.url).group(1)] if a.url else lists_available()
-    url = a.url or URL_TPL.format(dates[0])
-    try:
-        rows, cache = load(url)
-    except (IOError, subprocess.CalledProcessError) as e:
-        sys.exit(f'⚠ СПИСОК: {e}. Статус судді не перевірено — повторіть пізніше або передайте --url.')
-    age = (dt.date.today() - dt.datetime.strptime(dates[0], '%d.%m.%Y').date()).days
-    if PROBE_FAILED:
-        print(f'⚠ СПИСОК: vkksu.gov.ua не відповів на перевірку дат — узято останній відомий список від {dates[0]} '
-              f'({age} дн. тому); новіші списки могли вийти. Зазначити це у звіті.')
-    elif not a.url and age > 10:
-        print(f'⚠ СПИСОК: найсвіжіший опублікований список — від {dates[0]} ({age} дн. тому); зміни після цієї дати не враховано.')
+    if a.url:
+        m = re.search(r'(\d{2})[.-](\d{2})[.-](\d{4})', a.url)
+        if not m:
+            sys.exit('⚠ СПИСОК: у --url немає дати списку (ДД.ММ.РРРР або ДД-ММ-РРРР).')
+        lists, notes = [(f'{m[1]}.{m[2]}.{m[3]}', a.url, 'pdf' if a.url.lower().endswith('.pdf') else 'xlsx')], []
+    else:
+        lists, notes = available(a.pdf)
+    if not lists:
+        sys.exit('⚠ СПИСОК: жодного списку ВККСУ не знайдено (data.gov.ua і vkksu.gov.ua не відповіли, локальних копій '
+                 'немає). Статус судді не перевірено — повторіть пізніше або передайте --url.')
+    rows, cached = None, False
+    for i, (date, url, kind_) in enumerate(lists[:3]):  # файл найновішого списку не відкрився — наступний, з попередженням
+        cached = os.path.exists(os.path.join(HERE, f'suddi_{date}.csv'))
+        try:
+            rows, cache = load(date, url, kind_)
+            break
+        except (IOError, subprocess.CalledProcessError) as e:
+            notes.append(f'⚠ СПИСОК: {e}.')
+    if rows is None:
+        sys.exit('\n'.join(notes) + '\n⚠ СПИСОК: Статус судді не перевірено — повторіть пізніше або передайте --url.')
+    lists = lists[i:]
+    date, url, kind_ = lists[0]
+    for n in notes:
+        print(n)
+    age = (dt.date.today() - _d(date)).days
+    if not a.url and age > SVIZHIST:
+        print(f'⚠ СПИСОК: найсвіжіший опублікований список — від {date} ({age} дн. тому); зміни після цієї дати не враховано.')
     found, pib_note = find(rows, a.pib, a.sud)
     warn = []
-    print(f'Список ВККСУ: {len(rows)} суддів ({os.path.basename(cache)})')
+    dzh = {'xlsx': 'data.gov.ua, XLSX', 'pdf': 'vkksu.gov.ua, PDF', 'cache': 'локальна копія'}[kind_]
+    if cached and kind_ != 'cache':                    # список цієї дати вже розібрано раніше (з XLSX чи PDF — однаково)
+        dzh += ', збережена копія'
+    print(f'Список ВККСУ на {date}: {len(rows)} суддів ({dzh}; {os.path.basename(cache)})')
     print(f'ПІБ у скарзі: «{a.pib}»')
     if not found:
         print(f'«{a.pib}» у списку не знайдено ні точно, ні за іншим написанням.')
         if not a.url:
-            for d in dates[1:6]:
+            for d, u, k in lists[1:6]:
                 try:
-                    older, note = find(load(URL_TPL.format(d))[0], a.pib, a.sud)
+                    older, note = find(load(d, u, k)[0], a.pib, a.sud)
                 except Exception:
                     continue
                 if older:
                     print(f'  У списку на {d} суддя був: ' + '; '.join(f"{r['pib']} — {r['sud']}" for r in older) + '.')
-                    warn.append(f'суддя зник зі списку ВККСУ (є у списку на {d}, немає у списку на {dates[0]})')
+                    warn.append(f'суддя зник зі списку ВККСУ (є у списку на {d}, немає у списку на {date})')
                     found, pib_note = older, note
                     break
             else:
-                warn.append(f'судді немає у списку ВККСУ на {dates[0]} і в попередніх списках')
+                warn.append(f'судді немає у списку ВККСУ на {date} і в попередніх списках')
         else:
             warn.append('судді немає у вказаному списку ВККСУ')
+    if found and pib_note and not a.url and not (a.sud and any(same_court(a.sud, r['sud']) for r in found)):
+        for d, u, k in lists[1:6]:                    # 1.7: неточний збіг — чи не було в попередньому списку саме цієї особи
+            try:
+                older, note = find(load(d, u, k)[0], a.pib, a.sud)
+            except Exception:
+                continue
+            if older and not note:
+                print(f'«{a.pib}» у списку на {date} точно не знайдено; у списку на {d} суддя був: '
+                      + '; '.join(f"{r['pib']} — {r['sud']}" for r in older) + '.')
+                warn.append(f'суддя зник зі списку ВККСУ (є у списку на {d}, немає у списку на {date})')
+                found, pib_note = older, None
+                break
     if pib_note:
         print(f'≈ Точного збігу немає — {pib_note}:')
     for r in found:
