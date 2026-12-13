@@ -1,0 +1,23 @@
+# Офлайн-тести скриптів sdi-tools (без мережі): зараз — datagov.py (tests/test_datagov.py).
+# Автор: В'ячеслав Плескач. З 14.12.2026. Щотижневий запуск ловить і помилки, що залежать від дати (напр. рік ЄДРСР у січні).
+name: Тести sdi-tools
+on:
+  push:
+    branches: [main]
+    paths: ['datagov.py', 'tests/**', '.github/workflows/testy.yml']
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 5 * * 1'   # щопонеділка, до запланованого завдання «Стан джерел даних СДІ» (11:42 за Києвом)
+permissions:
+  contents: read
+jobs:
+  testy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Офлайн-тести
+        run: python3 -I -m unittest discover -s tests -v

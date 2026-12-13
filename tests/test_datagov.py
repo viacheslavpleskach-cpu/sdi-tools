@@ -1,0 +1,193 @@
+"""Офлайн-тести datagov.py (без мережі): номер сторінки ДСА, набір ЄДРСР року, січневий випадок, каталог ДСА.
+
+Автор: В'ячеслав Плескач. З 14.12.2026. Запуск: python3 -I -m unittest discover -s tests (з кореня репозиторію)
+або python3 -m unittest tests.test_datagov. Мережу замінено підробками: api, _zapyt і перевірки джерел.
+"""
+import argparse
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import datagov  # noqa: E402
+
+ROK = datetime.now(timezone.utc).astimezone(datagov.KYIV).year
+
+
+def nabir_edrsr(rik, nomer):
+    return {"id": f"id-{rik}", "name": f"ediniy-derzhavniy-reestr-sudovih-rishen-za-{rik}-rik_{nomer}",
+            "title": f"Єдиний державний реєстр судових рішень за {rik} рік.", "metadata_modified": "2026-12-13T04:05:18"}
+
+
+def pidrobka_dsa(kliuch, n, nazva, chastota, sposib):
+    return {"kliuch": kliuch, "nazva": nazva, "dzherelo": f"сайт ДСА, oddata/{n}", "id": n, "vidbytok": "x"}
+
+
+def pidrobka_portal(kliuch, ident, nazva, chastota, khto, filtr=None):
+    return {"kliuch": kliuch, "nazva": nazva, "dzherelo": "data.gov.ua", "id": ident, "vidbytok": "x"}
+
+
+class Vidpovid(io.BytesIO):
+    """Відповідь urlopen для підробки _zapyt (контекстний менеджер)."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+KATALOG = {"sEcho": 1, "iTotalRecords": 3, "iTotalDisplayRecords": 3, "aaData": [
+    ["Новий набір ДСА", "Державна судова адміністрація України", "{s}", "{s}", "http://court.gov.ua/dsa/inshe/oddata/9001/"],
+    ["Давній набір ДСА", "Державна судова адміністрація України", "18.10.2016 15:46", "08.12.2026 14:03",
+     "http://court.gov.ua/dsa/inshe/oddata/5/"],
+    ["Звіт суду", "Господарський суд Миколаївської області", "{s}", "{s}",
+     "http://court.gov.ua/sud5016/inshe/reestr_vidkr_dannyh1/71/"],
+]}
+
+
+def katalog_json():
+    s = (datetime.now(datagov.KYIV) - timedelta(days=1)).strftime("%d.%m.%Y %H:%M")
+    return json.dumps(KATALOG, ensure_ascii=False).replace("{s}", s).encode("utf-8")
+
+
+class DsaNomer(unittest.TestCase):
+    def test_nomer_z_nazvy(self):
+        self.assertEqual(datagov.dsa_nomer("ediniy-derzhavniy-reestr-sudovih-rishen-za-2026-rik_7636"), 7636)
+        self.assertEqual(datagov.dsa_nomer("protokoli-avtomatizovanogo-rozpodilu-z-13-01-2022-roku_757"), 757)
+
+    def test_bez_nomera(self):
+        self.assertIsNone(datagov.dsa_nomer("42eaff6e-45da-4426-b4a1-f30989bfd36f"))
+        self.assertIsNone(datagov.dsa_nomer(""))
+        self.assertIsNone(datagov.dsa_nomer(None))
+
+
+class EdrsrNabir(unittest.TestCase):
+    def test_za_nazvoiu_i_zaholovkom(self):
+        rez = {"results": [{"name": "spysok", "title": "Список справ"}, nabir_edrsr(2026, 7636),
+                           {"name": "bez-nomera", "title": "Єдиний державний реєстр судових рішень за 2027 рік."}]}
+        with mock.patch.object(datagov, "api", return_value=rez):
+            self.assertEqual(datagov.edrsr_nabir(2026)["id"], "id-2026")
+            self.assertEqual(datagov.edrsr_nabir(2027)["name"], "bez-nomera")
+            self.assertIsNone(datagov.edrsr_nabir(2028))
+
+
+class OstanniiResurs(unittest.TestCase):
+    def test_za_datoiu_a_ne_za_poriadkom(self):
+        n = {"resources": [{"name": "a.csv", "last_modified": "2026-12-13T04:00:00"},
+                           {"name": "b.csv", "last_modified": "2026-11-01T04:00:00"},
+                           {"name": "c.zip", "last_modified": "2026-12-14T04:00:00"}]}
+        self.assertEqual(datagov.ostannii_resurs(n)["name"], "c.zip")
+        self.assertEqual(datagov.ostannii_resurs(n, r"\.csv$")["name"], "a.csv")
+        self.assertIsNone(datagov.ostannii_resurs(n, r"\.pdf$"))
+
+
+class Stan(unittest.TestCase):
+    """stan без мережі: перевірки джерел і розпорядників підроблено."""
+
+    def zapusk(self, edrsr_nabir, katalog=None, poperednii=None):
+        teka = tempfile.mkdtemp(prefix="datagov-test-")
+        a = argparse.Namespace(poperednii=poperednii or os.path.join(teka, "nemae.json"),
+                               zberegty=os.path.join(teka, "stan.json"), md=os.path.join(teka, "stan.md"),
+                               json=False, dniv=7)
+        katalog = katalog or {"kliuch": "org-dsa-sait", "org": "dsa-sait", "kilkist": 0, "nabory": {}}
+        with mock.patch.object(datagov, "DSA", []), mock.patch.object(datagov, "PORTAL", []), \
+                mock.patch.object(datagov, "GITHUB", []), mock.patch.object(datagov, "ORG", {}), \
+                mock.patch.object(datagov, "edrsr_nabir", edrsr_nabir), \
+                mock.patch.object(datagov, "perevir_dsa", pidrobka_dsa), \
+                mock.patch.object(datagov, "perevir_portal", pidrobka_portal), \
+                mock.patch.object(datagov, "perevir_dsa_katalog", return_value=katalog), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            kod = datagov.stan(a)
+        with open(a.zberegty, encoding="utf-8") as f:
+            r = json.load(f)
+        with open(a.md, encoding="utf-8") as f:
+            md = f.read()
+        return kod, r, md, a.zberegty
+
+    def test_potochnyi_rik(self):
+        kod, r, md, _ = self.zapusk(lambda rik: nabir_edrsr(rik, 7636) if rik == ROK else None)
+        ryadky = {z["kliuch"]: z for z in r["dzherela"]}
+        self.assertEqual(ryadky["dsa-edrsr-rik"]["id"], 7636)
+        self.assertIn(f"ЄДРСР за {ROK} рік", ryadky["dsa-edrsr-rik"]["nazva"])
+        self.assertEqual(ryadky["edrsr-rik"]["id"], f"id-{ROK}")
+        self.assertNotIn("poperedzhennia", ryadky["dsa-edrsr-rik"])
+        self.assertEqual(kod, 0)
+
+    def test_sichen_naboru_novoho_roku_shche_nemae(self):
+        kod, r, md, _ = self.zapusk(lambda rik: nabir_edrsr(rik, 7636) if rik == ROK - 1 else None)
+        ryadky = {z["kliuch"]: z for z in r["dzherela"]}
+        self.assertIn(f"ЄДРСР за {ROK - 1} рік", ryadky["dsa-edrsr-rik"]["nazva"])
+        self.assertIn(f"за {ROK} рік на порталі ще немає", ryadky["dsa-edrsr-rik"]["poperedzhennia"])
+        self.assertIn(f"за {ROK} рік на порталі ще немає", md)
+        self.assertEqual(kod, 0, "попередження не має давати код помилки")
+
+    def test_portal_ne_vidpovidaie(self):
+        def zbii(rik):
+            raise RuntimeError("data.gov.ua: package_search — тайм-аут")
+        kod, r, md, _ = self.zapusk(zbii)
+        ryadky = {z["kliuch"]: z for z in r["dzherela"]}
+        rik = max(datagov.EDRSR_VIDOMI)
+        self.assertEqual(ryadky["dsa-edrsr-rik"]["id"], datagov.EDRSR_VIDOMI[rik])
+        self.assertIn("набір ЄДРСР року не визначено", ryadky["dsa-edrsr-rik"]["poperedzhennia"])
+        self.assertNotIn("edrsr-rik", ryadky)
+
+    def test_naboru_nemae_ni_za_yakyi_rik(self):
+        kod, r, md, _ = self.zapusk(lambda rik: None)
+        ryadky = {z["kliuch"]: z for z in r["dzherela"]}
+        rik = ROK - 1
+        if rik in datagov.EDRSR_VIDOMI:  # номер ДСА — із запасного словника
+            self.assertEqual(ryadky["dsa-edrsr-rik"]["id"], datagov.EDRSR_VIDOMI[rik])
+        else:  # рядок-попередження без даних
+            self.assertIn("poperedzhennia", ryadky["dsa-edrsr-rik"])
+        self.assertIn("ще немає", md)
+
+    def test_katalog_ne_vidpovidaie(self):
+        kod, r, md, _ = self.zapusk(lambda rik: nabir_edrsr(rik, 7636),
+                                    katalog={"kliuch": "org-dsa-sait", "pomylka": "каталог ДСА: тайм-аут"})
+        self.assertIn("Не перевірено (org-dsa-sait): каталог ДСА: тайм-аут", md)
+
+    def test_novi_nabory_lyshe_dsa(self):
+        with mock.patch.object(datagov, "_zapyt", return_value=Vidpovid(katalog_json())), \
+                mock.patch.object(datagov.time, "sleep"):
+            katalog = datagov.perevir_dsa_katalog()
+        self.assertEqual(set(katalog["nabory"]), {"dsa:9001", "dsa:5", "sud:sud5016/inshe/reestr_vidkr_dannyh1/71"})
+        # перший запуск: нові — набори ДСА, оприлюднені за --dniv; набір суду не потрапляє
+        kod, r, md, shliakh = self.zapusk(lambda rik: nabir_edrsr(rik, 7636), katalog=katalog)
+        nove = [x[1] for x in r["nove"]]
+        self.assertEqual(nove, ["Новий набір ДСА (сайт ДСА oddata/9001)"])
+        # наступний запуск без набору 5 у попередньому стані — він новий; набір суду — ні
+        with open(shliakh, encoding="utf-8") as f:
+            poperednii = json.load(f)
+        for o in poperednii["org"]:
+            if o["kliuch"] == "org-dsa-sait":
+                del o["nabory"]["dsa:5"]
+                del o["nabory"]["sud:sud5016/inshe/reestr_vidkr_dannyh1/71"]
+        shliakh_p = shliakh + ".pop"
+        with open(shliakh_p, "w", encoding="utf-8") as f:
+            json.dump(poperednii, f, ensure_ascii=False)
+        kod, r, md, _ = self.zapusk(lambda rik: nabir_edrsr(rik, 7636), katalog=katalog, poperednii=shliakh_p)
+        self.assertEqual([x[1] for x in r["nove"]], ["Давній набір ДСА (сайт ДСА oddata/5)"])
+
+    def test_katalog_bez_referer_vidpovidaie_pomylkoiu(self):
+        with mock.patch.object(datagov, "_zapyt", return_value=Vidpovid(b"error code: lmlkhg")), \
+                mock.patch.object(datagov.time, "sleep"):
+            katalog = datagov.perevir_dsa_katalog()
+        self.assertIn("pomylka", katalog)
+
+    def test_katalog_zapyt_mae_referer(self):
+        with mock.patch.object(datagov, "_zapyt", return_value=Vidpovid(katalog_json())) as z, \
+                mock.patch.object(datagov.time, "sleep"):
+            datagov.perevir_dsa_katalog()
+        zaholovky = z.call_args[0][3]
+        self.assertEqual(zaholovky["Referer"], "https://dsa.court.gov.ua/dsa/inshe/oddata/")
+        self.assertEqual(z.call_args[0][1], "POST")
+
+
+if __name__ == "__main__":
+    unittest.main()
