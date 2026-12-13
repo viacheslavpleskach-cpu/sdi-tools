@@ -12,10 +12,12 @@
   punkt       дослівні пункти: punkt 001-115871 103-104 [--pereklad] [--dumka]
   grep        регулярний вираз у текстах вибірки: grep "search warrant" --z-file r.tsv [--rozdil LAW]
   struktura   розділи й перевірка нумерації пунктів документа: struktura 001-115871
+  predmet     пакетом: предмет справи, ключові слова шапки, висновки, підстави неприйнятності: predmet --z-file r.tsv
   report      реєстр Excel і зведений PDF із закладками: report --z-file r.tsv --xlsx r.xlsx --pdf r.pdf
   pereklad    українські переклади справи: pereklad 21722/11
   vykonannia  стан виконання (HUDOC-EXEC): vykonannia 21722/11
   slovnyky    словники HUDOC (тезаурус, органи, типи)
+  pozytsii    картки позицій: pozytsii незалежність --stattia 6-1 [--povno]
   indeks      індекс метаданих: --stan | --onovyty | --zibraty ТЕКА (збирання — GitHub Actions)
 
 Ввічливість: власний User-Agent, не більше 2 запитів на секунду, повтор на 429/5xx, кеш ~/.cache/hudoc.
@@ -24,11 +26,12 @@ HUDOC віддає не більше 10 000 записів на запит — �
 import argparse, csv, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.3.0"
+VERSIA = "0.4.0"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
 RELIZ = "https://github.com/viacheslavpleskach-cpu/espl-hudoc/releases/latest/download"
+POZYTSII_URL = "https://raw.githubusercontent.com/viacheslavpleskach-cpu/espl-hudoc/main/pozytsii/pozytsii.csv"
 KESH = os.path.expanduser(os.environ.get("HUDOC_CACHE", "~/.cache/hudoc"))
 INTERVAL = 0.5
 MEZHA = 10000            # HUDOC: start + length не більше 10 000
@@ -210,7 +213,8 @@ def onovyty_indeks(prymusovo=False, tykho=False):
     open(perevirka, "w").close()
     if not prymusovo and lok and indeks_db() and lok.get("sha256_gz") == viddal.get("sha256_gz"):
         return indeks_db()
-    log(f"Завантажую індекс HUDOC від {viddal.get('zibrano','?')} ({viddal.get('rozmir_gz',0)/1e6:.0f} МБ)…")
+    log(f"Завантажую індекс HUDOC від {viddal.get('zibrano','?')} ({viddal.get('rozmir_gz',0)/1e6:.0f} МБ; одноразово, ≈5–30 с; "
+        f"щоб це не сталося посеред роботи — на початку: indeks --onovyty)…")
     gz = os.path.join(indeks_teka(), "hudoc.sqlite.gz")
     zavantazhyty(f"{RELIZ}/hudoc.sqlite.gz", gz)
     h = hashlib.sha256(open(gz, "rb").read()).hexdigest()
@@ -731,6 +735,99 @@ def cmd_struktura(a):
             print(f"  {r[:90]}  (з § {n})" if n else f"  {r[:90]}")
 
 
+# ---------- предмет справи і підстави неприйнятності ----------
+PREDMET_ROZDIL = re.compile(r"(?i)SUBJECT[- ]MATTER|INTRODUCTION|ВСТУП|ПРЕДМЕТ СПРАВИ")
+PREDMET_FRAZA = re.compile(r"(?i)^(the (present )?(case|application|applications) (concerns?|relates?)|the applicants? (complained|alleged)|"
+                           r"справа стосується|заява стосується|заяви стосуються|заявник(и)? скаржил)")
+PIDSUMOK = re.compile(r"(?i)[^.]*?(\b(must|should|is to|are to) be (rejected|declared inadmissible)|inadmissible and must be rejected|"
+                      r"(strike|struck)[^.]{0,40}out of (its|the) list|має бути відхилен|мають бути відхилен|"
+                      r"слід відхилити|визнати неприйнятн|вилучити (заяву|заяви)? ?з реєстру)[^.]*\.")
+PIDSTAVY = [
+    (r"manifestly ill-founded|явно необґрунтован", "явно необґрунтована (ст. 35 § 3 (a))"),
+    (r"ratione materiae", "несумісна ratione materiae (ст. 35 § 3 (a))"),
+    (r"ratione personae", "несумісна ratione personae (ст. 35 § 3 (a))"),
+    (r"ratione temporis", "несумісна ratione temporis (ст. 35 § 3 (a))"),
+    (r"ratione loci", "несумісна ratione loci (ст. 35 § 3 (a))"),
+    (r"non-exhaustion|exhaust|невичерпан", "невичерпання засобів захисту (ст. 35 § 1)"),
+    (r"six-month|four-month|time-limit|out of time|lodged too late|шестимісячн|чотиримісячн|строк", "пропуск строку (ст. 35 § 1)"),
+    (r"abuse of the right|зловживання", "зловживання правом на заяву (ст. 35 § 3 (a))"),
+    (r"significant disadvantage|істотної шкоди|значної шкоди", "відсутність істотної шкоди (ст. 35 § 3 (b))"),
+    (r"substantially the same|по суті ідентичн", "по суті та сама заява (ст. 35 § 2 (b))"),
+    (r"victim|жертв", "статус жертви (ст. 34)"),
+    (r"strike[^.]{0,40}out|struck out|Article 37|вилуч", "вилучення з реєстру (ст. 37)"),
+]
+
+
+def kliuchovi(p):
+    """Рядок ключових слів зі шапки (у рішеннях з 2015 р.: «Art 10 • Freedom to receive information • …»)."""
+    for y in p:
+        if y["rozdil"] == "Шапка" and " • " in y["tekst"]:
+            return re.sub(r"\s+", " ", y["tekst"])[:600]
+    return ""
+
+
+def predmet_tekst(p):
+    """Предмет справи: розділ «Subject matter / Introduction», розділ «Complaints» (старі ухвали),
+    речення «The case concerns… / The applicant complained…», перший пункт розділу «право»."""
+    tilo = [y for y in p if y["chastyna"] == "osnovna" and y["rozdil"] != "Шапка"
+            and not re.match(r"(?i)(for these reasons|за цих підстав|на цих підставах)", y["rozdil"])]
+    for rx in (PREDMET_ROZDIL, re.compile(r"(?i)^(COMPLAINTS?|СКАРГИ?)\b")):
+        for y in tilo:
+            if rx.search(y["rozdil"].split(" > ")[0]) and len(y["tekst"]) > 40:
+                return y["n"], y["tekst"]
+    for y in tilo:
+        if PREDMET_FRAZA.search(y["tekst"]):
+            return y["n"], y["tekst"]
+    for y in tilo:
+        if re.search(r"(?i)\bLAW\b|ПРАВО|ALLEGED VIOLATION|СТВЕРДЖУВАН", y["rozdil"]) and len(y["tekst"]) > 40:
+            return y["n"], y["tekst"]
+    return (tilo[0]["n"], tilo[0]["tekst"]) if tilo else (None, "")
+
+
+def pidstavy(p):
+    """Підстави неприйнятності / вилучення з реєстру з підсумкових речень ухвали."""
+    rechennia = []
+    for y in p:
+        if y["chastyna"] != "osnovna":
+            continue
+        for m in PIDSUMOK.finditer(y["tekst"].replace("\n", " ")):
+            if re.search(r"(?i)objection|preliminary|заперечення", m.group(0)):
+                continue  # «заперечення Уряду відхилено» — не підстава неприйнятності
+            rechennia.append((y["n"], m.group(0).strip()))
+    mitky = []
+    for _, t in rechennia:
+        for rx, nazva in PIDSTAVY:
+            if re.search(rx, t, re.I) and nazva not in mitky:
+                mitky.append(nazva)
+    if rechennia and not mitky:
+        mitky = ["підставу словами не названо — див. речення"]
+    tekst_ = " | ".join(f"§ {n}: {t[:300]}" if n else t[:300] for n, t in rechennia[:6])
+    return "; ".join(mitky), tekst_
+
+
+def cmd_predmet(a):
+    sl = slovnyky()
+    ids = itemids_z(a)
+    if not ids:
+        raise SystemExit("Немає документів: itemid або --z-file реєстр.tsv")
+    rez = []
+    for i, x in enumerate(ids, 1):
+        m = metadani_dok(x) or {"itemid": x}
+        p = tekst(x)
+        n, t = predmet_tekst(p)
+        uhvala = (m.get("doctype") or "").startswith(("HEDEC", "HFDEC", "HDEC")) or "inadmissible" in (m.get("conclusion") or "").lower()
+        pd, pdt = pidstavy(p) if uhvala else ("", "")
+        rez.append({"itemid": x, "data": (m.get("kpdate") or "")[:10], "nazva": m.get("docname", ""),
+                    "typ": m.get("doctype", ""), "sklad": sklad_lyudskyi(m), "kliuchovi": kliuchovi(p),
+                    "predmet_punkt": n or "", "predmet": t.replace("\n", " ")[: a.dovzhyna],
+                    "vysnovky": m.get("conclusion", ""), "pidstavy": pd, "pidstavy_tekst": pdt,
+                    "url": f"https://hudoc.echr.coe.int/eng?i={x}"})
+        if i % 10 == 0:
+            log(f"  {i}/{len(ids)}")
+    log(f"Документів {len(rez)}; запитів до HUDOC {LICHYLNYK['zapyty']}")
+    zapysaty(rez, a.vyvid, "Предмет")
+
+
 # ---------- переклади ----------
 def klasyfikuvaty_pereklad(r):
     nm = r.get("docname", "")
@@ -745,6 +842,24 @@ def klasyfikuvaty_pereklad(r):
     return {"itemid": r["itemid"], "data": (r.get("kpdate") or "")[:10], "vyd": "резюме" if rezume else "повний переклад",
             "perekladach": perekladach or "не зазначено", "status": status,
             "nazva": nm, "url": f"https://hudoc.echr.coe.int/ukr?i={r['itemid']}"}
+
+
+def nazva_ukr(itemid):
+    """Українська назва справи з тексту перекладу: «У справі «… проти …»» або заголовок «СПРАВА «…»»."""
+    p = tekst(itemid)
+    t = " ".join(y["tekst"] for y in p[:60])
+    m = re.search(r"[Уу] справі «(.+? проти [^»\s]+(?: [^»\s]+)?)»", t)
+    if m:
+        return m.group(1)
+    sh = [y["tekst"] for y in p if y["rozdil"] == "Шапка"]
+    for i, x in enumerate(sh):
+        if x.upper().startswith("СПРАВА «"):
+            z = x
+            j = i + 1
+            while "ПРОТИ" not in z.upper() and j < len(sh):
+                z += " " + sh[j]; j += 1
+            return z[len("СПРАВА "):].strip("«» ")
+    return ""
 
 
 def ukr_pereklady(appno=None, ecli=None):
@@ -768,6 +883,12 @@ def ukr_pereklady(appno=None, ecli=None):
     return sorted((klasyfikuvaty_pereklad(r) for r in rows), key=lambda x: poriadok[x["status"]])
 
 
+def dodaty_nazvy(rez):
+    for x in rez:
+        x["nazva_ukr"] = nazva_ukr(x["itemid"]) if x["vyd"] != "резюме" else ""
+    return rez
+
+
 def metadani_dok(itemid):
     db = onovyty_indeks(tykho=True)
     if db:
@@ -787,6 +908,8 @@ def cmd_pereklad(a):
         rez = ukr_pereklady(ecli=m["ecli"]) if m.get("ecli") else ukr_pereklady(appno=(m.get("appno") or "").split(";")[0])
     else:
         rez = ukr_pereklady(appno=x)
+    if not a.bez_nazv:
+        rez = dodaty_nazvy(rez)
     zapysaty(rez, a.vyvid, "Переклади")
 
 
@@ -803,7 +926,8 @@ def cmd_punkt(a):
             if pp:
                 u = pp[0]
                 ukr = {y["n"]: y for y in tekst(u["itemid"]) if y["n"] and y["chastyna"] == chastyna}
-                print(f"# Переклад: {u['itemid']} — {u['status']} ({u['perekladach']})")
+                nu = nazva_ukr(u["itemid"])
+                print(f"# Переклад: {u['itemid']} — {u['status']} ({u['perekladach']})" + (f"; назва: «{nu}»" if nu else ""))
             else:
                 print("# Повного українського перекладу в HUDOC немає — у документі власний переклад (без позначок); "
                       "англійський оригінал цитованого пункту — у звіт.")
@@ -936,6 +1060,54 @@ def cmd_slovnyky(a):
             print(baza, {k: len(v) for k, v in d.items()})
 
 
+# ---------- картки позицій ----------
+def pozytsii_dani(onovyty=False):
+    """Картки: локальний файл репозиторію (якщо скрипт запущено з клону espl-hudoc) або кеш копії з GitHub (оновлення раз на добу)."""
+    lok = os.environ.get("HUDOC_POZYTSII") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "pozytsii", "pozytsii.csv")
+    if os.path.exists(lok):
+        f = lok
+    else:
+        f = os.path.join(KESH, "pozytsii.csv")
+        if onovyty or not os.path.exists(f) or time.time() - os.path.getmtime(f) > 86400:
+            try:
+                os.makedirs(KESH, exist_ok=True)
+                zavantazhyty(POZYTSII_URL, f)
+            except Exception as e:
+                if not os.path.exists(f):
+                    raise SystemExit(f"Картки позицій недоступні: {e}")
+                log(f"Картки не оновлено ({e}); працюю з кешем від {time.strftime('%d.%m.%Y', time.localtime(os.path.getmtime(f)))}")
+    with open(f, encoding="utf-8") as fi:
+        return list(csv.DictReader(fi))
+
+
+def cmd_pozytsii(a):
+    kartky = pozytsii_dani(a.onovyty)
+    slova = [x.lower() for x in a.slova]
+    rez = []
+    for k in kartky:
+        if a.id and k["id"] not in sp(a.id):
+            continue
+        if a.tema and a.tema.lower() not in (k["tema"] + " " + k["pidtema"]).lower():
+            continue
+        if a.stattia and not any(t == a.stattia or t.startswith(a.stattia + "-") for t in sp(k["stattia"].replace(";", ","))):
+            continue
+        tekst_ = " ".join(k[p] for p in ("tema", "pidtema", "teza", "sprava_ukr", "sprava_en", "tsytata_en", "tsytata_ukr")).lower()
+        if all(s_ in tekst_ for s_ in slova):
+            rez.append(k)
+    if a.vyvid:
+        zapysaty(rez, a.vyvid, "Позиції"); return
+    for k in rez:
+        nazva = f"«{k['sprava_ukr']}»" if k["sprava_ukr"] else k["sprava_en"]
+        print(f"[{k['id']}] {k['tema']} — {k['pidtema']} (ст. {k['stattia']})\n  {nazva}, заява № {k['zaiava']}, {k['data']}, "
+              f"пп. {k['punkty']}{' — ' + k['status_kartky'] if k.get('status_kartky') else ''}\n  {k['teza']}")
+        if a.povno:
+            print(f"  --- англ.:\n{k['tsytata_en']}")
+            if k["tsytata_ukr"]:
+                print(f"  --- укр. ({k['pereklad_status']}):\n{k['tsytata_ukr']}")
+        print()
+    log(f"Карток: {len(rez)} з {len(kartky)}")
+
+
 # ---------- збирання індексу (GitHub Actions) ----------
 def zibraty_indeks(teka, limit=None):
     import datetime as dt
@@ -1045,11 +1217,18 @@ def main():
     p.add_argument("--dumky", action="store_true", help="шукати й в окремих думках")
     p.add_argument("--kontekst", type=int, default=200); p.add_argument("--vyvid"); p.set_defaults(f=cmd_grep)
     p = sp_.add_parser("struktura"); p.add_argument("itemid", nargs="+"); p.set_defaults(f=cmd_struktura)
+    p = sp_.add_parser("predmet"); p.add_argument("itemid", nargs="*"); p.add_argument("--z-file")
+    p.add_argument("--dovzhyna", type=int, default=700, help="скільки знаків предмета виводити")
+    p.add_argument("--vyvid"); p.set_defaults(f=cmd_predmet)
     p = sp_.add_parser("report"); p.add_argument("itemid", nargs="*"); p.add_argument("--z-file")
     p.add_argument("--xlsx"); p.add_argument("--pdf"); p.add_argument("--force", action="store_true"); p.set_defaults(f=cmd_report)
-    p = sp_.add_parser("pereklad"); p.add_argument("sprava", help="номер заяви або itemid"); p.add_argument("--vyvid"); p.set_defaults(f=cmd_pereklad)
+    p = sp_.add_parser("pereklad"); p.add_argument("sprava", help="номер заяви або itemid"); p.add_argument("--vyvid")
+    p.add_argument("--bez-nazv", action="store_true", help="не завантажувати тексти перекладів по українську назву"); p.set_defaults(f=cmd_pereklad)
     p = sp_.add_parser("vykonannia"); p.add_argument("zaiava"); p.add_argument("--ostanni", type=int, default=8); p.set_defaults(f=cmd_vykonannia)
     p = sp_.add_parser("slovnyky"); p.add_argument("--onovyty", action="store_true"); p.add_argument("--tezaurus", help="пошук слова в тезаурусі; * — увесь"); p.set_defaults(f=cmd_slovnyky)
+    p = sp_.add_parser("pozytsii"); p.add_argument("slova", nargs="*", help="слова (усі мають бути в картці)")
+    p.add_argument("--tema"); p.add_argument("--stattia"); p.add_argument("--id"); p.add_argument("--povno", action="store_true")
+    p.add_argument("--onovyty", action="store_true"); p.add_argument("--vyvid"); p.set_defaults(f=cmd_pozytsii)
     p = sp_.add_parser("indeks"); g = p.add_mutually_exclusive_group()
     g.add_argument("--stan", action="store_true"); g.add_argument("--onovyty", action="store_true")
     g.add_argument("--zibraty", metavar="ТЕКА", help="зібрати індекс (для GitHub Actions)")
