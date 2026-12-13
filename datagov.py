@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""datagov.py 1.0.2 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
+"""datagov.py 1.1.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
 
-Автор: В'ячеслав Плескач. 1.0.2 (13.12.2026): набори ВРП — розподіл, порядки денні, притягнення, звільнення,
+Автор: В'ячеслав Плескач. 1.1.0 (14.12.2026): каталог сайту ДСА (opendata_data.php, усі набори ДСА — ≈875, на
+порталі лише ≈62) — у stan нові набори сайту ДСА з номером сторінки oddata/<N> і кількість наборів; каталог відповідає
+лише із заголовком Referer сторінки каталогу (без нього — «error code: lmlkhg», HTTP 200, 18 байт; з'ясовано 14.12.2026).
+ЄДРСР перевіряється за поточний рік (набір року шукається на порталі, а не вшитий 2026), у січні до появи нового набору —
+за минулий рік з попередженням; номер сторінки ДСА — із назви набору на порталі (`…_7636`); у «Нових наборах» і в `nabir`
+— сторінка ДСА oddata/<N>.
+1.0.2 (13.12.2026): набори ВРП — розподіл, порядки денні, притягнення, звільнення,
 відсторонення, втручання — мають частоту оновлення й скрипт (vrp_vidkryti_dani.py 2.0).
 1.0.1 (13.12.2026): у переліку джерел — нові користувачі наборів ВККСУ (suddi_poshuk.py 1.7,
 nav_build.py --posady).
@@ -20,7 +26,7 @@ data.gov.ua вимкнено (перевірено 13.12.2026), тож дані 
   poshuk "<текст>" [--org dsa|vrp|vkksu|vs|<назва>] [--vid РРРР-ММ-ДД] [--rows N]
   org <dsa|vrp|vkksu|vs|назва> [--vid РРРР-ММ-ДД]   набори розпорядника, змінені після дати
 
-Як модуль: from datagov import package_show, ostannii_resurs.
+Як модуль: from datagov import package_show, ostannii_resurs, dsa_nomer, edrsr_nabir.
 Лише стандартна бібліотека Python 3.9+ і git. Репозиторії GitHub читаються через git (мінімальний клон ≈0,3 с,
 теги релізів через ls-remote), без GitHub API; приватні — у чаті після add_repo для читання.
 """
@@ -43,10 +49,11 @@ try:
 except Exception:  # pragma: no cover
     KYIV = timezone(timedelta(hours=2))
 
-VERSIIA = "1.0.2"
+VERSIIA = "1.1.0"
 UA = f"sdi-tools datagov.py/{VERSIIA} (+https://github.com/viacheslavpleskach-cpu/sdi-tools)"
 API = "https://data.gov.ua/api/3/action/"
 DSA_PASPORT = "https://dsa.court.gov.ua/open_data_json.php?json={}"
+DSA_KATALOG = "https://dsa.court.gov.ua/opendata_data.php"  # POST (DataTables); потрібен Referer сторінки каталогу
 TAIMAUT = 60
 PAUZA = 0.3  # між запитами до одного сервера
 
@@ -56,12 +63,12 @@ ORG = {
     "vkksu": "vyshcha-kvalifikatsiina-komisiia-suddiv-ukrayiny",
     "vs": "verkhovnyi-sud",
 }
-ORG_NAZVA = {"dsa": "ДСА", "vrp": "ВРП", "vkksu": "ВККСУ", "vs": "Верховний Суд"}
+ORG_NAZVA = {"dsa": "ДСА", "vrp": "ВРП", "vkksu": "ВККСУ", "vs": "Верховний Суд", "dsa-sait": "сайт ДСА"}
 
 # Відстежувані набори порталу: ключ, id, назва, частота оновлення (днів, після якої — «застаріло?»), хто використовує,
 # [регулярний вираз назви файлу, за яким береться найновіший ресурс].
 PORTAL = [
-    ("edrsr-2026", "16ab7f06-7414-405f-8354-0a492475272d", "ЄДРСР за 2026 рік (портал)", 2, "edrsr_vybirka.py — резерв", r"\.zip"),
+    # ЄДРСР за поточний рік (набір року шукається на порталі — edrsr_nabir) додається в stan окремо
     ("spisok", "42eaff6e-45da-4426-b4a1-f30989bfd36f", "Список справ, призначених до розгляду (портал)", 2, "potochni_dani.py, архів списку справ — резерв"),
     ("stan", "7e659fca-90c7-4002-bd96-00f9dbbbd251", "Стан розгляду справ (портал)", 2, "potochni_dani.py stan — резерв"),
     ("protokoly", "0eb7722b-2d0e-4d28-86b8-ba0a45cae12d", "Протоколи розподілу (портал)", None, "лише 16.11.2023–08.02.2026; не дозавантажується"),
@@ -80,7 +87,7 @@ PORTAL = [
 
 # Паспорти сайту ДСА (основне джерело судових наборів): ключ, N, назва, частота (днів), як рахувати дату даних.
 DSA = [
-    ("dsa-edrsr-2026", 7636, "ЄДРСР за 2026 рік (сайт ДСА)", 2, "head:edrsr_data_"),
+    # ЄДРСР за поточний рік (номер сторінки — dsa_nomer назви набору на порталі) додається в stan окремо
     ("dsa-spisok", 513, "Список справ, призначених до розгляду (сайт ДСА)", 2, "head:"),
     ("dsa-stan", 532, "Стан розгляду справ (сайт ДСА)", 2, "imia:dmy"),
     ("dsa-protokoly", 757, "Протоколи й звіти розподілу (сайт ДСА)", 14, "imia:ymd"),  # ДСА дозавантажує із запізненням
@@ -144,6 +151,29 @@ def ostannii_resurs(nabir, imia=None):
     if not res:
         return None
     return max(res, key=lambda r: (r.get("last_modified") or r.get("created") or "", r.get("position") or 0))
+
+
+def dsa_nomer(nazva):
+    """Номер сторінки набору на сайті ДСА (oddata/<N>) з назви (name) набору на порталі: «…-za-2026-rik_7636» → 7636.
+
+    Такий суфікс мають набори ДСА, які віддзеркалено на портал з 2022 року (ЄДРСР 2022–2026, протоколи розподілу — 757);
+    давніші (список справ, стан розгляду) його не мають → None.
+    """
+    m = re.search(r"_(\d+)$", nazva or "")
+    return int(m.group(1)) if m else None
+
+
+EDRSR_VIDOMI = {2022: 763, 2023: 826, 2024: 829, 2025: 879, 2026: 7636}  # запасні номери сторінок ДСА
+
+
+def edrsr_nabir(rik):
+    """Набір ЄДРСР за рік на порталі (розпорядник — ДСА) або None, якщо його ще немає (напр. на початку січня)."""
+    r = api("package_search", fq=f"organization:{ORG['dsa']}", rows=1000, sort="metadata_modified desc")
+    for n in r["results"]:
+        if re.search(rf"za-{rik}-rik(_\d+)?$", n.get("name") or "") or re.search(
+                rf"реєстр судових рішень за {rik} рік", n.get("title") or "", re.I):
+            return n
+    return None
 
 
 def _utc(s):
@@ -398,6 +428,41 @@ def perevir_org(kod):
     return {"kliuch": f"org-{kod}", "org": kod, "kilkist": r["count"], "nabory": nabory}
 
 
+def perevir_dsa_katalog():
+    """Усі набори каталогу сайту ДСА: {«dsa:N»: {nazva, zmineno, stvoreno, name}} (дати — Київ → ISO з поясом)."""
+    dani = urllib.parse.urlencode({"sEcho": 1, "iColumns": 5, "iDisplayStart": 0, "iDisplayLength": 3000, "iSortCol_0": 3,
+                                   "sSortDir_0": "desc", "q_ver": "arbitr", "date": "~", "sSearch": "", "court": ""}).encode()
+    try:
+        with _zapyt(DSA_KATALOG, "POST", dani, {"X-Requested-With": "XMLHttpRequest",
+                                                 "Referer": "https://dsa.court.gov.ua/dsa/inshe/oddata/",
+                                                 "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"}) as r:
+            sire = r.read()
+        d = json.loads(sire)
+    except Exception as e:
+        return {"kliuch": "org-dsa-sait", "pomylka": f"каталог ДСА: {str(e)[:120]}"}
+    finally:
+        time.sleep(PAUZA)
+
+    def iso(t):
+        try:
+            return datetime.strptime(t.strip(), "%d.%m.%Y %H:%M").replace(tzinfo=KYIV).isoformat()
+        except Exception:
+            return None
+    nabory = {}
+    for row in d.get("aaData") or []:
+        if len(row) < 5:
+            continue
+        nazva = " ".join(re.sub(r"<[^>]+>", "", row[0]).split())
+        m = re.search(r"oddata/(\d+)", row[4])
+        if m:  # набори ДСА: сторінка oddata/<N>
+            kliuch, imia = f"dsa:{m.group(1)}", f"oddata_{m.group(1)}"
+        else:  # набори судів (≈400): court.gov.ua/sudNNNN/…/<n>/ — з назвою суду
+            kliuch, imia = "sud:" + re.sub(r"^https?://[^/]+/", "", row[4]).strip("/"), ""
+            nazva += f" — {' '.join(re.sub(r'<[^>]+>', '', row[1]).split())}"
+        nabory[kliuch] = {"nazva": nazva, "zmineno": iso(row[3]), "stvoreno": iso(row[2]), "name": imia}
+    return {"kliuch": "org-dsa-sait", "org": "dsa-sait", "kilkist": d.get("iTotalRecords") or len(nabory), "nabory": nabory}
+
+
 # ---------------------------------------------------------------- команда stan
 
 def _zastarilo(z, teper):
@@ -421,17 +486,42 @@ def stan(args):
     pop_dzh = {z["kliuch"]: z for z in pop.get("dzherela", [])}
     pop_org = {o["kliuch"]: o for o in pop.get("org", [])}
 
+    # ЄДРСР за поточний рік (у січні, поки набору нового року немає, — за минулий, з попередженням)
+    rik = teper.astimezone(KYIV).year
+    edrsr_dsa, edrsr_portal, uvaha_edrsr = [], [], None
+    try:
+        n = edrsr_nabir(rik)
+        if n is None:
+            uvaha_edrsr = f"набору ЄДРСР за {rik} рік на порталі ще немає — перевірено {rik - 1} рік"
+            rik -= 1
+            n = edrsr_nabir(rik)
+        if n is not None:
+            edrsr_portal = [("edrsr-rik", n["id"], f"ЄДРСР за {rik} рік (портал)", 2, "edrsr_vybirka.py — резерв", r"\.zip")]
+        nomer = (dsa_nomer(n.get("name")) if n else None) or EDRSR_VIDOMI.get(rik)
+        if nomer:
+            edrsr_dsa = [("dsa-edrsr-rik", nomer, f"ЄДРСР за {rik} рік (сайт ДСА)", 2, "head:edrsr_data_")]
+    except RuntimeError as e:
+        uvaha_edrsr = f"набір ЄДРСР року не визначено ({e}); перевірено вшитий {max(EDRSR_VIDOMI)} рік"
+        rik = max(EDRSR_VIDOMI)
+        edrsr_dsa = [("dsa-edrsr-rik", EDRSR_VIDOMI[rik], f"ЄДРСР за {rik} рік (сайт ДСА)", 2, "head:edrsr_data_")]
+
     tymchasova = tempfile.mkdtemp(prefix="datagov-")
     try:
-        dzherela = ([perevir_dsa(*x) for x in DSA] + [perevir_portal(*x) for x in PORTAL]
+        dzherela = ([perevir_dsa(*x) for x in edrsr_dsa + DSA] + [perevir_portal(*x) for x in edrsr_portal + PORTAL]
                     + [perevir_github(*x, tymchasova) for x in GITHUB])
     finally:
         shutil.rmtree(tymchasova, ignore_errors=True)
-    orgy = [perevir_org(k) for k in ORG]
+    orgy = [perevir_org(k) for k in ORG] + [perevir_dsa_katalog()]
 
     # Відставання порталу від ДСА для спільних наборів
     za_kl = {z["kliuch"]: z for z in dzherela}
-    for portal, dsa in (("edrsr-2026", "dsa-edrsr-2026"), ("spisok", "dsa-spisok")):
+    for z in dzherela:
+        if uvaha_edrsr and z["kliuch"] in ("edrsr-rik", "dsa-edrsr-rik"):
+            z["poperedzhennia"] = uvaha_edrsr
+    if uvaha_edrsr and not edrsr_dsa:
+        dzherela.insert(0, {"kliuch": "dsa-edrsr-rik", "nazva": "ЄДРСР за рік (сайт ДСА)", "dzherelo": "сайт ДСА",
+                            "poperedzhennia": uvaha_edrsr, "vidbytok": ""})
+    for portal, dsa in (("edrsr-rik", "dsa-edrsr-rik"), ("spisok", "dsa-spisok")):
         a, b = _utc(za_kl.get(portal, {}).get("dani_na")), _utc(za_kl.get(dsa, {}).get("dani_na"))
         if a and b:
             za_kl[portal]["vidstavannia_god"] = round((b - a).total_seconds() / 3600, 1)
@@ -454,7 +544,16 @@ def stan(args):
             continue
         p = pop_org.get(o["kliuch"], {}).get("nabory")
         for i, n in o["nabory"].items():
-            rec = (ORG_NAZVA.get(o["org"], o["org"]), n["nazva"], n["zmineno"], i)
+            nomer = dsa_nomer(n.get("name")) if o["org"] in ("dsa", "dsa-sait") else None
+            rec = (ORG_NAZVA.get(o["org"], o["org"]), n["nazva"] + (f" (сайт ДСА oddata/{nomer})" if nomer else ""),
+                   n["zmineno"], i)
+            if o["org"] == "dsa-sait":  # з каталогу ДСА — лише нові набори самої ДСА (oddata/<N>); набори судів — ні
+                if not i.startswith("dsa:"):
+                    continue
+                d = _utc(n.get("stvoreno"))
+                if (i not in p) if p is not None else bool(d and teper - d <= timedelta(days=args.dniv)):
+                    nove.append(rec)
+                continue
             if p is None:
                 d = _utc(n["zmineno"])
                 if d and teper - d <= timedelta(days=args.dniv):
@@ -493,6 +592,8 @@ def zvit_md(r, dniv):
             uvaha.append(z["pomylka"][:140])
         if z.get("zastarilo_dniv"):
             uvaha.append(f"дані {z['zastarilo_dniv']} дн. тому (очікувано — не давніші за {z['chastota']} дн.)")
+        if z.get("poperedzhennia"):
+            uvaha.append(z["poperedzhennia"])
         if z.get("vidstavannia_god") is not None and z["vidstavannia_god"] > 12:
             uvaha.append(f"портал відстає від ДСА на {z['vidstavannia_god']} год")
         shcho = z.get("resurs") or ""
@@ -517,8 +618,11 @@ def zvit_md(r, dniv):
                sorted((x for x in r["onovleno"] if x not in edrsr), key=lambda x: x[2] or "", reverse=True)]
         rr.append("")
     kilk = ", ".join(f"{ORG_NAZVA.get(o['org'], o['org'])} — {o['kilkist']}" for o in r["org"] if "kilkist" in o)
+    for o in r["org"]:
+        if "pomylka" in o:
+            rr += [f"Не перевірено ({o['kliuch']}): {o['pomylka'][:160]}", ""]
     if kilk:
-        rr += [f"Наборів на порталі: {kilk}.", ""]
+        rr += [f"Наборів: {kilk} (розпорядники — на порталі data.gov.ua; сайт ДСА — каталог court.gov.ua/opendata).", ""]
     rr += ["Примітки: дата для сайту ДСА — `Last-Modified` файлу або останній день у назвах файлів паспорта; "
            "для порталу — `last_modified` найновішого ресурсу (UTC → Київ). Портал віддзеркалює ДСА; "
            "основне джерело судових наборів — сайт ДСА (Довідник відкритих даних судів, розд. 7)."]
@@ -531,6 +635,9 @@ def nabir(args):
     n = package_show(args.ident)
     o = (n.get("organization") or {}).get("title", "")
     print(f"{' '.join((n.get('title') or '').split())}\n  розпорядник: {o}\n  id: {n['id']}  назва: {n['name']}")
+    if dsa_nomer(n.get("name")) and "судова адміністрація" in o.lower():
+        print(f"  сайт ДСА: https://dsa.court.gov.ua/dsa/inshe/oddata/{dsa_nomer(n['name'])}/ "
+              f"(паспорт — open_data_json.php?json={dsa_nomer(n['name'])})")
     print(f"  створено: {_kyiv(_utc(n.get('metadata_created')))}  змінено: {_kyiv(_utc(n.get('metadata_modified')))}")
     print(f"  https://data.gov.ua/dataset/{n['name']}\n  ресурсів: {len(n.get('resources') or [])}; найновіші:")
     for r in sorted(n.get("resources") or [], key=lambda r: r.get("last_modified") or r.get("created") or "", reverse=True)[:args.n]:

@@ -3,7 +3,8 @@
 розгляду». Обидва набори щодня перезаписуються, тому скрипт щоразу бере свіжий файл (кешує його до наступного
 оновлення набору).
 
-Автор: В'ячеслав Плескач. Версія 1.3 (27.11.2026): --dzherelo auto — свіжіший із двох джерел: сайт ДСА або data.gov.ua, якщо
+Автор: В'ячеслав Плескач. Версія 1.4 (14.12.2026): spisok з data.gov.ua — найновіший ресурс набору за last_modified
+(datagov.ostannii_resurs), а не перший у переліку. Версія 1.3 (27.11.2026): --dzherelo auto — свіжіший із двох джерел: сайт ДСА або data.gov.ua, якщо
 в нього новіший знімок (stan) чи файл новіший більш ніж на 12 год (spisok). Версія 1.2 (27.11.2026): основне джерело — сайт ДСА (court.gov.ua/opendata, ті самі
 файли, оновлюються щодня; data.gov.ua після збою 19.11.2026 відповідає, але віддає знімки 15–16.11.2026):
 stan — https://dsa.court.gov.ua/dsa/inshe/oddata/532/, spisok — …/oddata/513/. --dzherelo auto (типово: сайт ДСА,
@@ -38,7 +39,12 @@ def meta_portal(kind):
         rs = [r for r in rs if re.search(r'vid-\d\d-\d\d-\d{4}', r['name'])]
         r = sorted(rs, key=lambda r: re.search(r'vid-(\d\d)-(\d\d)-(\d{4})', r['name']).groups()[::-1])[-1]
     else:
-        r = rs[0]
+        try:  # 1.4: найновіший ресурс за last_modified, а не перший у переліку (порядок порталу не гарантований)
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import datagov
+            r = datagov.ostannii_resurs(meta, r'\.csv') or datagov.ostannii_resurs(meta)
+        except ImportError:
+            r = max(rs, key=lambda x: x.get('last_modified') or x.get('created') or '')
     return r['url'], r['name'], meta['metadata_modified'], 'data.gov.ua', r.get('last_modified') or meta['metadata_modified']
 
 

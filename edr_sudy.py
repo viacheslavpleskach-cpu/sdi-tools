@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Суди як юридичні особи за даними ЄДР (Мін'юст, data.gov.ua) — для проєкту «СДІ».
 
-Автор: В'ячеслав Плескач. Версія 1.0 (29.11.2026).
+Автор: В'ячеслав Плескач. Версія 1.1 (14.12.2026): UO.zip — найновіший ресурс набору за last_modified
+(datagov.ostannii_resurs), а не перший з такою назвою. Версія 1.0 (29.11.2026).
 
 Джерело: набір «Єдиний державний реєстр юридичних осіб, фізичних осіб-підприємців та громадських формувань»
 (https://data.gov.ua/dataset/a1799820-195b-4982-8141-6e84f58103e7), файл UO.zip (≈330 МБ, XML ≈3,2 ГБ,
@@ -78,8 +79,12 @@ def _get(url, timeout=120):
 def download(dest):
     url, stamp = UO_FALLBACK, ''
     try:
-        res = json.load(_get(API, 30))['result']['resources']
-        r = next(x for x in res if x['name'].upper() == 'UO.ZIP')
+        nabir = json.load(_get(API, 30))['result']
+        sys.path.insert(0, HERE)
+        import datagov  # 1.1: найновіший UO.zip за last_modified, а не перший у переліку
+        r = datagov.ostannii_resurs(nabir, r'^UO\.zip$|/uo\.zip$')
+        if r is None:
+            raise LookupError('у наборі немає ресурсу UO.zip')
         url, stamp = r['url'], (r.get('last_modified') or '')[:10]
     except Exception as e:  # API не відповів — пряме посилання на ресурс
         print(f'API data.gov.ua не відповів ({e}); беру пряме посилання на UO.zip', file=sys.stderr)
