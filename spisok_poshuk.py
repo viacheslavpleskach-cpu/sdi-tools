@@ -2,7 +2,9 @@
 """Пошук в архіві «Список справ, призначених до розгляду» (приватний GitHub viacheslavpleskach-cpu/spisok-sprav-arkhiv):
 засідання справи, судді чи суду і справи за учасником — з історією появи, змін і зникнення записів.
 
-Автор: В'ячеслав Плескач. Версія 1.1 (14.12.2026): --peretyny — засідання інших справ того самого судді в тому
+Автор: В'ячеслав Плескач. Версія 1.2 (14.12.2026): у --peretyny — позначка «спільні учасники: …» (за всіма
+записами обох справ цього дня, без прокуратур як органів) і колонка peretyny_bez_spilnykh — скільки збігів без
+спільних учасників. Версія 1.1 (14.12.2026): --peretyny — засідання інших справ того самого судді в тому
 самому суді, призначені на той самий час, а з --vikno N — менш ніж за N хв до чи після (за всім архівом, не лише
 за вибіркою). Типово 0: у місцевих судах справи про адмінправопорушення стоять щоп'ять хвилин, тож широке вікно
 дає десятки «перетинів».
@@ -43,7 +45,7 @@ import os
 import re
 import sys
 
-VERSIIA = '1.1'
+VERSIIA = '1.2'
 csv.field_size_limit(10 ** 9)
 POLIA = ['date', 'judges', 'case', 'court_name', 'court_room', 'case_involved', 'case_description']
 ARKHIV = '/home/claude/spisok-sprav-arkhiv'
@@ -137,17 +139,34 @@ def suddi(s):
     return rez
 
 
+def uchasnyky(s):
+    """Учасники з поля case_involved: {нормалізоване ім'я: як записано}. Прокуратури як органи не беруться —
+    одна окружна прокуратура є майже в усіх кримінальних справах суду."""
+    rez = {}
+    for chastyna in re.split(r'[,;\n]', s or ''):
+        imia = re.sub(r'\s+', ' ', chastyna.split(':', 1)[-1]).strip()
+        kliuch = imia.lower().replace('ʼ', "'").replace('’', "'")
+        if len(kliuch) >= 5 and 'прокуратур' not in kliuch:
+            rez.setdefault(kliuch, imia)
+    return rez
+
+
 def dodaty_peretyny(zapysy, fls, vikno):
     """Колонка peretyny: засідання ІНШИХ справ того самого судді в тому самому суді, призначені на той самий час
-    (vikno = 0) або менш ніж за `vikno` хв до чи після (за всіма записами архіву, не лише за вибіркою)."""
+    (vikno = 0) або менш ніж за `vikno` хв до чи після (за всіма записами архіву, не лише за вибіркою).
+    Зі спільними учасниками (за всіма записами обох справ цього дня) — позначка «спільні учасники: …»: це
+    насамперед пов'язані справи або той самий захисник чи представник, а не накладка в розкладі судді."""
     potribni = {(z['court_name'], (z['date'] or '')[:10]) for z in zapysy.values()}
     vsi, _ = zibraty(fls, lambda r: (r['court_name'], (r['date'] or '')[:10]) in potribni)
-    za_dnem = {}
+    za_dnem, uch = {}, {}
+    for z in list(vsi.values()) + list(zapysy.values()):
+        uch.setdefault((z['court_name'], case_key(z['case'])), {}).update(uchasnyky(z['case_involved']))
     for z in vsi.values():
         za_dnem.setdefault((z['court_name'], (z['date'] or '')[:10]), []).append(z)
     for z in zapysy.values():
         t, s, kl = chas(z['date']), suddi(z['judges']), case_key(z['case'])
-        spysok = []
+        moi = uch.get((z['court_name'], kl), {})
+        spysok, pov_iazani = [], 0
         for y in za_dnem.get((z['court_name'], (z['date'] or '')[:10]), []):
             ty = chas(y['date'])
             if t is None or ty is None or case_key(y['case']) == kl or not (s & suddi(y['judges'])):
@@ -157,9 +176,13 @@ def dodaty_peretyny(zapysy, fls, vikno):
                 poznaka = ty.strftime('%H:%M')
                 if y['znyklo'] and y['znyklo'] < ty.date().isoformat():
                     poznaka += f', зник зі списку {y["znyklo"]} — до дати засідання'
+                spilni = sorted(moi[k] for k in set(moi) & set(uch.get((y['court_name'], case_key(y['case'])), {})))
+                if spilni:
+                    poznaka += '; спільні учасники: ' + ', '.join(spilni)
                 spysok.append(f'{y["case"]} ({poznaka})')
-        z['peretyny'] = '; '.join(sorted(set(spysok)))
-
+        spysok = sorted(set(spysok))
+        z['peretyny'] = '; '.join(spysok)
+        z['peretyny_bez_spilnykh'] = sum('спільні учасники' not in x for x in spysok)
 
 def filtr(a):
     keys = {case_key(c) for c in a.case.split(',')} if a.case else None
@@ -221,7 +244,7 @@ def main():
         rows = istoriia
     else:
         kol = ['date', 'case', 'court_name', 'judges', 'court_room', 'case_involved', 'case_description',
-               'poiava', 'zmin', 'znyklo', 'povernen'] + (['peretyny'] if a.peretyny else [])
+               'poiava', 'zmin', 'znyklo', 'povernen'] + (['peretyny', 'peretyny_bez_spilnykh'] if a.peretyny else [])
         rows = sorted(zapysy.values(), key=lambda z: (z['court_name'], case_key(z['case']),
                                                        data_zasidannia(z['date']) or datetime.date.min, z['date']))
     pidsumok = (f'Знайдено {len(rows)} {"рядків змін" if a.istoriia else "записів засідань"} '
@@ -246,8 +269,8 @@ def main():
     if a.peretyny:
         print(f'Перетини ({"той самий час" if a.vikno == 0 else f"вікно {a.vikno} хв"}) — за записами списку, а не за фактом засідань: запис іншої справи міг '
               'лишитися з минулою датою або засідання перенесли без зникнення запису; у висновок — лише підтверджене '
-              'ухвалами, журналами чи поясненнями судді. Одночасно призначають і пов\'язані справи (об\'єднані провадження, ті самі '
-              'учасники) — перевіряйте учасників.')
+              'ухвалами, журналами чи поясненнями судді. «Спільні учасники» — насамперед пов\'язані справи (об\'єднані '
+              'провадження) або той самий захисник чи представник; peretyny_bez_spilnykh — збіги без спільних учасників.')
 
 
 if __name__ == '__main__':

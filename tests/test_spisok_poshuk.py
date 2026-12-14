@@ -99,6 +99,19 @@ class SpisokPoshuk(unittest.TestCase):
         self.assertNotIn("753/557/26", z["753/304/25"]["peretyny"])                         # інший суд
         rows = self.zapusk("--case", "753/304/25", "--from", "09.11.2026", "--to", "09.11.2026", "--peretyny", "--vikno", "30")
         self.assertEqual(rows[0]["peretyny"], "753/555/26 (09:00); 753/556/26 (09:20)")
+        self.assertEqual(rows[0]["peretyny_bez_spilnykh"], "2")
+
+    def test_peretyny_spilni_uchasnyky(self):
+        zapysaty(self.tmp.name, "2026-12-02.tsv.xz", [
+            ryadok("2026-12-02", "нове", "09.11.2026 09:00", "753/555/26",
+                   "Обвинувачений: Іваненко Петро, прокурор: Дарницька окружна прокуратура"),
+            ryadok("2026-12-02", "нове", "09.11.2026 09:00", "753/558/26",
+                   "Позивач: Коваль Ольга, прокурор: Дарницька окружна прокуратура"),
+        ])
+        z = {r["date"]: r for r in self.zapusk("--case", "753/304/25", "--peretyny")}["09.11.2026 09:00"]
+        self.assertEqual(z["peretyny"],
+                         "753/555/26 (09:00; спільні учасники: Іваненко Петро); 753/558/26 (09:00)")  # прокуратура не рахується
+        self.assertEqual(z["peretyny_bez_spilnykh"], "1")
 
     def test_dati(self):
         rows = self.zapusk("--court", "дарницький", "--from", "01.11.2026", "--to", "2026-11-30")
