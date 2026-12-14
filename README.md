@@ -69,13 +69,14 @@ cd /home/claude/sdi-tools && bash get.sh    # окремою командою: �
 
 ## Скіли і плагін для Claude
 
-У чатах sdi-tools не клонують: репозиторій сам є плагіном для claude.ai з чотирма скілами (з 02.12.2026; praktyka-espl — з 13.12.2026).
+У чатах sdi-tools не клонують: репозиторій сам є плагіном для claude.ai з п'ятьма скілами (з 02.12.2026; praktyka-espl — з 13.12.2026, praktyka-codices — з 14.12.2026).
 
 - **Плагін.** `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` (корінь плагіна — корінь репозиторію). Додати: claude.ai → Customize → Plugins → Add → Add marketplace → `viacheslavpleskach-cpu/sdi-tools`. Після push — «Check for updates» там само (або Sync automatically, якщо застосунок Claude на GitHub має доступ до репозиторію). Разом з кожною зміною піднімати версію: `python3 skil/versiia.py patch` (або `minor`) — змінює `version` у `plugin.json` і рядок «Версія плагіна sdi-tools: …» у кожному SKILL.md; процес Actions «Версія плагіна sdi-tools» (`.github/workflows/versiia.yml`) після push у main перевіряє, що версію не забули підняти.
 - **Скіли** (текст змінювати тут, а не карткою в чаті):
   - `skills/sdi-tools/SKILL.md` — службовий скіл: робоча тека з файлами цього репозиторію;
   - `skills/npa-redaktsii/` — `SKILL.md` і `scripts/skrypty/` (копія теки `skrypty/` репозиторію npa-redaktsii);
   - `skills/praktyka-vs-lpd/` — `SKILL.md` і `scripts/lpd/` (копії `scripts/poshuk.py` і `scripts/vidstup_zviazky.py` репозиторію case-law-supreme-court_lpd.court.gov.ua);
-  - `skills/praktyka-espl/` — `SKILL.md` і `scripts/hudoc.py` (копія `hudoc.py` репозиторію [espl-hudoc](https://github.com/viacheslavpleskach-cpu/espl-hudoc)).
-- **Копії скриптів з інших репозиторіїв** — `edrsr_vybirka.py` (edrsr-tool: `edrsr.py`) і скрипти двох скілів вище. Джерело — їхні репозиторії: змінювати там, а сюди переносити командою `bash skil/onovyty-kopii.sh` (з `--perevirka` лише перевіряє). GitHub Actions перевіряє копії після кожного push і щодня; якщо копія відстала, запуск завершується помилкою.
-- **Запасний шлях — ZIP чотирьох скілів**: `bash skil/zibraty.sh <тека для результату>` збирає `sdi-tools.zip` (зі знімком репозиторію), `npa-redaktsii.zip`, `praktyka-vs-lpd.zip` і `praktyka-espl.zip`; GitHub Actions (`.github/workflows/skil.yml`) публікує їх у Releases, якщо вміст змінився: https://github.com/viacheslavpleskach-cpu/sdi-tools/releases/latest. Встановити вручну: claude.ai → Customize → Skills → Upload a skill.
+  - `skills/praktyka-espl/` — `SKILL.md` і `scripts/hudoc.py` (копія `hudoc.py` репозиторію [espl-hudoc](https://github.com/viacheslavpleskach-cpu/espl-hudoc));
+  - `skills/praktyka-codices/` — `SKILL.md` і `scripts/codices.py` (копія `codices.py` репозиторію [codices-indeks](https://github.com/viacheslavpleskach-cpu/codices-indeks): практика конституційних судів з CODICES).
+- **Копії скриптів з інших репозиторіїв** — `edrsr_vybirka.py` (edrsr-tool: `edrsr.py`) і скрипти скілів вище. Джерело — їхні репозиторії: змінювати там, а сюди переносити командою `bash skil/onovyty-kopii.sh` (з `--perevirka` лише перевіряє). GitHub Actions перевіряє копії після кожного push і щодня; якщо копія відстала, запуск завершується помилкою.
+- **Запасний шлях — ZIP п'яти скілів**: `bash skil/zibraty.sh <тека для результату>` збирає `sdi-tools.zip` (зі знімком репозиторію), `npa-redaktsii.zip`, `praktyka-vs-lpd.zip`, `praktyka-espl.zip` і `praktyka-codices.zip`; GitHub Actions (`.github/workflows/skil.yml`) публікує їх у Releases, якщо вміст змінився: https://github.com/viacheslavpleskach-cpu/sdi-tools/releases/latest. Встановити вручну: claude.ai → Customize → Skills → Upload a skill.

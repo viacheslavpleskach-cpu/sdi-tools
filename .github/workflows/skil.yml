@@ -37,6 +37,10 @@ jobs:
         with:
           repository: viacheslavpleskach-cpu/espl-hudoc
           path: _espl-hudoc
+      - uses: actions/checkout@v4
+        with:
+          repository: viacheslavpleskach-cpu/codices-indeks
+          path: _codices-indeks
       - name: Зібрати ZIP
         run: bash skil/zibraty.sh "$RUNNER_TEMP/skil"
       - name: Опублікувати, якщо вміст змінився
@@ -53,11 +57,11 @@ jobs:
           {
             cat "$RUNNER_TEMP/skil/skily.versiia.txt"
             echo
-            echo "Запасні ZIP скілів sdi-tools, npa-redaktsii, praktyka-vs-lpd і praktyka-espl. Основний шлях — плагін: claude.ai → Customize → Plugins → джерело sdi-tools → Check for updates."
+            echo "Запасні ZIP скілів sdi-tools, npa-redaktsii, praktyka-vs-lpd, praktyka-espl і praktyka-codices. Основний шлях — плагін: claude.ai → Customize → Plugins → джерело sdi-tools → Check for updates."
             echo "Встановити ZIP вручну: claude.ai → Customize → Skills → Upload a skill, підтвердити заміну."
           } > "$RUNNER_TEMP/skil/notes.md"
-          gh release create "$TAG" "$RUNNER_TEMP/skil/sdi-tools.zip" "$RUNNER_TEMP/skil/npa-redaktsii.zip" "$RUNNER_TEMP/skil/praktyka-vs-lpd.zip" "$RUNNER_TEMP/skil/praktyka-espl.zip" \
+          gh release create "$TAG" "$RUNNER_TEMP/skil/sdi-tools.zip" "$RUNNER_TEMP/skil/npa-redaktsii.zip" "$RUNNER_TEMP/skil/praktyka-vs-lpd.zip" "$RUNNER_TEMP/skil/praktyka-espl.zip" "$RUNNER_TEMP/skil/praktyka-codices.zip" \
             --title "Запасні ZIP скілів sdi-tools, $(TZ=Europe/Kyiv date +%d.%m.%Y)" \
             --notes-file "$RUNNER_TEMP/skil/notes.md" --target "$GITHUB_SHA"
       - name: Чи не відстали копії скриптів з інших репозиторіїв
-        run: bash skil/onovyty-kopii.sh --perevirka --edrsr "$GITHUB_WORKSPACE/_edrsr-tool" --npa "$GITHUB_WORKSPACE/_npa-redaktsii" --lpd "$GITHUB_WORKSPACE/_lpd" --espl "$GITHUB_WORKSPACE/_espl-hudoc"
+        run: bash skil/onovyty-kopii.sh --perevirka --edrsr "$GITHUB_WORKSPACE/_edrsr-tool" --npa "$GITHUB_WORKSPACE/_npa-redaktsii" --lpd "$GITHUB_WORKSPACE/_lpd" --espl "$GITHUB_WORKSPACE/_espl-hudoc" --codices "$GITHUB_WORKSPACE/_codices-indeks"
