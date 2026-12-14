@@ -2,7 +2,7 @@
 
 Автор: В'ячеслав Плескач. З 14.12.2026. Запуск: python3 -I -m unittest discover -s tests (з кореня репозиторію).
 Перевіряється: пропуск контрольних знімків, зведення «поява — зміни — зникнення», повторна поява, фільтри
---case (ключ без пробілів і суфікса), --storona (усі слова), --from/--to.
+--case (ключ без пробілів і суфікса), --storona (усі слова), --from/--to, --peretyny і --vikno.
 """
 import contextlib
 import csv
@@ -85,6 +85,20 @@ class SpisokPoshuk(unittest.TestCase):
     def test_storona_vsi_slova(self):
         self.assertEqual({r["case"] for r in self.zapusk("--storona", "іваненко петро")}, {"753/304/25", "753/304/25-к"})
         self.assertEqual(self.zapusk("--storona", "Іваненко Іван"), [])
+
+    def test_peretyny(self):
+        zapysaty(self.tmp.name, "2026-12-02.tsv.xz", [
+            ryadok("2026-12-02", "нове", "09.11.2026 09:00", "753/555/26", "Позивач: Коваль Ольга"),
+            ryadok("2026-12-02", "нове", "09.11.2026 09:20", "753/556/26", "Позивач: Коваль Ольга"),
+            ryadok("2026-12-02", "нове", "09.11.2026 09:00", "753/557/26", "Позивач: Сидоренко Ганна",
+                   sud="Інший районний суд"),
+        ])
+        z = {r["case"]: r for r in self.zapusk("--case", "753/304/25", "--peretyny")}
+        self.assertEqual(z["753/304/25"]["peretyny"].split("; ")[0], "753/555/26 (09:00)")   # той самий час
+        self.assertNotIn("753/556/26", z["753/304/25"]["peretyny"])                         # 20 хв — поза типовим вікном
+        self.assertNotIn("753/557/26", z["753/304/25"]["peretyny"])                         # інший суд
+        rows = self.zapusk("--case", "753/304/25", "--from", "09.11.2026", "--to", "09.11.2026", "--peretyny", "--vikno", "30")
+        self.assertEqual(rows[0]["peretyny"], "753/555/26 (09:00); 753/556/26 (09:20)")
 
     def test_dati(self):
         rows = self.zapusk("--court", "дарницький", "--from", "01.11.2026", "--to", "2026-11-30")
