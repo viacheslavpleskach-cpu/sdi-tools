@@ -189,5 +189,14 @@ class Stan(unittest.TestCase):
         self.assertEqual(z.call_args[0][1], "POST")
 
 
+class TestResevnaKopiia(unittest.TestCase):
+    def test_sdi_backup_u_pereliku(self):
+        z = [g for g in datagov.GITHUB if g[0] == "gh-sdi-backup"]
+        self.assertEqual(len(z), 1)
+        self.assertEqual(z[0][2], "viacheslavpleskach-cpu/sdi-backup")
+        self.assertEqual(z[0][3], 8)  # щотижневе завдання + запас
+        self.assertEqual(z[0][4], "json:MANIFEST.json:data")
+
+
 if __name__ == "__main__":
     unittest.main()

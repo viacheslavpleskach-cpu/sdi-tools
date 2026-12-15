@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""datagov.py 1.1.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
+"""datagov.py 1.2.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
 
-Автор: В'ячеслав Плескач. 1.1.0 (14.12.2026): каталог сайту ДСА (opendata_data.php, усі набори ДСА — ≈875, на
+Автор: В'ячеслав Плескач. 1.2.0 (15.12.2026): у stan — свіжість резервної копії СДІ (приватний sdi-backup, дата знімка
+з MANIFEST.json, очікувано — не давніше 8 днів; без доступу — «немає доступу»). 1.1.0 (14.12.2026): каталог сайту ДСА (opendata_data.php, усі набори ДСА — ≈875, на
 порталі лише ≈62) — у stan нові набори сайту ДСА з номером сторінки oddata/<N> і кількість наборів; каталог відповідає
 лише із заголовком Referer сторінки каталогу (без нього — «error code: lmlkhg», HTTP 200, 18 байт; з'ясовано 14.12.2026).
 ЄДРСР перевіряється за поточний рік (набір року шукається на порталі, а не вшитий 2026), у січні до появи нового набору —
@@ -49,7 +50,7 @@ try:
 except Exception:  # pragma: no cover
     KYIV = timezone(timedelta(hours=2))
 
-VERSIIA = "1.1.0"
+VERSIIA = "1.2.0"
 UA = f"sdi-tools datagov.py/{VERSIIA} (+https://github.com/viacheslavpleskach-cpu/sdi-tools)"
 API = "https://data.gov.ua/api/3/action/"
 DSA_PASPORT = "https://dsa.court.gov.ua/open_data_json.php?json={}"
@@ -106,6 +107,8 @@ GITHUB = [
     ("gh-sdi-poshuk", "Індекс смислового пошуку sdi-poshuk", "viacheslavpleskach-cpu/sdi-poshuk", None, "teg:indeks-"),
     ("gh-spisok-arkhiv", "Архів «Списку справ» spisok-sprav-arkhiv", "viacheslavpleskach-cpu/spisok-sprav-arkhiv", 2, "komit"),
     ("gh-vpvs", "Дайджест і реєстр ВП ВС postanovi_VP-VS-monitoring", "viacheslavpleskach-cpu/postanovi_VP-VS-monitoring", 3, "komit"),
+    # дата знімка з MANIFEST.json (не останній коміт: власник може правити ruchne/ між знімками); завдання — щонеділі
+    ("gh-sdi-backup", "Резервна копія СДІ sdi-backup", "viacheslavpleskach-cpu/sdi-backup", 8, "json:MANIFEST.json:data"),
 ]
 
 
