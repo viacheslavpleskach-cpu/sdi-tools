@@ -67,12 +67,12 @@ cd /home/claude/sdi-tools && bash get.sh    # окремою командою: �
 
 - Скрипт змінювати тут (commit + push), а не в проєкті; у проєкті залишаються лише промти й довідники (робочі індекси практики — у postanovi_VP-VS-monitoring/indeks, публічні — на Диску в теці «_Для скіла»).
 - Автор у створених документах — «В'ячеслав Плескач».
-- Офлайн-тести — `tests/` (з 14.12.2026: `test_datagov.py`; запуск `python3 -I -m unittest discover -s tests`; GitHub Actions «Тести sdi-tools» — після push і щопонеділка). Змінюючи `datagov.py`, доповнювати тести.
+- Офлайн-тести — `tests/` (з 14.12.2026: `test_datagov.py`, `test_spisok_poshuk.py`, з 15.12.2026 — `test_sdi_backup.py`; запуск `python3 -I -m unittest discover -s tests`; GitHub Actions «Тести sdi-tools» — після push і щопонеділка). Змінюючи `datagov.py`, доповнювати тести.
 - Журнал змін — `CHANGELOG.md` (з 14.12.2026): разом з кожною зміною — рядок туди (версії скриптів і коміти в довідниках проєкту не ведуться).
 
 ## Скіли і плагін для Claude
 
-У чатах sdi-tools не клонують: репозиторій сам є плагіном для claude.ai з п'ятьма скілами (з 02.12.2026; praktyka-espl — з 13.12.2026, praktyka-codices — з 14.12.2026).
+У чатах sdi-tools не клонують: репозиторій сам є плагіном для claude.ai з шістьма скілами (з 02.12.2026; praktyka-espl — з 13.12.2026, praktyka-codices — з 14.12.2026, sdi-backup — з 15.12.2026).
 
 - **Плагін.** `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` (корінь плагіна — корінь репозиторію). Додати: claude.ai → Customize → Plugins → Add → Add marketplace → `viacheslavpleskach-cpu/sdi-tools`. Після push — «Check for updates» там само (або Sync automatically, якщо застосунок Claude на GitHub має доступ до репозиторію). Разом з кожною зміною піднімати версію: `python3 skil/versiia.py patch` (або `minor`) — змінює `version` у `plugin.json` і рядок «Версія плагіна sdi-tools: …» у кожному SKILL.md; процес Actions «Версія плагіна sdi-tools» (`.github/workflows/versiia.yml`) після push у main перевіряє, що версію не забули підняти.
 - **Скіли** (текст змінювати тут, а не карткою в чаті):
@@ -80,6 +80,7 @@ cd /home/claude/sdi-tools && bash get.sh    # окремою командою: �
   - `skills/npa-redaktsii/` — `SKILL.md` і `scripts/skrypty/` (копія теки `skrypty/` репозиторію npa-redaktsii);
   - `skills/praktyka-vs-lpd/` — `SKILL.md` і `scripts/lpd/` (копії `scripts/poshuk.py` і `scripts/vidstup_zviazky.py` репозиторію case-law-supreme-court_lpd.court.gov.ua);
   - `skills/praktyka-espl/` — `SKILL.md` і `scripts/hudoc.py` (копія `hudoc.py` репозиторію [espl-hudoc](https://github.com/viacheslavpleskach-cpu/espl-hudoc));
-  - `skills/praktyka-codices/` — `SKILL.md` і `scripts/codices.py` (копія `codices.py` репозиторію [codices-indeks](https://github.com/viacheslavpleskach-cpu/codices-indeks): практика конституційних судів з CODICES).
+  - `skills/praktyka-codices/` — `SKILL.md` і `scripts/codices.py` (копія `codices.py` репозиторію [codices-indeks](https://github.com/viacheslavpleskach-cpu/codices-indeks): практика конституційних судів з CODICES);
+  - `skills/sdi-backup/` — `SKILL.md`, `shablon_vidnovlennia.md` (розділи README_ВІДНОВЛЕННЯ кожного знімка) і `scripts/sdi_backup.py` (знімок конфігурації проєкту в приватний sdi-backup, маніфест GitHub, git bundle, перевірка «що втрачено», ZIP скіла й параметри завдання для відновлення), `scripts/nas_dzerkalo.py` (дзеркало всіх репозиторіїв на NAS). Скрипти ведуться тут (не копії); тести — `tests/test_sdi_backup.py`.
 - **Копії скриптів з інших репозиторіїв** — `edrsr_vybirka.py` (edrsr-tool: `edrsr.py`) і скрипти скілів вище. Джерело — їхні репозиторії: змінювати там, а сюди переносити командою `bash skil/onovyty-kopii.sh` (з `--perevirka` лише перевіряє). GitHub Actions перевіряє копії після кожного push і щодня; якщо копія відстала, запуск завершується помилкою.
-- **Запасний шлях — ZIP п'яти скілів**: `bash skil/zibraty.sh <тека для результату>` збирає `sdi-tools.zip` (зі знімком репозиторію), `npa-redaktsii.zip`, `praktyka-vs-lpd.zip`, `praktyka-espl.zip` і `praktyka-codices.zip`; GitHub Actions (`.github/workflows/skil.yml`) публікує їх у Releases, якщо вміст змінився: https://github.com/viacheslavpleskach-cpu/sdi-tools/releases/latest. Встановити вручну: claude.ai → Customize → Skills → Upload a skill.
+- **Запасний шлях — ZIP шести скілів**: `bash skil/zibraty.sh <тека для результату>` збирає `sdi-tools.zip` (зі знімком репозиторію), `npa-redaktsii.zip`, `praktyka-vs-lpd.zip`, `praktyka-espl.zip`, `praktyka-codices.zip` і `sdi-backup.zip`; GitHub Actions (`.github/workflows/skil.yml`) публікує їх у Releases, якщо вміст змінився: https://github.com/viacheslavpleskach-cpu/sdi-tools/releases/latest. Встановити вручну: claude.ai → Customize → Skills → Upload a skill.

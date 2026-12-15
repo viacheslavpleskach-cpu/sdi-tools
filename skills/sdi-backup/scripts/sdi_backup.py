@@ -1,0 +1,1019 @@
+#!/usr/bin/env python3
+"""Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
+
+Автор: В'ячеслав Плескач. Версія 1.0.0 (15.12.2026). Лише стандартна бібліотека Python, git і gh.
+
+Що робить. Частину проєкту видно лише через інструменти Claude: інструкцію й документи проєкту,
+пам'ять, заплановані завдання, перелік скілів і плагінів. Claude складає їх у «проміжну теку»
+(staging, формат — `opys` нижче і SKILL.md скіла «sdi-backup»). Скрипт перетворює її на впорядкований
+знімок у робочій копії приватного репозиторію sdi-backup, додає те, що є на диску сесії
+(скіли користувача й плагіни з кешу synced, документи з /mnt/project), маніфест GitHub через `gh api`,
+README_ВІДНОВЛЕННЯ.md, MANIFEST.json, SHA256SUMS.txt і ZMINY.md (що змінилося від попереднього знімка).
+
+Команди (запуск: python3 -I sdi_backup.py <команда> …, з іншої теки):
+  opys                      формат проміжної теки
+  plan                      які файли пам'яті й промти завдань треба вивантажити (решта — з попереднього знімка)
+  rozibraty DUMP… --kudy D  дамп «=== шлях ===» (кілька файлів пам'яті чи промтів одним Write) → окремі файли
+  github  --out DIR         маніфест репозиторіїв через gh api (видимість, HEAD, workflow і їх стан, назви
+                            секретів і змінних, Pages, rulesets, релізи з активами); копії .github/workflows
+  zibraty --znimok DIR      оновити знімок із проміжної теки, кешу скілів і маніфесту GitHub
+  bundli  --out DIR         git bundle репозиторіїв не більших за --limit-mb (решта — рецепт відновлення)
+  vydannia                  опублікувати bundle як реліз bundli-РРРР-ММ у sdi-backup і лишити останні N
+  zip     --znimok DIR      архів знімка для Google Диска (без .git)
+  perevirka --znimok DIR    живий стан (проміжна тека + маніфест GitHub) проти знімка: що зникло чи змінилося
+  porivniaty A B            різниця двох знімків (теки чи zip)
+  skil NAME --znimok DIR    ZIP скіла зі знімка, готовий до Customize → Skills → Upload a skill
+  zavdannia ID --znimok DIR параметри create_trigger для відновлення завдання
+
+Коди виходу: 0 — гаразд; 1 — є втрати чи помилки (perevirka, zibraty); 2 — помилка запуску.
+"""
+import argparse
+import datetime
+import hashlib
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+VERSIIA = "1.0.0"
+KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
+SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
+SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
+
+# Розділи знімка. Усе, що поза цими теками й файлами, скрипт не чіпає (напр. ruchne/ — довідки, які веде людина).
+ROZDILY = ("proekt", "pamiat", "skily", "zavdannia", "github", "konektory", "infrastruktura")
+SLUZHBOVI = ("README_ВІДНОВЛЕННЯ.md", "MANIFEST.json", "SHA256SUMS.txt", "ZMINY.md")
+# Поля завдання, що змінюються з кожним запуском — у знімок не потрапляють, щоб git показував лише справжні зміни.
+ZAVDANNIA_ZAIVI = {"next_run_at", "last_run", "last_fired_at", "updated_at_run", "spend_tags", "api_token_hint",
+                   "creator", "extra_marketplaces", "enabled_plugins", "browser_site_grants"}
+# Скіли Anthropic у кеші synced — не копіюються (відновлюються самі); копіюються лише скіли користувача.
+SKILY_ANTHROPIC = {"android-widget-builder", "artifact-emulator", "built-in-browser", "chrome-browser", "computer-use",
+                   "deep-research", "docs", "docx", "import-memory", "iphone-widget-builder", "morning", "pdf", "pptx",
+                   "skill-creator", "video-making", "xlsx", "file-reading", "pdf-reading", "frontend-design",
+                   "product-self-knowledge", "dataviz"}
+# Плагіни, що відновлюються з власних репозиторіїв: зберігається лише версія і джерело, не файли.
+PLAHINY_Z_REPO = {"sdi-tools": "viacheslavpleskach-cpu/sdi-tools", "edrsr-court-decisions": "viacheslavpleskach-cpu/edrsr-tool"}
+DYSK_ID = re.compile(r"(?:drive\.google\.com/(?:drive/folders|file/d)/|docs\.google\.com/\w+/d/)([A-Za-z0-9_-]{25,44})|(?<![A-Za-z0-9_-])(1[A-Za-z0-9_-]{32})(?![A-Za-z0-9_-])")
+
+
+def pomylka(tekst, kod=2):
+    print("Помилка: " + tekst, file=sys.stderr)
+    sys.exit(kod)
+
+
+def sha256(shliakh):
+    h = hashlib.sha256()
+    with open(shliakh, "rb") as f:
+        for shmatok in iter(lambda: f.read(1 << 20), b""):
+            h.update(shmatok)
+    return h.hexdigest()
+
+
+def chytaty_json(shliakh, typove=None):
+    p = pathlib.Path(shliakh)
+    if not p.exists():
+        return typove
+    return json.loads(p.read_text(encoding="utf-8-sig"))
+
+
+def pysaty_json(shliakh, dani):
+    p = pathlib.Path(shliakh)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(dani, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def pysaty(shliakh, tekst):
+    p = pathlib.Path(shliakh)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(tekst if tekst.endswith("\n") else tekst + "\n", encoding="utf-8")
+
+
+def bezpechnyi_shliakh(vidnosnyi):
+    """Шлях з даних (пам'ять, документ) — лише всередині знімка."""
+    chastyny = [c for c in pathlib.PurePosixPath(vidnosnyi.replace("\\", "/")).parts if c not in ("/", "")]
+    if not chastyny or any(c in (".", "..") for c in chastyny):
+        raise ValueError(f"недопустимий шлях: {vidnosnyi!r}")
+    return pathlib.Path(*chastyny)
+
+
+def sohodni():
+    return datetime.datetime.now(KYIV).strftime("%Y-%m-%d")
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+# ---------------------------------------------------------------- опис проміжної теки
+
+OPYS = """Проміжна тека (staging), яку складає Claude перед `zibraty` / `perevirka`. Усі файли — UTF-8.
+
+proekt.json            {"nazva": "СДІ", "dokumenty": ["claude/…md", …]}  — з Projects project_info
+instruktsiia.md        повний текст інструкції проєкту (поле instructions project_info) — дослівно
+dokumenty/             тексти документів проєкту з тими самими назвами, що в "dokumenty" (claude/… → dokumenty/claude/…);
+                       можна не створювати, якщо є --dokumenty /mnt/project (файли claude_<назва>.md)
+korystuvach.md         налаштування користувача (userPreferences) — необов'язково; якщо немає, береться з попереднього знімка
+pamiat_perelik.json    [{"path": "/projects/…/areas/x.md", "size": 1234, "updated": "2026-12-14"}, …]  — memory_list
+pamiat/<path>          вміст файлів пам'яті (лише ті, що назвала команда plan; решта — з попереднього знімка)
+zavdannia.json         [{…об'єкт list_triggers без derived_state.prompt…, "prompt_file": "zavdannia_prompty/<id>.txt"}, …]
+                       усі сторінки list_triggers; промт — окремим файлом лише для завдань, які назвала plan
+zavdannia_prompty/<id>.txt  промт завдання дослівно (derived_state.prompt)
+skily_perelik.json     вивід ListSkills (необов'язково)
+plahiny_perelik.json   вивід ListPlugins (необов'язково)
+konektory.json         вивід ListConnectors (необов'язково)
+repozytorii.json       вивід list_repos: {"repos": [{"full_name", "visibility", "pushed_at", …}]}
+nedostupno.txt         рядки «що не вдалося вивантажити — причина» (напр. «пам'ять — інструментів немає в сесії»)
+"""
+
+
+# ---------------------------------------------------------------- plan
+
+def normalizuvaty_zavdannia(z):
+    z = {k: v for k, v in z.items() if k not in ZAVDANNIA_ZAIVI}
+    ds = dict(z.get("derived_state") or {})
+    z["derived_state"] = ds
+    for k in ("mcp_connections",):
+        if isinstance(z.get(k), list):
+            z[k] = sorted(({"name": c.get("name"), "connector_uuid": c.get("connector_uuid")} for c in z[k]),
+                          key=lambda c: c["name"] or "")
+    return z
+
+
+def cmd_plan(a):
+    znimok = pathlib.Path(a.znimok)
+    poperedni_pam = {p["path"]: p for p in chytaty_json(znimok / "pamiat" / "_perelik.json", [])}
+    potribno_pam, potribno_zav = [], []
+    if a.pamiat_perelik:
+        for p in chytaty_json(a.pamiat_perelik, []):
+            stara = poperedni_pam.get(p["path"])
+            fail = znimok / "pamiat" / bezpechnyi_shliakh(p["path"])
+            if not stara or stara.get("updated") != p.get("updated") or stara.get("size") != p.get("size") or not fail.exists():
+                potribno_pam.append(p["path"])
+    poperedni_zav = {z["id"]: z for z in chytaty_json(znimok / "zavdannia" / "zavdannia.json", [])}
+    if a.zavdannia_perelik:
+        for z in chytaty_json(a.zavdannia_perelik, []):
+            stare = poperedni_zav.get(z["id"])
+            if not stare or stare.get("updated_at") != z.get("updated_at") or not (stare.get("derived_state") or {}).get("prompt"):
+                potribno_zav.append(z["id"])
+    rez = {"pamiat": potribno_pam, "zavdannia": potribno_zav}
+    if a.json:
+        print(json.dumps(rez, ensure_ascii=False, indent=1))
+    else:
+        print(f"Пам'ять — вивантажити {len(potribno_pam)} файл(ів):")
+        for p in potribno_pam:
+            print("  " + p)
+        print(f"Завдання — промти для {len(potribno_zav)}:")
+        for z in potribno_zav:
+            print("  " + z)
+    return 0
+
+
+# ---------------------------------------------------------------- rozibraty
+
+ZAHOLOVOK = re.compile(r"^=== (.+?) ===$")
+
+
+def cmd_rozibraty(a):
+    """Файл-дамп із блоками «=== <шлях або id> ===» (як у виводі memory_read) → окремі файли.
+
+    Так Claude записує вивід кількох викликів одним Write замість файлу на кожен запис. Рядок метаданих
+    memory_read («[updated: …] [size: …] …») одразу після заголовка відкидається."""
+    kudy = pathlib.Path(a.kudy)
+    zapysano = 0
+    for dump in a.dump:
+        potochnyi, riadky = None, []
+
+        def zberehty():
+            nonlocal zapysano
+            if potochnyi is None:
+                return
+            while riadky and not riadky[-1].strip():
+                riadky.pop()
+            rel = bezpechnyi_shliakh(potochnyi)
+            if a.sufiks and not rel.name.endswith(a.sufiks):
+                rel = rel.with_name(rel.name + a.sufiks)
+            pysaty(kudy / rel, "\n".join(riadky) + "\n")
+            zapysano += 1
+        for riadok in pathlib.Path(dump).read_text(encoding="utf-8").splitlines():
+            m = ZAHOLOVOK.match(riadok)
+            if m:
+                zberehty()
+                potochnyi, riadky = m.group(1).strip(), []
+                continue
+            if potochnyi is not None and not riadky and riadok.startswith("[updated:"):
+                continue
+            if potochnyi is not None:
+                riadky.append(riadok)
+        zberehty()
+    print(f"Записано файлів: {zapysano} → {kudy}")
+    return 0
+
+
+# ---------------------------------------------------------------- github
+
+def gh(shliakh, *, paginate=False, syrove=False):
+    cmd = ["gh", "api", shliakh]
+    if paginate:
+        cmd.append("--paginate")
+    if syrove:
+        cmd += ["-H", "Accept: application/vnd.github.raw"]
+    r = run(cmd)
+    if r.returncode != 0:
+        povidomlennia = (r.stderr or r.stdout).strip().splitlines()
+        raise RuntimeError(povidomlennia[-1] if povidomlennia else f"gh api {shliakh}: код {r.returncode}")
+    if syrove:
+        return r.stdout
+    tekst = r.stdout.strip()
+    if not tekst:
+        return None
+    if paginate and tekst.startswith("[") and "][" in tekst:
+        tekst = "[" + tekst[1:-1].replace("][", ",") + "]"
+    return json.loads(tekst)
+
+
+def manifest_repo(povna_nazva, out):
+    m = {"repo": povna_nazva, "pomylky": {}}
+
+    def sproba(kliuch, fn):
+        try:
+            m[kliuch] = fn()
+        except Exception as e:  # noqa: BLE001 — помилку записуємо в маніфест і йдемо далі
+            m["pomylky"][kliuch] = str(e)[:300]
+
+    sproba("info", lambda: {k: v for k, v in gh(f"repos/{povna_nazva}").items() if k in (
+        "full_name", "private", "visibility", "description", "homepage", "default_branch", "size", "archived",
+        "has_pages", "has_issues", "has_wiki", "topics", "created_at", "pushed_at", "fork", "allow_forking")})
+    if "info" not in m:
+        return m
+    gilka = m["info"]["default_branch"]
+    sproba("gilky", lambda: {b["name"]: b["commit"]["sha"] for b in gh(f"repos/{povna_nazva}/branches?per_page=100", paginate=True)})
+    sproba("tegy", lambda: {t["name"]: t["commit"]["sha"] for t in gh(f"repos/{povna_nazva}/tags?per_page=100", paginate=True)})
+    sproba("workflows", lambda: sorted(({"name": w["name"], "path": w["path"], "state": w["state"]}
+                                        for w in gh(f"repos/{povna_nazva}/actions/workflows?per_page=100")["workflows"]),
+                                       key=lambda w: w["path"]))
+    sproba("sekrety_nazvy", lambda: sorted(s["name"] for s in gh(f"repos/{povna_nazva}/actions/secrets?per_page=100")["secrets"]))
+    sproba("zminni", lambda: {v["name"]: v["value"] for v in gh(f"repos/{povna_nazva}/actions/variables?per_page=100")["variables"]})
+    if m["info"].get("has_pages"):
+        sproba("pages", lambda: {k: v for k, v in gh(f"repos/{povna_nazva}/pages").items()
+                                 if k in ("build_type", "source", "cname", "https_enforced", "html_url")})
+    sproba("rulesets", lambda: [{k: r.get(k) for k in ("id", "name", "target", "enforcement")}
+                                for r in (gh(f"repos/{povna_nazva}/rulesets") or [])])
+    sproba("zakhyst_gilky", lambda: bool(gh(f"repos/{povna_nazva}/branches/{gilka}")["protected"]))
+    sproba("bezpeka", lambda: (gh(f"repos/{povna_nazva}").get("security_and_analysis") or {}))
+
+    def relizy():
+        rez = []
+        for r in gh(f"repos/{povna_nazva}/releases?per_page=100", paginate=True) or []:
+            rez.append({"tag": r["tag_name"], "name": r.get("name"), "draft": r.get("draft"), "prerelease": r.get("prerelease"),
+                        "published_at": r.get("published_at"),
+                        "assets": sorted(({"name": x["name"], "size": x["size"], "digest": x.get("digest"),
+                                           "updated_at": x.get("updated_at")} for x in r.get("assets", [])),
+                                         key=lambda x: x["name"])})
+        return sorted(rez, key=lambda r: r["tag"])
+    sproba("relizy", relizy)
+
+    # копії workflow-файлів (вони і в bundle, але тут — завжди свіжі й видно diff)
+    teka = out / povna_nazva.replace("/", "__") / "workflows"
+    for w in m.get("workflows", []):
+        if not w["path"].startswith(".github/workflows/"):
+            continue  # динамічні процеси GitHub (Pages, Dependabot) файлу не мають
+        try:
+            pysaty(teka / pathlib.Path(w["path"]).name, gh(f"repos/{povna_nazva}/contents/{w['path']}?ref={gilka}", syrove=True))
+        except Exception as e:  # noqa: BLE001
+            m["pomylky"]["workflow:" + w["path"]] = str(e)[:300]
+    if not m["pomylky"]:
+        del m["pomylky"]
+    return m
+
+
+def cmd_github(a):
+    out = pathlib.Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    repos = []
+    if a.repozytorii:
+        dani = chytaty_json(a.repozytorii, {})
+        repos = [r["full_name"] for r in (dani.get("repos") if isinstance(dani, dict) else dani)]
+    if a.repos:
+        repos += [r.strip() for r in a.repos.split(",") if r.strip()]
+    repos = sorted(set(repos))
+    if not repos:
+        pomylka("не задано репозиторіїв (--repozytorii staging/repozytorii.json або --repos owner/repo,…)")
+    zvit = {"zibrano": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "repozytorii": {}}
+    bez_dostupu = []
+    for r in repos:
+        m = manifest_repo(r, out)
+        if "info" not in m:
+            bez_dostupu.append(r)
+        pysaty_json(out / r.replace("/", "__") / "manifest.json", m)
+        zvit["repozytorii"][r] = {"dostup": "info" in m, "pomylky": sorted((m.get("pomylky") or {}).keys())}
+        print(f"{r}: {'гаразд' if 'info' in m and not m.get('pomylky') else ('частково' if 'info' in m else 'немає доступу')}")
+    pysaty_json(out / "_zvit.json", zvit)
+    if bez_dostupu:
+        print("Без доступу (не підключено до сесії з правом запису — gh api відповідає 403):", ", ".join(bez_dostupu))
+    return 1 if bez_dostupu else 0
+
+
+# ---------------------------------------------------------------- zibraty
+
+def kopiuvaty_teku(dzherelo, kudy, propuskaty=(".in_use", ".staging", "__pycache__")):
+    if kudy.exists():
+        shutil.rmtree(kudy)
+    shutil.copytree(dzherelo, kudy, symlinks=False, ignore=shutil.ignore_patterns(*propuskaty))
+
+
+def synced_teka(bazova):
+    """~/.claude/skills/synced/<id_акаунта>/ — одна тека з ідентифікатором."""
+    b = pathlib.Path(os.path.expanduser(bazova))
+    if not b.exists():
+        return None
+    pidteky = [p for p in b.iterdir() if p.is_dir()]
+    return pidteky[0] if len(pidteky) == 1 else (b if (b / "manifest.json").exists() or any(b.glob("*/SKILL.md")) else None)
+
+
+def fail_index(korin):
+    rez = {}
+    for p in sorted(korin.rglob("*")):
+        if p.is_file() and ".git" not in p.relative_to(korin).parts:
+            rez[p.relative_to(korin).as_posix()] = sha256(p)
+    return rez
+
+
+def instruktsiia(staging, proekt):
+    """Текст інструкції: staging/instruktsiia.md (зручніше писати без екранування) або поле instruktsiia."""
+    f = staging / "instruktsiia.md"
+    return f.read_text(encoding="utf-8") if f.exists() else (proekt or {}).get("instruktsiia", "")
+
+
+def zibraty_proekt(znimok, staging, dokumenty_teka, nedostupno):
+    proekt = chytaty_json(staging / "proekt.json")
+    teka = znimok / "proekt"
+    if proekt is None:
+        nedostupno.append("proekt.json немає — інструкцію й перелік документів узято з попереднього знімка")
+        return
+    pysaty(teka / "instruktsiia.md", instruktsiia(staging, proekt).rstrip() + "\n")
+    korystuvach = staging / "korystuvach.md"
+    if korystuvach.exists():
+        shutil.copyfile(korystuvach, teka / "korystuvach.md")
+    perelik = sorted(proekt.get("dokumenty", []))
+    dok_teka = teka / "dokumenty"
+    novi = {}
+    for nazva in perelik:
+        rel = bezpechnyi_shliakh(nazva)
+        kandydaty = [staging / "dokumenty" / rel]
+        if dokumenty_teka:
+            kandydaty.append(pathlib.Path(dokumenty_teka) / nazva.replace("/", "_"))
+        dzh = next((k for k in kandydaty if k.exists()), None)
+        if dzh is None:
+            stara = dok_teka / rel
+            if stara.exists():
+                novi[rel] = stara.read_bytes()
+                nedostupno.append(f"документ {nazva}: тексту немає в проміжній теці — лишено копію з попереднього знімка")
+            else:
+                nedostupno.append(f"документ {nazva}: тексту немає ні в проміжній теці, ні в попередньому знімку")
+            continue
+        novi[rel] = dzh.read_bytes()
+    if dok_teka.exists():
+        shutil.rmtree(dok_teka)
+    for rel, vmist in novi.items():
+        (dok_teka / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dok_teka / rel).write_bytes(vmist)
+    pysaty_json(teka / "proekt.json", {"nazva": proekt.get("nazva"), "dokumenty": perelik})
+
+
+def zibraty_pamiat(znimok, staging, nedostupno):
+    perelik = chytaty_json(staging / "pamiat_perelik.json")
+    teka = znimok / "pamiat"
+    if perelik is None:
+        nedostupno.append("pamiat_perelik.json немає — пам'ять узято з попереднього знімка без змін")
+        return
+    zbereg = {}
+    for p in perelik:
+        rel = bezpechnyi_shliakh(p["path"])
+        novyi = staging / "pamiat" / rel
+        staryi = teka / rel
+        if novyi.exists():
+            zbereg[rel] = novyi.read_bytes()
+        elif staryi.exists():
+            zbereg[rel] = staryi.read_bytes()
+        else:
+            nedostupno.append(f"пам'ять {p['path']}: вмісту немає ні в проміжній теці, ні в попередньому знімку")
+    if teka.exists():
+        shutil.rmtree(teka)
+    for rel, vmist in zbereg.items():
+        (teka / rel).parent.mkdir(parents=True, exist_ok=True)
+        (teka / rel).write_bytes(vmist)
+    pysaty_json(teka / "_perelik.json", sorted(perelik, key=lambda p: p["path"]))
+
+
+def zibraty_skily(znimok, staging, skily_baza, plahiny_baza, nedostupno):
+    teka = znimok / "skily"
+    s = synced_teka(skily_baza) if skily_baza else None
+    if s is None:
+        nedostupno.append("кеш скілів (~/.claude/skills/synced) не знайдено — скіли користувача з попереднього знімка")
+    else:
+        kor = teka / "korystuvacha"
+        nazvy = sorted(p.name for p in s.iterdir() if p.is_dir() and p.name not in SKILY_ANTHROPIC and (p / "SKILL.md").exists())
+        if kor.exists():
+            for stara in kor.iterdir():
+                if stara.is_dir() and stara.name not in nazvy:
+                    nedostupno.append(f"скіл {stara.name}: є в попередньому знімку, але немає в кеші сесії — копію лишено (перевірити, чи скіл видалено свідомо)")
+        for n in nazvy:
+            kopiuvaty_teku(s / n, kor / n)
+    p = synced_teka(plahiny_baza) if plahiny_baza else None
+    if p is None:
+        nedostupno.append("кеш плагінів (~/.claude/plugins/synced) не знайдено — плагіни з попереднього знімка")
+    else:
+        manifest = chytaty_json(p / "manifest.json", {})
+        plahiny = []
+        for pl in manifest.get("plugins", []):
+            zapys = {k: pl.get(k) for k in ("pluginId", "name", "description", "version", "updatedAt", "marketplaceName", "marketplaceKind")}
+            if pl.get("name") in PLAHINY_Z_REPO:
+                zapys["dzherelo"] = "github:" + PLAHINY_Z_REPO[pl["name"]]
+                pj = chytaty_json(p / pl["name"] / ".claude-plugin" / "plugin.json", {})
+                zapys["versiia_plugin_json"] = pj.get("version")
+            elif pl.get("marketplaceKind") == "other_catalog":
+                zapys["dzherelo"] = "каталог Anthropic — встановити з каталогу плагінів"
+            else:
+                zapys["dzherelo"] = "лише claude.ai — файли в skily/plahiny/" + pl["name"]
+                if (p / pl["name"]).exists():
+                    kopiuvaty_teku(p / pl["name"], teka / "plahiny" / pl["name"])
+            plahiny.append(zapys)
+        pysaty_json(teka / "plahiny.json", sorted(plahiny, key=lambda z: z["name"] or ""))
+    for nazva in ("skily_perelik.json", "plahiny_perelik.json"):
+        if (staging / nazva).exists():
+            shutil.copyfile(staging / nazva, teka / nazva)
+
+
+def zibraty_zavdannia(znimok, staging, nedostupno):
+    dani = chytaty_json(staging / "zavdannia.json")
+    teka = znimok / "zavdannia"
+    if dani is None:
+        nedostupno.append("zavdannia.json немає — заплановані завдання з попереднього знімка")
+        return
+    poperedni = {z["id"]: z for z in chytaty_json(teka / "zavdannia.json", [])}
+    rez = []
+    for z in dani:
+        pf = z.pop("prompt_file", None)
+        z = normalizuvaty_zavdannia(z)
+        prompt = None
+        if pf and (staging / pf).exists():
+            prompt = (staging / pf).read_text(encoding="utf-8")
+        elif z["derived_state"].get("prompt"):
+            prompt = z["derived_state"]["prompt"]
+        else:
+            stare = poperedni.get(z["id"])
+            if stare and stare.get("updated_at") == z.get("updated_at") and stare["derived_state"].get("prompt"):
+                prompt = stare["derived_state"]["prompt"]
+            elif stare and stare["derived_state"].get("prompt"):
+                prompt = stare["derived_state"]["prompt"]
+                nedostupno.append(f"завдання «{z.get('name')}» ({z['id']}) змінене, а нового промту немає — лишено промт попереднього знімка")
+            else:
+                nedostupno.append(f"завдання «{z.get('name')}» ({z['id']}): промту немає")
+        z["derived_state"]["prompt"] = (prompt or "").rstrip("\n")
+        rez.append(z)
+    rez.sort(key=lambda z: z["id"])
+    pysaty_json(teka / "zavdannia.json", rez)
+    # людська версія: одне .md на завдання
+    md = teka / "prompty"
+    if md.exists():
+        shutil.rmtree(md)
+    for z in rez:
+        ds = z["derived_state"]
+        slug = re.sub(r"[^\w-]+", "_", z.get("name") or z["id"]).strip("_")[:60]
+        rozklad = z.get("cron_expression") or (("один раз " + z["run_once_at"]) if z.get("run_once_at") else "без розкладу")
+        holova = [f"# {z.get('name')}", "",
+                  f"- id: `{z['id']}`", f"- розклад: `{rozklad}`", f"- увімкнено: {z.get('enabled')}",
+                  f"- модель: {ds.get('model') or 'типова'}", f"- автоматичне схвалення: {ds.get('permission_mode') or 'ні'}",
+                  f"- конектори: {', '.join(c['name'] for c in z.get('mcp_connections') or []) or '—'}",
+                  f"- сповіщення: {json.dumps((z.get('notifications') or {}).get('channel'), ensure_ascii=False)}",
+                  f"- прив'язка до комп'ютера: {(z.get('bound_device') or {}).get('display_name') or '—'}; теки: {', '.join(ds.get('folders') or []) or '—'}",
+                  f"- постійна сесія: {z.get('persist_session')} ({z.get('persistent_session_id') or '—'})",
+                  f"- створено: {z.get('created_at')}; змінено: {z.get('updated_at')}", "", "## Промт", "", ds.get("prompt") or "(промту немає)"]
+        pysaty(md / f"{slug}__{z['id'][-6:]}.md", "\n".join(holova))
+
+
+def zibraty_infrastrukturu(znimok, staging, nedostupno):
+    teka = znimok / "infrastruktura"
+    for nazva in ("konektory.json",):
+        if (staging / nazva).exists():
+            (znimok / "konektory").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(staging / nazva, znimok / "konektory" / nazva)
+    if (staging / "repozytorii.json").exists():
+        (znimok / "github").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(staging / "repozytorii.json", znimok / "github" / "repozytorii.json")
+    # згадки тек і файлів Google Диска в усіх текстах знімка — щоб знати, які ресурси Диска потрібні
+    zghadky = {}
+    for p in sorted(znimok.rglob("*")):
+        if not p.is_file() or p.suffix not in (".md", ".json", ".txt", ".yml") or ".git" in p.parts or p.parts[-2:-1] == ("infrastruktura",):
+            continue
+        try:
+            tekst = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        for m in DYSK_ID.finditer(tekst):
+            ident = m.group(1) or m.group(2)
+            # ідентифікатор Диска: є цифра, велика й мала латинська літера (відсікає назви репозиторіїв і хеші)
+            if not (re.search(r"\d", ident) and re.search(r"[A-Z]", ident) and re.search(r"[a-z]", ident)):
+                continue
+            kontekst = tekst[max(0, m.start() - 80):m.end() + 10].replace("\n", " ")
+            zghadky.setdefault(ident, {"fails": set(), "kontekst": kontekst})["fails"].add(p.relative_to(znimok).as_posix())
+    riadky = ["# Google Диск: теки й файли, на які посилаються інструкція, документи, пам'ять, скіли й завдання", "",
+              f"Зібрано автоматично {sohodni()} (sdi_backup.py {VERSIIA}). Вміст Диска в знімок не входить — лише перелік,",
+              "щоб після втрати знати, що відновлювати. Посилання: https://drive.google.com/drive/folders/<id> або /file/d/<id>.", "",
+              "| id | де згадано | контекст |", "|---|---|---|"]
+    for ident, d in sorted(zghadky.items()):
+        riadky.append(f"| `{ident}` | {', '.join(sorted(d['fails']))[:300]} | {d['kontekst'][:160].replace('|', '/')} |")
+    pysaty(teka / "dysk_zghadky.md", "\n".join(riadky))
+    if (staging / "nedostupno.txt").exists():
+        nedostupno.extend(l.strip() for l in (staging / "nedostupno.txt").read_text(encoding="utf-8").splitlines() if l.strip())
+
+
+def zminy(stari, novi):
+    dodano = sorted(set(novi) - set(stari))
+    vydaleno = sorted(set(stari) - set(novi))
+    zmineno = sorted(k for k in set(stari) & set(novi) if stari[k] != novi[k])
+    return dodano, vydaleno, zmineno
+
+
+def zhrupuvaty(shliakhy):
+    rez = {}
+    for s in shliakhy:
+        rez.setdefault(s.split("/", 1)[0], []).append(s)
+    return rez
+
+
+def readme(znimok, manifest):
+    try:
+        tilo = SHABLON.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        tilo = "(шаблон shablon_vidnovlennia.md не знайдено поруч зі скриптом — див. SKILL.md скіла «sdi-backup»)\n"
+    k = manifest["kilkist"]
+    holova = [f"# Резервна копія проєкту «СДІ» — знімок {manifest['data']}", "",
+              "Автор: В'ячеслав Плескач. Зібрано скриптом `sdi_backup.py` " + VERSIIA + " (скіл «sdi-backup» плагіна sdi-tools).", "",
+              "| Що | Скільки |", "|---|---|",
+              f"| документи проєкту | {k['dokumenty']} |", f"| файли пам'яті | {k['pamiat']} |",
+              f"| скіли користувача (лише claude.ai) | {k['skily']} |", f"| плагіни | {k['plahiny']} |",
+              f"| заплановані завдання | {k['zavdannia']} |", f"| репозиторії в маніфесті GitHub | {k['repozytorii']} |", ""]
+    if manifest.get("nedostupno"):
+        holova += ["**Неповно в цьому знімку:**", ""] + [f"- {n}" for n in manifest["nedostupno"]] + [""]
+    return "\n".join(holova) + "\n" + tilo
+
+
+def cmd_zibraty(a):
+    znimok = pathlib.Path(a.znimok)
+    staging = pathlib.Path(a.staging)
+    if not staging.is_dir():
+        pomylka(f"немає проміжної теки {staging}")
+    znimok.mkdir(parents=True, exist_ok=True)
+    stari = fail_index(znimok)
+    nedostupno = []
+    zibraty_proekt(znimok, staging, a.dokumenty, nedostupno)
+    zibraty_pamiat(znimok, staging, nedostupno)
+    zibraty_skily(znimok, staging, a.skily, a.plahiny, nedostupno)
+    zibraty_zavdannia(znimok, staging, nedostupno)
+    if a.github:
+        gh_teka = znimok / "github"
+        stara = pathlib.Path(tempfile.mkdtemp(prefix="gh_staryi_"))
+        if gh_teka.exists():
+            shutil.copytree(gh_teka, stara / "g")
+            shutil.rmtree(gh_teka)
+        shutil.copytree(a.github, gh_teka)
+        zv = chytaty_json(gh_teka / "_zvit.json", {})
+        for r, d in (zv.get("repozytorii") or {}).items():
+            if not d.get("dostup"):
+                nazva = r.replace("/", "__")
+                if (stara / "g" / nazva / "manifest.json").exists():
+                    shutil.rmtree(gh_teka / nazva, ignore_errors=True)
+                    shutil.copytree(stara / "g" / nazva, gh_teka / nazva)
+                    nedostupno.append(f"GitHub {r}: немає доступу до API — лишено маніфест попереднього знімка")
+                else:
+                    nedostupno.append(f"GitHub {r}: немає доступу до API — маніфесту немає (підключити з правом запису)")
+        shutil.rmtree(stara, ignore_errors=True)
+    else:
+        nedostupno.append("маніфест GitHub не оновлено (без --github) — лишено попередній")
+    zibraty_infrastrukturu(znimok, staging, nedostupno)
+
+    def lich(shliakh, glob="*"):
+        p = znimok / shliakh
+        return sum(1 for x in p.rglob(glob) if x.is_file()) if p.exists() else 0
+    manifest = {
+        "data": sohodni(), "skrypt": VERSIIA,
+        "kilkist": {
+            "dokumenty": lich("proekt/dokumenty"),
+            "pamiat": lich("pamiat", "*.md"),
+            "skily": sum(1 for x in (znimok / "skily" / "korystuvacha").iterdir() if x.is_dir()) if (znimok / "skily" / "korystuvacha").exists() else 0,
+            "plahiny": len(chytaty_json(znimok / "skily" / "plahiny.json", [])),
+            "zavdannia": len(chytaty_json(znimok / "zavdannia" / "zavdannia.json", [])),
+            "repozytorii": sum(1 for x in (znimok / "github").iterdir() if x.is_dir()) if (znimok / "github").exists() else 0,
+        },
+        "nedostupno": nedostupno,
+    }
+    # README, MANIFEST, SHA256SUMS — наприкінці; ZMINY — різниця з попереднім станом без службових файлів
+    pysaty(znimok / "README_ВІДНОВЛЕННЯ.md", readme(znimok, manifest))
+    novi = fail_index(znimok)
+    for s in SLUZHBOVI:
+        stari.pop(s, None)
+        novi.pop(s, None)
+    dodano, vydaleno, zmineno = zminy(stari, novi)
+    manifest["zminy"] = {"dodano": len(dodano), "vydaleno": len(vydaleno), "zmineno": len(zmineno)}
+    riadky = [f"# Зміни знімка {manifest['data']} порівняно з попереднім", ""]
+    if not stari:
+        riadky.append("Перший знімок.")
+    else:
+        for nazva, spysok in (("Додано", dodano), ("Зникло", vydaleno), ("Змінено", zmineno)):
+            riadky.append(f"## {nazva}: {len(spysok)}")
+            for rozdil, fails in sorted(zhrupuvaty(spysok).items()):
+                riadky.append(f"- **{rozdil}** ({len(fails)}): " + ", ".join(f"`{f}`" for f in fails[:25]) + (" …" if len(fails) > 25 else ""))
+            riadky.append("")
+    if nedostupno:
+        riadky += ["## Неповно", ""] + [f"- {n}" for n in nedostupno]
+    pysaty(znimok / "ZMINY.md", "\n".join(riadky))
+    pysaty_json(znimok / "MANIFEST.json", manifest)
+    sumy = fail_index(znimok)
+    sumy.pop("SHA256SUMS.txt", None)
+    pysaty(znimok / "SHA256SUMS.txt", "".join(f"{h}  {f}\n" for f, h in sorted(sumy.items())))
+    print(json.dumps({"kilkist": manifest["kilkist"], "zminy": manifest["zminy"], "nedostupno": len(nedostupno)}, ensure_ascii=False))
+    for n in nedostupno:
+        print("  неповно: " + n)
+    return 1 if nedostupno and a.suvoro else 0
+
+
+# ---------------------------------------------------------------- bundli і vydannia
+
+def cmd_bundli(a):
+    out = pathlib.Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    rozmiry = {}
+    if a.github:
+        for m in pathlib.Path(a.github).glob("*/manifest.json"):
+            d = chytaty_json(m, {})
+            if d.get("info"):
+                rozmiry[d["repo"]] = d["info"].get("size", 0) / 1024  # МБ (GitHub дає КБ, оцінка стисненої історії)
+    repos = sorted(set(r.strip() for r in a.repos.split(",") if r.strip())) if a.repos else sorted(rozmiry)
+    rez = {"data": sohodni(), "limit_mb": a.limit_mb, "repozytorii": {}}
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="bundli_"))
+    try:
+        for r in repos:
+            mb = rozmiry.get(r)
+            nazva = r.replace("/", "__")
+            if mb is not None and mb > a.limit_mb:
+                rez["repozytorii"][r] = {"stan": "zavelykyi", "rozmir_mb_github": round(mb, 1),
+                                         "vidnovlennia": "дзеркало на NAS (nas_dzerkalo.py) або сам GitHub; bundle не робиться"}
+                print(f"{r}: {mb:.0f} МБ > {a.limit_mb} — пропущено (дзеркало NAS)")
+                continue
+            dz = tmp / (nazva + ".git")
+            kl = run(["git", "clone", "--mirror", "--quiet", f"https://github.com/{r}", str(dz)])
+            if kl.returncode != 0:
+                rez["repozytorii"][r] = {"stan": "pomylka", "pomylka": (kl.stderr.strip().splitlines() or ["?"])[-1][:300]}
+                print(f"{r}: помилка клонування")
+                continue
+            fail = out / f"{nazva}.bundle"
+            b = run(["git", "-C", str(dz), "bundle", "create", str(fail), "--all"])
+            v = run(["git", "bundle", "verify", str(fail)], cwd=str(dz)) if b.returncode == 0 else b
+            if b.returncode != 0 or v.returncode != 0:
+                rez["repozytorii"][r] = {"stan": "pomylka", "pomylka": ((b.stderr or v.stderr).strip().splitlines() or ["?"])[-1][:300]}
+                continue
+            golovy = run(["git", "-C", str(dz), "for-each-ref", "--format=%(refname) %(objectname)"]).stdout.split("\n")
+            rez["repozytorii"][r] = {"stan": "ok", "fail": fail.name, "rozmir": fail.stat().st_size, "sha256": sha256(fail),
+                                     "golovy": {l.split(" ")[0]: l.split(" ")[1] for l in golovy if l.strip()}}
+            shutil.rmtree(dz, ignore_errors=True)
+            print(f"{r}: {fail.stat().st_size / 1048576:.1f} МБ")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    pysaty_json(out / "bundli.json", rez)
+    pomylky = [r for r, d in rez["repozytorii"].items() if d["stan"] == "pomylka"]
+    if pomylky:
+        print("Помилки:", ", ".join(pomylky))
+    return 1 if pomylky else 0
+
+
+def cmd_vydannia(a):
+    teka = pathlib.Path(a.dir)
+    fails = sorted(str(p) for p in teka.glob("*.bundle")) + [str(teka / "bundli.json")]
+    tag = a.tag or ("bundli-" + sohodni()[:7])
+    isnuie = run(["gh", "release", "view", tag, "-R", a.repo]).returncode == 0
+    if isnuie:
+        r = run(["gh", "release", "upload", tag, "-R", a.repo, "--clobber", *fails])
+    else:
+        r = run(["gh", "release", "create", tag, "-R", a.repo, "--title", f"Git bundle репозиторіїв СДІ, {sohodni()}",
+                 "--notes", "Повні копії репозиторіїв з історією (git bundle --all). Відновлення — README_ВІДНОВЛЕННЯ.md, розд. 4.",
+                 *fails])
+    if r.returncode != 0:
+        pomylka("реліз не створено: " + (r.stderr.strip().splitlines() or ["?"])[-1], 1)
+    print(f"Реліз {tag}: {len(fails)} файлів")
+    # лишити останні N релізів bundli-*
+    spysok = gh(f"repos/{a.repo}/releases?per_page=100", paginate=True) or []
+    bundli = sorted((x["tag_name"] for x in spysok if x["tag_name"].startswith("bundli-")), reverse=True)
+    for staryi in bundli[a.lyshyty:]:
+        rr = run(["gh", "release", "delete", staryi, "-R", a.repo, "--yes", "--cleanup-tag"])
+        print(f"Видалено старий реліз {staryi}" if rr.returncode == 0 else f"Не видалено {staryi}: {rr.stderr.strip()[:200]}")
+    return 0
+
+
+# ---------------------------------------------------------------- zip
+
+def cmd_zip(a):
+    znimok = pathlib.Path(a.znimok)
+    out = pathlib.Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for p in sorted(znimok.rglob("*")):
+            rel = p.relative_to(znimok)
+            if p.is_file() and ".git" not in rel.parts:
+                info = zipfile.ZipInfo("sdi-backup/" + rel.as_posix(), date_time=(2026, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o644 << 16
+                z.writestr(info, p.read_bytes())
+    print(f"{out}: {out.stat().st_size / 1048576:.2f} МБ, sha256 {sha256(out)}")
+    return 0
+
+
+# ---------------------------------------------------------------- perevirka і porivniaty
+
+def zavantazhyty_znimok(dzherelo):
+    """Тека знімка або zip (з префіксом sdi-backup/) → тимчасова тека."""
+    p = pathlib.Path(dzherelo)
+    if p.is_dir():
+        return p, None
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="znimok_"))
+    with zipfile.ZipFile(p) as z:
+        for info in z.infolist():
+            rel = bezpechnyi_shliakh(info.filename)
+            if info.is_dir():
+                continue
+            cil = tmp / rel
+            cil.parent.mkdir(parents=True, exist_ok=True)
+            cil.write_bytes(z.read(info))
+    korin = tmp / "sdi-backup" if (tmp / "sdi-backup").is_dir() else tmp
+    return korin, tmp
+
+
+def cmd_perevirka(a):
+    znimok, tmp = zavantazhyty_znimok(a.znimok)
+    staging = pathlib.Path(a.staging) if a.staging else None
+    vtraty, zminy_, info = [], [], []
+    try:
+        # 1. цілісність самого знімка
+        sumy = znimok / "SHA256SUMS.txt"
+        if sumy.exists():
+            zipsovano = []
+            for l in sumy.read_text(encoding="utf-8").splitlines():
+                h, _, f = l.partition("  ")
+                p = znimok / f
+                if not p.exists() or sha256(p) != h:
+                    zipsovano.append(f)
+            info.append(f"Цілісність знімка: {'гаразд' if not zipsovano else 'пошкоджено ' + str(len(zipsovano)) + ' файл(ів): ' + ', '.join(zipsovano[:10])}")
+        if staging:
+            # 2. документи проєкту
+            proekt = chytaty_json(staging / "proekt.json")
+            if proekt:
+                buly = set(chytaty_json(znimok / "proekt" / "proekt.json", {}).get("dokumenty", []))
+                zhyvi = set(proekt.get("dokumenty", []))
+                vtraty += [f"документ проєкту зник: {d}" for d in sorted(buly - zhyvi)]
+                info += [f"новий документ проєкту: {d}" for d in sorted(zhyvi - buly)]
+                stara_instr = (znimok / "proekt" / "instruktsiia.md")
+                if stara_instr.exists() and stara_instr.read_text(encoding="utf-8").strip() != instruktsiia(staging, proekt).strip():
+                    zminy_.append("інструкція проєкту відрізняється від знімка")
+                if a.dokumenty:
+                    for d in sorted(zhyvi & buly):
+                        zhyvyi = pathlib.Path(a.dokumenty) / d.replace("/", "_")
+                        staryi = znimok / "proekt" / "dokumenty" / bezpechnyi_shliakh(d)
+                        if zhyvyi.exists() and staryi.exists():
+                            rizn = len(zhyvyi.read_bytes()) - len(staryi.read_bytes())
+                            if zhyvyi.read_bytes() != staryi.read_bytes():
+                                zminy_.append(f"документ змінено: {d} ({rizn:+d} байт)" + ("  ← став набагато меншим" if rizn < -0.3 * len(staryi.read_bytes()) else ""))
+            # 3. пам'ять
+            perelik = chytaty_json(staging / "pamiat_perelik.json")
+            if perelik is not None:
+                buly = {p["path"] for p in chytaty_json(znimok / "pamiat" / "_perelik.json", [])}
+                zhyvi = {p["path"] for p in perelik}
+                vtraty += [f"файл пам'яті зник: {p}" for p in sorted(buly - zhyvi)]
+                info += [f"новий файл пам'яті: {p}" for p in sorted(zhyvi - buly)]
+            # 4. завдання
+            zav = chytaty_json(staging / "zavdannia.json")
+            if zav is not None:
+                buly = {z["id"]: z for z in chytaty_json(znimok / "zavdannia" / "zavdannia.json", [])}
+                zhyvi = {z["id"]: z for z in zav}
+                for i in sorted(set(buly) - set(zhyvi)):
+                    z = buly[i]
+                    odnorazove = bool(z.get("run_once_at"))
+                    (info if odnorazove else vtraty).append(
+                        f"завдання зникло: «{z.get('name')}» ({i}){' — одноразове, могло спрацювати' if odnorazove else ''}")
+                for i in sorted(set(buly) & set(zhyvi)):
+                    s, n = buly[i], zhyvi[i]
+                    if s.get("enabled") and not n.get("enabled"):
+                        vtraty.append(f"завдання вимкнено: «{n.get('name')}» ({i})")
+                    if s.get("cron_expression") != n.get("cron_expression"):
+                        zminy_.append(f"розклад змінено: «{n.get('name')}»: {s.get('cron_expression')} → {n.get('cron_expression')}")
+                    if s.get("updated_at") != n.get("updated_at"):
+                        zminy_.append(f"завдання змінено після знімка: «{n.get('name')}» ({n.get('updated_at')})")
+                info += [f"нове завдання: «{zhyvi[i].get('name')}» ({i})" for i in sorted(set(zhyvi) - set(buly))]
+            # 5. скіли
+            if a.skily:
+                s = synced_teka(a.skily)
+                if s:
+                    buly = {p.name for p in (znimok / "skily" / "korystuvacha").iterdir() if p.is_dir()} if (znimok / "skily" / "korystuvacha").exists() else set()
+                    zhyvi = {p.name for p in s.iterdir() if p.is_dir() and not p.name.startswith('.') and p.name not in SKILY_ANTHROPIC and (p / 'SKILL.md').exists()}
+                    vtraty += [f"скіл користувача зник з claude.ai: {n} (відновлення: python3 -I sdi_backup.py skil {n} …)" for n in sorted(buly - zhyvi)]
+                    info += [f"новий скіл: {n}" for n in sorted(zhyvi - buly)]
+                    for n in sorted(buly & zhyvi):
+                        a_ = znimok / "skily" / "korystuvacha" / n / "SKILL.md"
+                        b_ = s / n / "SKILL.md"
+                        if a_.exists() and b_.exists() and a_.read_bytes() != b_.read_bytes():
+                            zminy_.append(f"скіл змінено після знімка: {n}")
+        # 6. GitHub
+        if a.github:
+            for m in sorted(pathlib.Path(a.github).glob("*/manifest.json")):
+                n = chytaty_json(m, {})
+                s = chytaty_json(znimok / "github" / m.parent.name / "manifest.json")
+                r = n.get("repo")
+                if s is None:
+                    info.append(f"новий репозиторій: {r}")
+                    continue
+                if "info" not in n:
+                    vtraty.append(f"репозиторій {r}: немає доступу або його видалено ({(n.get('pomylky') or {}).get('info', '?')})")
+                    continue
+                si, ni = s.get("info", {}), n["info"]
+                if si.get("visibility") != ni.get("visibility"):
+                    vtraty.append(f"репозиторій {r}: змінилася видимість {si.get('visibility')} → {ni.get('visibility')}")
+                for w in s.get("workflows", []):
+                    nw = next((x for x in n.get("workflows", []) if x["path"] == w["path"]), None)
+                    if nw is None:
+                        vtraty.append(f"{r}: зник процес Actions «{w['name']}» ({w['path']})")
+                    elif w["state"] == "active" and nw["state"] != "active":
+                        vtraty.append(f"{r}: процес «{w['name']}» вимкнено ({nw['state']})")
+                for sek in sorted(set(s.get("sekrety_nazvy", [])) - set(n.get("sekrety_nazvy", s.get("sekrety_nazvy", [])))):
+                    vtraty.append(f"{r}: зник секрет {sek}")
+                for rel in s.get("relizy", []):
+                    if not any(x["tag"] == rel["tag"] for x in n.get("relizy", [])):
+                        (info if re.match(r"^(p-|a-|bundli-|v\d|skil|dni-|ix-)", rel["tag"]) else vtraty).append(
+                            f"{r}: немає релізу {rel['tag']}")
+                sg, ng = s.get("gilky", {}), n.get("gilky", {})
+                for g, sha in sg.items():
+                    if g not in ng:
+                        vtraty.append(f"{r}: зникла гілка {g}")
+            buly = {p.name for p in (znimok / "github").iterdir() if p.is_dir()} if (znimok / "github").exists() else set()
+            zhyvi = {p.parent.name for p in pathlib.Path(a.github).glob("*/manifest.json")}
+            vtraty += [f"репозиторій не перевірено (немає в поточному маніфесті): {b.replace('__', '/')}" for b in sorted(buly - zhyvi)]
+        riadky = [f"# Перевірка: живий стан проти знімка {chytaty_json(znimok / 'MANIFEST.json', {}).get('data', '?')}", ""]
+        riadky += [f"## Втрати: {len(vtraty)}"] + [f"- {x}" for x in vtraty] + [""]
+        riadky += [f"## Зміни після знімка: {len(zminy_)}"] + [f"- {x}" for x in zminy_] + [""]
+        riadky += ["## Інше"] + [f"- {x}" for x in info]
+        tekst = "\n".join(riadky)
+        if a.md:
+            pysaty(a.md, tekst)
+        print(tekst)
+        return 1 if vtraty else 0
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cmd_porivniaty(a):
+    ka, ta = zavantazhyty_znimok(a.a)
+    kb, tb = zavantazhyty_znimok(a.b)
+    try:
+        ia, ib = fail_index(ka), fail_index(kb)
+        for s in SLUZHBOVI:
+            ia.pop(s, None)
+            ib.pop(s, None)
+        dodano, vydaleno, zmineno = zminy(ia, ib)
+        for nazva, spysok in (("Додано", dodano), ("Зникло", vydaleno), ("Змінено", zmineno)):
+            print(f"{nazva}: {len(spysok)}")
+            for f in spysok:
+                print("  " + f)
+        return 0
+    finally:
+        for t in (ta, tb):
+            if t:
+                shutil.rmtree(t, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- відновлення: скіл і завдання
+
+def cmd_skil(a):
+    znimok, tmp = zavantazhyty_znimok(a.znimok)
+    try:
+        teka = znimok / "skily" / "korystuvacha" / a.nazva
+        if not teka.is_dir():
+            teka = znimok / "skily" / "plahiny" / a.nazva
+        if not teka.is_dir():
+            pomylka(f"скіла {a.nazva} у знімку немає")
+        out = pathlib.Path(a.out or f"{a.nazva}.zip")
+        if any(not all(32 <= ord(c) < 127 for c in p.relative_to(teka.parent).as_posix()) for p in teka.rglob("*")):
+            pomylka("у шляхах скіла є символи не з ASCII — claude.ai такий ZIP не прийме; перейменуйте файли")
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for p in sorted(teka.rglob("*")):
+                if p.is_file():
+                    z.write(p, p.relative_to(teka.parent).as_posix())
+        print(f"{out}: Customize → Skills → Upload a skill (для плагіна — Customize → Plugins).")
+        return 0
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cmd_zavdannia(a):
+    znimok, tmp = zavantazhyty_znimok(a.znimok)
+    try:
+        vsi = chytaty_json(znimok / "zavdannia" / "zavdannia.json", [])
+        z = next((x for x in vsi if x["id"] == a.id or (x.get("name") or "").lower() == a.id.lower()), None)
+        if z is None:
+            pomylka(f"завдання {a.id} у знімку немає; є: " + "; ".join(f"{x['id']} «{x.get('name')}»" for x in vsi))
+        ds = z["derived_state"]
+        param = {"name": z.get("name"), "prompt": ds.get("prompt"), "initiation": "human_request"}
+        if z.get("cron_expression"):
+            param["cron_expression"] = z["cron_expression"]
+        if z.get("run_once_at"):
+            param["run_once_at"] = z["run_once_at"]
+        if (z.get("notifications") or {}).get("channel"):
+            param["notifications"] = z["notifications"]["channel"]
+        if ds.get("folders"):
+            param["requires_local_device"] = True
+            param["folders"] = ds["folders"]
+        print(json.dumps(param, ensure_ascii=False, indent=1))
+        print("\nПримітки: модель —", ds.get("model") or "типова", "; конектори —",
+              ", ".join(c["name"] for c in z.get("mcp_connections") or []) or "—",
+              "; репозиторії, у які завдання пише, підключити через add_repo в чаті ДО створення (завдання успадковує їх).",
+              file=sys.stderr)
+        return 0
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- main
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--versiia", action="version", version=VERSIIA)
+    sp = p.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("opys")
+    x = sp.add_parser("plan")
+    x.add_argument("--znimok", required=True)
+    x.add_argument("--pamiat-perelik")
+    x.add_argument("--zavdannia-perelik")
+    x.add_argument("--json", action="store_true")
+    x = sp.add_parser("rozibraty")
+    x.add_argument("dump", nargs="+", help="файли з блоками «=== <шлях або id> ===»")
+    x.add_argument("--kudy", required=True, help="тека: staging/pamiat або staging/zavdannia_prompty")
+    x.add_argument("--sufiks", default="", help="додати до назви (напр. .txt для промтів)")
+    x = sp.add_parser("github")
+    x.add_argument("--out", required=True)
+    x.add_argument("--repozytorii", help="staging/repozytorii.json (вивід list_repos)")
+    x.add_argument("--repos", help="owner/repo,owner/repo")
+    x = sp.add_parser("zibraty")
+    x.add_argument("--znimok", required=True)
+    x.add_argument("--staging", required=True)
+    x.add_argument("--dokumenty", help="тека з документами проєкту (напр. /mnt/project)")
+    x.add_argument("--skily", default="~/.claude/skills/synced")
+    x.add_argument("--plahiny", default="~/.claude/plugins/synced")
+    x.add_argument("--github", help="тека з виводом команди github")
+    x.add_argument("--suvoro", action="store_true", help="код 1, якщо щось неповно")
+    x = sp.add_parser("bundli")
+    x.add_argument("--out", required=True)
+    x.add_argument("--github", help="тека маніфесту (розміри репозиторіїв)")
+    x.add_argument("--repos")
+    x.add_argument("--limit-mb", type=float, default=200)
+    x = sp.add_parser("vydannia")
+    x.add_argument("--dir", required=True)
+    x.add_argument("--repo", default="viacheslavpleskach-cpu/sdi-backup")
+    x.add_argument("--tag")
+    x.add_argument("--lyshyty", type=int, default=3)
+    x = sp.add_parser("zip")
+    x.add_argument("--znimok", required=True)
+    x.add_argument("--out", required=True)
+    x = sp.add_parser("perevirka")
+    x.add_argument("--znimok", required=True)
+    x.add_argument("--staging")
+    x.add_argument("--dokumenty")
+    x.add_argument("--skily", default="~/.claude/skills/synced")
+    x.add_argument("--github")
+    x.add_argument("--md")
+    x = sp.add_parser("porivniaty")
+    x.add_argument("a")
+    x.add_argument("b")
+    x = sp.add_parser("skil")
+    x.add_argument("nazva")
+    x.add_argument("--znimok", required=True)
+    x.add_argument("--out")
+    x = sp.add_parser("zavdannia")
+    x.add_argument("id")
+    x.add_argument("--znimok", required=True)
+    a = p.parse_args(argv)
+    if a.cmd == "opys":
+        print(OPYS)
+        return 0
+    return {"rozibraty": cmd_rozibraty, "plan": cmd_plan, "github": cmd_github, "zibraty": cmd_zibraty, "bundli": cmd_bundli, "vydannia": cmd_vydannia,
+            "zip": cmd_zip, "perevirka": cmd_perevirka, "porivniaty": cmd_porivniaty, "skil": cmd_skil,
+            "zavdannia": cmd_zavdannia}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

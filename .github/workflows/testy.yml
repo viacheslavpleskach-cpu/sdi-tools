@@ -1,10 +1,10 @@
-# Офлайн-тести скриптів sdi-tools (без мережі): datagov.py (tests/test_datagov.py), spisok_poshuk.py (tests/test_spisok_poshuk.py).
+# Офлайн-тести скриптів sdi-tools (без мережі): datagov.py (tests/test_datagov.py), spisok_poshuk.py (tests/test_spisok_poshuk.py), sdi_backup.py (tests/test_sdi_backup.py, з 15.12.2026).
 # Автор: В'ячеслав Плескач. З 14.12.2026. Щотижневий запуск ловить і помилки, що залежать від дати (напр. рік ЄДРСР у січні).
 name: Тести sdi-tools
 on:
   push:
     branches: [main]
-    paths: ['datagov.py', 'spisok_poshuk.py', 'tests/**', '.github/workflows/testy.yml']
+    paths: ['datagov.py', 'spisok_poshuk.py', 'skills/sdi-backup/scripts/**', 'tests/**', '.github/workflows/testy.yml']
   pull_request:
   workflow_dispatch:
   schedule:

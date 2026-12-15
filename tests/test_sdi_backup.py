@@ -1,0 +1,182 @@
+"""Офлайн-тести sdi_backup.py (скіл «sdi-backup»): без мережі, gh і git-віддалених репозиторіїв.
+
+Автор: В'ячеслав Плескач. 15.12.2026.
+"""
+import contextlib
+import io
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+import zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "skills" / "sdi-backup" / "scripts"))
+import sdi_backup as sb  # noqa: E402
+
+
+def zapysaty(p, tekst):
+    p = pathlib.Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(tekst, encoding="utf-8")
+
+
+def tykho(fn, *args):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        kod = sb.main(list(args)) if fn is None else fn(*args)
+    return kod, buf.getvalue()
+
+
+class Seredovyshche(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = pathlib.Path(self.tmp.name)
+        self.znimok, self.st, self.docs = t / "znimok", t / "stage", t / "mnt_project"
+        self.skily, self.plahiny = t / "skills" / "acc", t / "plugins" / "acc"
+        zapysaty(self.st / "proekt.json", json.dumps({"nazva": "СДІ", "instruktsiia": "1. Правило.",
+                                                       "dokumenty": ["claude/Каталог.md", "claude/План.md"]}, ensure_ascii=False))
+        zapysaty(self.docs / "claude_Каталог.md", "# Каталог\nтека 1AbCdEfGhIjKlMnOpQrStUvWxYz012345 на Диску\n")
+        zapysaty(self.docs / "claude_План.md", "# План\n")
+        zapysaty(self.st / "pamiat_perelik.json", json.dumps([{"path": "/profile.md", "size": 10, "updated": "2026-12-11"},
+                                                              {"path": "/projects/u1/areas/a.md", "size": 5, "updated": "2026-12-14"}]))
+        zapysaty(self.st / "pamiat" / "profile.md", "- [stated] Name: Slava\n")
+        zapysaty(self.st / "pamiat" / "projects" / "u1" / "areas" / "a.md", "- a\n")
+        zapysaty(self.st / "zavdannia.json", json.dumps([
+            {"id": "trig_1", "name": "Сторож", "cron_expression": "13 21 * * *", "enabled": True, "updated_at": "2026-12-14",
+             "next_run_at": "x", "last_run": {"status": "ok"}, "derived_state": {"model": "m", "folders": []},
+             "mcp_connections": [{"name": "Google_Drive", "connector_uuid": "u", "url": ""}], "prompt_file": "zavdannia_prompty/trig_1.txt"},
+            {"id": "trig_2", "name": "Нагадування", "run_once_at": "2027-01-01", "enabled": True, "updated_at": "2026-12-10",
+             "derived_state": {}, "prompt_file": "zavdannia_prompty/trig_2.txt"}], ensure_ascii=False))
+        zapysaty(self.st / "zavdannia_prompty" / "trig_1.txt", "Перевір усе.\n")
+        zapysaty(self.st / "zavdannia_prompty" / "trig_2.txt", "Нагадай.\n")
+        zapysaty(self.skily / "vysnovok" / "SKILL.md", "---\nname: vysnovok\n---\nтекст\n")
+        zapysaty(self.skily / "docx" / "SKILL.md", "anthropic\n")
+        zapysaty(self.plahiny / "manifest.json", json.dumps({"plugins": [
+            {"name": "sdi-tools", "version": "0051", "marketplaceKind": "account_marketplace"},
+            {"name": "discovery", "version": "0001", "marketplaceKind": "account_marketplace"}]}))
+        zapysaty(self.plahiny / "discovery" / "skills" / "discovery" / "SKILL.md", "disc\n")
+        zapysaty(self.plahiny / "sdi-tools" / ".claude-plugin" / "plugin.json", json.dumps({"version": "1.27.0"}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def zibraty(self):
+        return tykho(None, "zibraty", "--znimok", str(self.znimok), "--staging", str(self.st), "--dokumenty", str(self.docs),
+                     "--skily", str(self.skily.parent), "--plahiny", str(self.plahiny.parent))
+
+
+class TestZnimok(Seredovyshche):
+    def test_zibraty_pershyi(self):
+        kod, vyvid = self.zibraty()
+        self.assertEqual(kod, 0)
+        z = self.znimok
+        self.assertEqual((z / "proekt" / "instruktsiia.md").read_text(encoding="utf-8").strip(), "1. Правило.")
+        self.assertTrue((z / "proekt" / "dokumenty" / "claude" / "Каталог.md").exists())
+        self.assertTrue((z / "pamiat" / "projects" / "u1" / "areas" / "a.md").exists())
+        self.assertTrue((z / "skily" / "korystuvacha" / "vysnovok" / "SKILL.md").exists())
+        self.assertFalse((z / "skily" / "korystuvacha" / "docx").exists(), "скіли Anthropic не копіюються")
+        self.assertTrue((z / "skily" / "plahiny" / "discovery").exists())
+        self.assertFalse((z / "skily" / "plahiny" / "sdi-tools").exists(), "плагін з репозиторію — лише версія")
+        zav = json.loads((z / "zavdannia" / "zavdannia.json").read_text(encoding="utf-8"))
+        self.assertEqual(zav[0]["derived_state"]["prompt"], "Перевір усе.")
+        self.assertNotIn("next_run_at", zav[0])
+        self.assertNotIn("last_run", zav[0])
+        self.assertIn("1AbCdEfGhIjKlMnOpQrStUvWxYz012345", (z / "infrastruktura" / "dysk_zghadky.md").read_text(encoding="utf-8"))
+        self.assertIn("Перший знімок", (z / "ZMINY.md").read_text(encoding="utf-8"))
+        # SHA256SUMS узгоджені
+        for riadok in (z / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+            h, _, f = riadok.partition("  ")
+            self.assertEqual(sb.sha256(z / f), h, f)
+
+    def test_plan_i_inkrement(self):
+        self.zibraty()
+        # друга сесія: змінився лише один файл пам'яті й одне завдання; вивантажено лише їх
+        perelik = json.loads((self.st / "pamiat_perelik.json").read_text())
+        perelik[1]["updated"] = "2026-12-15"
+        zapysaty(self.st / "pamiat_perelik.json", json.dumps(perelik))
+        zav = json.loads((self.st / "zavdannia.json").read_text())
+        zav[0]["updated_at"] = "2026-12-15"
+        zapysaty(self.st / "zavdannia.json", json.dumps(zav, ensure_ascii=False))
+        kod, vyvid = tykho(None, "plan", "--znimok", str(self.znimok), "--pamiat-perelik", str(self.st / "pamiat_perelik.json"),
+                           "--zavdannia-perelik", str(self.st / "zavdannia.json"), "--json")
+        plan = json.loads(vyvid)
+        self.assertEqual(plan, {"pamiat": ["/projects/u1/areas/a.md"], "zavdannia": ["trig_1"]})
+        # прибрати невивантажене: скрипт має взяти його з попереднього знімка
+        (self.st / "pamiat" / "profile.md").unlink()
+        (self.st / "zavdannia_prompty" / "trig_2.txt").unlink()
+        zapysaty(self.st / "pamiat" / "projects" / "u1" / "areas" / "a.md", "- a змінено\n")
+        kod, _ = self.zibraty()
+        self.assertTrue((self.znimok / "pamiat" / "profile.md").exists())
+        zav = {z["id"]: z for z in json.loads((self.znimok / "zavdannia" / "zavdannia.json").read_text(encoding="utf-8"))}
+        self.assertEqual(zav["trig_2"]["derived_state"]["prompt"], "Нагадай.")
+        zminy = (self.znimok / "ZMINY.md").read_text(encoding="utf-8")
+        self.assertIn("pamiat/projects/u1/areas/a.md", zminy)
+        self.assertIn("Зникло: 0", zminy)
+
+    def test_perevirka_vtraty(self):
+        self.zibraty()
+        # живий стан: зникло завдання з розкладом, документ і скіл
+        zav = json.loads((self.st / "zavdannia.json").read_text())
+        zapysaty(self.st / "zavdannia.json", json.dumps(zav[1:], ensure_ascii=False))
+        zapysaty(self.st / "proekt.json", json.dumps({"nazva": "СДІ", "instruktsiia": "1. Правило.", "dokumenty": ["claude/Каталог.md"]}))
+        import shutil
+        shutil.rmtree(self.skily / "vysnovok")
+        kod, vyvid = tykho(None, "perevirka", "--znimok", str(self.znimok), "--staging", str(self.st), "--dokumenty", str(self.docs),
+                           "--skily", str(self.skily.parent))
+        self.assertEqual(kod, 1)
+        self.assertIn("завдання зникло: «Сторож»", vyvid)
+        self.assertIn("документ проєкту зник: claude/План.md", vyvid)
+        self.assertIn("скіл користувача зник з claude.ai: vysnovok", vyvid)
+        self.assertIn("Цілісність знімка: гаразд", vyvid)
+
+    def test_perevirka_github(self):
+        self.zibraty()
+        stary = {"repo": "o/r", "info": {"visibility": "private"}, "workflows": [{"name": "Збірка", "path": ".github/workflows/z.yml", "state": "active"}],
+                 "sekrety_nazvy": ["TOKEN"], "relizy": [{"tag": "dzherela-iuropa", "assets": []}], "gilky": {"main": "a"}}
+        zapysaty(self.znimok / "github" / "o__r" / "manifest.json", json.dumps(stary))
+        novyi = dict(stary, workflows=[{"name": "Збірка", "path": ".github/workflows/z.yml", "state": "disabled_inactivity"}],
+                     sekrety_nazvy=[], relizy=[])
+        gh = pathlib.Path(self.tmp.name) / "gh"
+        zapysaty(gh / "o__r" / "manifest.json", json.dumps(novyi))
+        kod, vyvid = tykho(None, "perevirka", "--znimok", str(self.znimok), "--github", str(gh))
+        self.assertEqual(kod, 1)
+        self.assertIn("процес «Збірка» вимкнено", vyvid)
+        self.assertIn("зник секрет TOKEN", vyvid)
+        self.assertIn("немає релізу dzherela-iuropa", vyvid)
+
+    def test_zip_porivniaty_skil_zavdannia(self):
+        self.zibraty()
+        out = pathlib.Path(self.tmp.name) / "z.zip"
+        tykho(None, "zip", "--znimok", str(self.znimok), "--out", str(out))
+        with zipfile.ZipFile(out) as z:
+            self.assertIn("sdi-backup/proekt/instruktsiia.md", z.namelist())
+        kod, vyvid = tykho(None, "porivniaty", str(out), str(self.znimok))
+        self.assertIn("Змінено: 0", vyvid)
+        sk = pathlib.Path(self.tmp.name) / "vysnovok.zip"
+        tykho(None, "skil", "vysnovok", "--znimok", str(out), "--out", str(sk))
+        with zipfile.ZipFile(sk) as z:
+            self.assertEqual(z.namelist(), ["vysnovok/SKILL.md"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            sb.main(["zavdannia", "Сторож", "--znimok", str(self.znimok)])
+        param = json.loads(buf.getvalue().split("\n\n")[0])
+        self.assertEqual(param["cron_expression"], "13 21 * * *")
+        self.assertEqual(param["prompt"], "Перевір усе.")
+
+    def test_rozibraty(self):
+        dump = pathlib.Path(self.tmp.name) / "dump.txt"
+        zapysaty(dump, "=== /projects/u1/a.md ===\n[updated: 2026] [size: 1]\n---\nname: a\n---\n- рядок\n\n=== trig_9 ===\nПромт\nдругий рядок\n")
+        kud = pathlib.Path(self.tmp.name) / "out"
+        tykho(None, "rozibraty", str(dump), "--kudy", str(kud))
+        self.assertEqual((kud / "projects" / "u1" / "a.md").read_text(encoding="utf-8"), "---\nname: a\n---\n- рядок\n")
+        self.assertEqual((kud / "trig_9").read_text(encoding="utf-8"), "Промт\nдругий рядок\n")
+
+    def test_bezpechnyi_shliakh(self):
+        with self.assertRaises(ValueError):
+            sb.bezpechnyi_shliakh("/projects/../../etc/passwd")
+        self.assertEqual(sb.bezpechnyi_shliakh("/profile.md").as_posix(), "profile.md")
+
+
+if __name__ == "__main__":
+    unittest.main()
