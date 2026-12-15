@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.0.0 (15.12.2026). Лише стандартна бібліотека Python, git і gh.
+Автор: В'ячеслав Плескач. Версія 1.0.1 (15.12.2026). Лише стандартна бібліотека Python, git і gh.
 
 Що робить. Частину проєкту видно лише через інструменти Claude: інструкцію й документи проєкту,
 пам'ять, заплановані завдання, перелік скілів і плагінів. Claude складає їх у «проміжну теку»
@@ -41,7 +41,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSIIA = "1.0.0"
+VERSIIA = "1.0.1"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -244,7 +244,16 @@ def manifest_repo(povna_nazva, out):
         try:
             m[kliuch] = fn()
         except Exception as e:  # noqa: BLE001 — помилку записуємо в маніфест і йдемо далі
-            m["pomylky"][kliuch] = str(e)[:300]
+            tekst = str(e)
+            if "not permitted through this proxy" in tekst:
+                # шлях API закрито в середовищі сесії (секрети, змінні, Pages) — не збій репозиторію
+                m.setdefault("nedostupno_v_sesii", []).append(kliuch)
+            elif kliuch == "rulesets" and "Upgrade to GitHub Pro" in tekst:
+                m[kliuch] = []  # приватний репозиторій на плані Free: rulesets недоступні, тобто їх немає
+            elif kliuch == "zakhyst_gilky" and "Branch not found" in tekst:
+                m[kliuch] = None  # порожній репозиторій без гілки
+            else:
+                m["pomylky"][kliuch] = tekst[:300]
 
     sproba("info", lambda: {k: v for k, v in gh(f"repos/{povna_nazva}").items() if k in (
         "full_name", "private", "visibility", "description", "homepage", "default_branch", "size", "archived",
@@ -311,8 +320,9 @@ def cmd_github(a):
         if "info" not in m:
             bez_dostupu.append(r)
         pysaty_json(out / r.replace("/", "__") / "manifest.json", m)
-        zvit["repozytorii"][r] = {"dostup": "info" in m, "pomylky": sorted((m.get("pomylky") or {}).keys())}
-        print(f"{r}: {'гаразд' if 'info' in m and not m.get('pomylky') else ('частково' if 'info' in m else 'немає доступу')}")
+        zvit["repozytorii"][r] = {"dostup": "info" in m, "pomylky": sorted((m.get("pomylky") or {}).keys()),
+                                  "nedostupno_v_sesii": m.get("nedostupno_v_sesii", [])}
+        print(f"{r}: {'гаразд' if 'info' in m and not m.get('pomylky') else ('частково: ' + ', '.join(m['pomylky']) if 'info' in m else 'немає доступу')}")
     pysaty_json(out / "_zvit.json", zvit)
     if bez_dostupu:
         print("Без доступу (не підключено до сесії з правом запису — gh api відповідає 403):", ", ".join(bez_dostupu))
@@ -674,6 +684,11 @@ def cmd_bundli(a):
                 print(f"{r}: помилка клонування")
                 continue
             fail = out / f"{nazva}.bundle"
+            if not run(["git", "-C", str(dz), "for-each-ref"]).stdout.strip():
+                rez["repozytorii"][r] = {"stan": "porozhnii", "vidnovlennia": "порожній репозиторій — лише створити з тією самою назвою й видимістю"}
+                print(f"{r}: порожній — bundle не потрібен")
+                shutil.rmtree(dz, ignore_errors=True)
+                continue
             b = run(["git", "-C", str(dz), "bundle", "create", str(fail), "--all"])
             v = run(["git", "bundle", "verify", str(fail)], cwd=str(dz)) if b.returncode == 0 else b
             if b.returncode != 0 or v.returncode != 0:

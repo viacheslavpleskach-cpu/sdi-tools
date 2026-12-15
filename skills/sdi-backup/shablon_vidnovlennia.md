@@ -7,7 +7,7 @@
 | Важкі дані, які не зібрати знову | дзеркала всіх репозиторіїв з історією + релізи з `relizy` конфігурації (IUROPA) | NAS: `/Volume1/backup/github/<власник>/<репозиторій>.git` (скрипт `nas_dzerkalo.py`, cron SSSlawik) | щодня |
 | Відтворювані індекси | релізи edrsr-indeks, protokoly-indeks, cjeu-cellar, cjeu-indeks (крім dzherela-iuropa), codices-indeks, espl-hudoc, sdi-poshuk | не копіюються: збираються процесами Actions (Run workflow або `workflow_dispatch`, п. 3 інструкції) | — |
 
-Чого в копіях немає й бути не може: **значень секретів** (у маніфесті — лише назви; де взяти значення — `ruchne/sekrety.md`), налаштувань конекторів claude.ai, історії чатів (запасний шлях — claude.ai → Settings → Privacy → Export data), вмісту Google Диска (перелік тек — `infrastruktura/dysk_zghadky.md`), даних самого NAS поза дзеркалом (архів НПА NAS — `/Volume1/npa/`).
+Чого в копіях немає й бути не може: **значень секретів** (назв секретів і змінних Actions середовище сесії теж не віддає — перелік і де взяти значення веде власник у `ruchne/sekrety.md`), налаштувань конекторів claude.ai, історії чатів (запасний шлях — claude.ai → Settings → Privacy → Export data), вмісту Google Диска (перелік тек — `infrastruktura/dysk_zghadky.md`), даних самого NAS поза дзеркалом (архів НПА NAS — `/Volume1/npa/`).
 
 ## 2. З чого почати після збою
 
@@ -33,11 +33,11 @@
 - Плагіни: `skily/plahiny.json`. sdi-tools і edrsr-court-decisions — Customize → Plugins → додати джерело (репозиторій GitHub) → Check for updates; discovery — файли в `skily/plahiny/discovery/` (завантажити як плагін); youtube-transcriber — каталог Anthropic.
 
 ### 3.4. Репозиторії GitHub
-- Маніфест кожного: `github/<власник>__<репозиторій>/manifest.json` — видимість, гілка, HEAD, процеси Actions і їхній стан, назви секретів і змінних, Pages, rulesets, релізи з активами (розмір, digest). Копії процесів — `…/workflows/`.
+- Маніфест кожного: `github/<власник>__<репозиторій>/manifest.json` — видимість, гілки й теги з HEAD, процеси Actions і їхній стан, rulesets, безпека, релізи з активами (розмір, digest); назви секретів, змінні й Pages — якщо середовище їх віддало (інакше `nedostupno_v_sesii`, див. `ruchne/sekrety.md`). Копії процесів — `…/workflows/`.
 - Репозиторій зник чи зіпсований: створити порожній з тією самою назвою й видимістю, далі
   `git clone <bundle або дзеркало NAS> r && cd r && git remote set-url origin https://github.com/<власник>/<репозиторій> && git push origin --all && git push origin --tags`.
   Звідки брати: реліз `bundli-РРРР-ММ` sdi-backup (`git bundle verify` перед використанням) або дзеркало NAS (свіжіше, і для великих репозиторіїв — єдине). Примусовий push у наявний репозиторій — лише за окремим рішенням власника.
-- Після відновлення: увімкнути процеси, що мали `state: active` (Actions → Enable), Pages (`pages` у маніфесті), rulesets (за назвами), secret scanning (`bezpeka`), секрети (розд. 3.5), змінні (`zminni` — значення збережено).
+- Після відновлення: увімкнути процеси, що мали `state: active` (Actions → Enable), Pages (`pages` у маніфесті), rulesets (за назвами), secret scanning (`bezpeka`), секрети (розд. 3.5), змінні (`zminni`, якщо зібрано).
 - Індекси в релізах не відновлювати з копій — запустити процеси збірки (таблиця п. 3 інструкції проєкту). Виняток — `dzherela-iuropa` (cjeu-indeks): активи з NAS `_relizy/`.
 - Плагін sdi-tools / edrsr-tool після відновлення — Customize → Plugins → Check for updates.
 
