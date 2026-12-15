@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Дзеркало всіх репозиторіїв СДІ на NAS: повна історія git і вибрані релізи, які не зібрати знову.
 
-Автор: В'ячеслав Плескач. Версія 1.0.0 (15.12.2026). Лише стандартна бібліотека Python і git.
+Автор: В'ячеслав Плескач. Версія 1.1.0 (15.12.2026). Лише стандартна бібліотека Python і git.
 
 Навіщо. Частину даних заново не зібрати: щоденні знімки ДСА (spisok-sprav-arkhiv, stan-rozghliadu-arkhiv),
 архів редакцій НПА (npa-redaktsii, понад 2 ГБ), файли IUROPA (реліз dzherela-iuropa в cjeu-indeks).
@@ -18,7 +18,11 @@
               "prescient-dream": "/Volume1/npa/.token_dzerkalo_org"},  fine-grained токени лише на читання
                                                                         (Contents: Read, Metadata: Read; права 600)
    "relizy": {"viacheslavpleskach-cpu/cjeu-indeks": ["dzherela-iuropa"]},  релізи, активи яких копіювати
-   "propustyty": []}                                         репозиторії, які не дзеркалити
+   "propustyty": [],                                         репозиторії, які не дзеркалити
+   "bundli": {"lyshyty": 3}}                                 щомісячні git bundle --all усіх дзеркал у <teka>/_bundli/РРРР-ММ/
+                                                             (перший запуск місяця; лишаються N останніх місяців). Дзеркало
+                                                             повторює й руйнівні зміни (force-push, видалення гілок) —
+                                                             bundle місячної давнини від цього захищає
 Журнал — <teka>/_zhurnal.txt; стан — <teka>/_stan.json (дата, HEAD кожного репозиторію, розмір, помилки).
 Коди виходу: 0 — гаразд; 1 — частина репозиторіїв з помилкою; 2 — помилка конфігурації чи доступу.
 Без git на NAS — команда завершується з поясненням (git є в контейнері npa-nas; тоді запускати там із тими самими шляхами).
@@ -35,7 +39,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSIIA = "1.0.0"
+VERSIIA = "1.1.0"
 API = "https://api.github.com"
 
 
@@ -121,6 +125,41 @@ def relizy(povna, tegy, tok, teka, zh):
             zh(f"  реліз {teg}: {a['name']} ({a['size'] / 1048576:.1f} МБ)")
 
 
+def bundli_misiatsia(teka, k, zh):
+    """Щомісячні bundle всіх дзеркал: <teka>/_bundli/РРРР-ММ/<власник>__<репозиторій>.bundle + SHA256SUMS."""
+    nal = k.get("bundli")
+    if not nal:
+        return 0
+    korin = teka / "_bundli"
+    misiats = datetime.date.today().strftime("%Y-%m")
+    cil = korin / misiats
+    if (cil / "SHA256SUMS").exists():
+        return 0
+    tmp = korin / (misiats + ".chastkovo")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    pomylky, sumy = 0, []
+    for dz in sorted(teka.glob("*/*.git")):
+        nazva = f"{dz.parent.name}__{dz.name[:-4]}.bundle"
+        if not subprocess.run(["git", "for-each-ref"], cwd=str(dz), capture_output=True, text=True).stdout.strip():
+            continue  # порожній репозиторій
+        b = subprocess.run(["git", "bundle", "create", str(tmp / nazva), "--all"], cwd=str(dz), capture_output=True, text=True)
+        v = subprocess.run(["git", "bundle", "verify", "-q", str(tmp / nazva)], cwd=str(dz), capture_output=True, text=True) if b.returncode == 0 else b
+        if b.returncode != 0 or v.returncode != 0:
+            pomylky += 1
+            zh(f"bundle {nazva}: ПОМИЛКА {((b.stderr or v.stderr).strip().splitlines() or ['?'])[-1]}")
+            continue
+        h = subprocess.run(["sha256sum", nazva], cwd=str(tmp), capture_output=True, text=True).stdout.strip()
+        sumy.append(h)
+    (tmp / "SHA256SUMS").write_text("\n".join(sumy) + "\n", encoding="utf-8")
+    os.replace(tmp, cil)
+    zh(f"bundle {misiats}: {len(sumy)} файлів, {rozmir(cil) / 1048576:.0f} МБ, помилок {pomylky}")
+    for staryi in sorted((p for p in korin.iterdir() if p.is_dir() and len(p.name) == 7), reverse=True)[int(nal.get("lyshyty", 3)):]:
+        shutil.rmtree(staryi, ignore_errors=True)
+        zh(f"bundle {staryi.name}: видалено (лишається {nal.get('lyshyty', 3)} місяці)")
+    return pomylky
+
+
 def main():
     p = argparse.ArgumentParser(description="Дзеркало репозиторіїв СДІ на NAS")
     p.add_argument("--konfih", required=True)
@@ -168,6 +207,8 @@ def main():
                 pomylky += 1
                 stan["repozytorii"][r] = {"pomylka": str(e)[:300]}
                 zh(f"{r}: ПОМИЛКА {e}")
+    if not a.perevirka:
+        pomylky += bundli_misiatsia(teka, k, zh)
     stan["kinets"] = chas()
     stan["pomylok"] = pomylky
     if not a.perevirka:

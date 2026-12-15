@@ -5,7 +5,7 @@ description: "Резервна копія проєкту СДІ і віднов�
 
 # Резервна копія проєкту «СДІ» (sdi-backup)
 
-Версія плагіна sdi-tools: 1.27.1 (15.12.2026).
+Версія плагіна sdi-tools: 1.28.0 (15.12.2026).
 
 Автор: В'ячеслав Плескач. Скрипти — `scripts/sdi_backup.py` (знімок, маніфест GitHub, bundle, перевірка, відновлення скіла й завдання) і `scripts/nas_dzerkalo.py` (дзеркало на NAS), лише стандартна бібліотека Python, git і gh. Теку скіла названо в рядку «Base directory for this skill» — підставляй її замість `<тека скіла>`. Запуск — з `/home/claude`, через `python3 -I`, окремими командами. Формат проміжної теки — `python3 -I <тека скіла>/scripts/sdi_backup.py opys`.
 
@@ -16,15 +16,15 @@ description: "Резервна копія проєкту СДІ і віднов�
 | Шар | Де | Частота |
 |---|---|---|
 | знімок конфігурації (текст) | приватний `viacheslavpleskach-cpu/sdi-backup` (main; історія git = попередні знімки) + zip у теці Диска «СДІ — резервні копії» (id `1iZkUgI7B6DRJLFG7eONUireNijOgyCNV`, без доступу за посиланням; останні 8) | щонеділі |
-| git bundle репозиторіїв ≤ 200 МБ | реліз `bundli-РРРР-ММ` у sdi-backup (останні 3) | перша неділя місяця |
 | дзеркала всіх репозиторіїв + релізи, які не зібрати знову | NAS `/Volume1/backup/github/` (`nas_dzerkalo.py`, cron) | щодня |
+| git bundle усіх репозиторіїв (захист від force-push і видалень, які дзеркало повторює) | NAS `/Volume1/backup/github/_bundli/РРРР-ММ/` (останні 3 місяці) | перший запуск дзеркала в місяці |
 | індекси в релізах | не копіюються — збираються процесами Actions | — |
 
 Значень секретів ніде немає. Назви секретів і змінних Actions та налаштування Pages середовище сесії через `gh api` не віддає (проксі: «not permitted through this proxy») — у маніфесті вони позначені `nedostupno_v_sesii`, а перелік секретів і де взяти значення веде власник у `ruchne/sekrety.md` sdi-backup (скрипт `ruchne/` не змінює). Rulesets приватних репозиторіїв на плані Free недоступні — у маніфесті `[]`.
 
 ## Створення знімка
 
-**Дозволи.** Запис — лише в sdi-backup (знімок, реліз bundle) і в теку Диска «СДІ — резервні копії». Решта репозиторіїв — лише читання (клон, `gh api` GET). У чаті push у sdi-backup — після підтвердження за п. 2 інструкції проєкту; у запланованому завданні «Резервна копія СДІ» — без підтвердження (виняток п. 2 «в»). Для `gh api` репозиторії мають бути підключені до сесії: приватні — `add_repo` для читання, публічні — з правом запису (лише для API; інакше 403).
+**Дозволи.** Запис — лише в sdi-backup (знімок) і в теку Диска «СДІ — резервні копії». Решта репозиторіїв — лише читання (клон, `gh api` GET). У чаті push у sdi-backup — після підтвердження за п. 2 інструкції проєкту; у запланованому завданні «Резервна копія СДІ» — без підтвердження (виняток п. 2 «в»). Для `gh api` репозиторії мають бути підключені до сесії: приватні — `add_repo` для читання, публічні — з правом запису (лише для API; інакше 403).
 
 ### Крок 1. Попередній знімок
 ```bash
@@ -61,12 +61,8 @@ python3 -I $B zip --znimok /home/claude/sdi-backup --out /home/claude/SDI_znimok
 Перевірка перед комітом: `git diff --cached --stat` — лише теки знімка (`proekt pamiat skily zavdannia github konektory infrastruktura`) і службові файли; `git diff --cached --diff-filter=D --name-only` — видалення лише там, де щось справді зникло (назвати у звіті). Якщо «Зникло» в ZMINY.md більше 10 файлів — не комітити, а з'ясувати (найімовірніше, неповна проміжна тека).
 Zip — у теку Диска «СДІ — резервні копії» (`create_file`, `disableConversionToGoogleType: true`, файл-посилання `sha256:<хеш>:<шлях>`); лишити 8 найновіших `SDI_znimok_*.zip`, старші — `trash_file` (лише ті, що створив конектор).
 
-### Крок 5. Bundle (перша неділя місяця або на прохання)
-```bash
-python3 -I $B bundli --out /home/claude/bundli --github /home/claude/gh_manifest --limit-mb 200
-python3 -I $B vydannia --dir /home/claude/bundli --repo viacheslavpleskach-cpu/sdi-backup --lyshyty 3
-```
-Великі репозиторії (npa-redaktsii тощо) пропускаються з позначкою «zavelykyi» — їх тримає дзеркало NAS.
+### Крок 5. Bundle
+Щомісячні bundle робить NAS (`nas_dzerkalo.py` 1.1+, ключ `bundli` конфігурації). У сесіях Claude створювати релізи GitHub заборонено («Creating, editing, or deleting releases is not permitted for this session type», 15.12.2026), тож `bundli` і `vydannia` скрипта — для ручного запуску на ПК з `gh` або разової копії: `python3 -I $B bundli --out <тека> --github /home/claude/gh_manifest --limit-mb 200` (репозиторії понад ліміт — позначка «zavelykyi»). Обхідних шляхів (Диск, інші сховища) для bundle з сесії не шукати.
 
 ## Перевірка: що втрачено
 
@@ -86,7 +82,7 @@ python3 -I $B perevirka --znimok /home/claude/sdi-backup --staging $S --dokument
 Відновлювати лише те, що `perevirka` назвала втраченим; усе, що «змінено після знімка», не чіпати.
 
 ## Дзеркало на NAS
-`scripts/nas_dzerkalo.py` (1.0.0): для кожного власника з конфігурації бере перелік репозиторіїв через API (нові підхоплюються самі), робить `git clone --mirror` / `git remote update --prune`, `git fsck --connectivity-only`, копіює активи релізів зі списку `relizy`; журнал `_zhurnal.txt`, стан `_stan.json`. Токени — два fine-grained (власник viacheslavpleskach-cpu і організація prescient-dream), лише Contents: Read і Metadata: Read, файли з правами 600. Налаштування — `ruchne/nas.md` у sdi-backup.
+`scripts/nas_dzerkalo.py` (1.1.0): для кожного власника з конфігурації бере перелік репозиторіїв через API (нові підхоплюються самі), робить `git clone --mirror` / `git remote update --prune`, `git fsck --connectivity-only`, копіює активи релізів зі списку `relizy`, у перший запуск місяця — `git bundle --all` усіх дзеркал у `_bundli/РРРР-ММ/` з `SHA256SUMS` (лишає `bundli.lyshyty` місяців); журнал `_zhurnal.txt`, стан `_stan.json`. Токени — два fine-grained (власник viacheslavpleskach-cpu і організація prescient-dream), лише Contents: Read і Metadata: Read, файли з правами 600. Налаштування — `ruchne/nas.md` у sdi-backup.
 
 ## Обмеження
 - Знімок містить приватні дані (пам'ять, промти, назви приватних репозиторіїв): sdi-backup — лише приватний; тека Диска — без доступу за посиланням.
