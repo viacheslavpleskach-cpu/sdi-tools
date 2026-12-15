@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Звіт NAS у приватний sdi-backup: стан дзеркала й інших робіт NAS + копія налаштувань самого NAS.
 
-Автор: В'ячеслав Плескач. Версія 1.0.0 (15.12.2026). Лише стандартна бібліотека Python; git не потрібен
+Автор: В'ячеслав Плескач. Версія 1.1.0 (15.12.2026): запуск і в контейнері ("na_khosti": false) — цикл dzerkalo_tsykl.sh;
+1.0.0 (15.12.2026) — перша версія. Лише стандартна бібліотека Python; git не потрібен
 (коміт робиться через Git Data API GitHub), тож скрипт працює просто на хості NAS (там git немає).
 
 Навіщо.
@@ -12,7 +13,8 @@
    образи, Dockerfile і compose-файли, конфігурації скриптів, перелік файлів токенів (лише назва, права, дата —
    не вміст) → nas/konfihuratsiia/. Секрети маскуються; файли .token*, *.env, *.key, *.pem не копіюються ніколи.
 
-Запуск на NAS (cron SSSlawik, одразу після дзеркала, через «;» — щоб звіт пішов і тоді, коли дзеркало впало):
+Запуск на NAS: цикл dzerkalo_tsykl.sh у контейнері sdi-dzerkalo (--restart unless-stopped) щодня після дзеркала
+(cron користувача TOS стирає при перезавантаженні — 14.12.2026). Вручну:
   /usr/bin/python3 /Volume1/npa/github_zapusk/nas_zvit.py --konfih /Volume1/npa/github_zapusk/nas_zvit.json
   … --sukhyi <тека>   зібрати звіт у локальну теку, нічого не надсилати (перевірка перед першим запуском)
   … --perevirka        лише доступ токена до репозиторію
@@ -26,7 +28,9 @@
    "fajly": ["/Volume1/npa/github_zapusk/nas_dzerkalo.json", …],  конфігурації, що копіюються (до 200 КБ)
    "poshuk": {"teky": ["/Volume1/npa"], "glybyna": 3},             Dockerfile і compose-файли в цих теках
    "tokeny": ["/Volume1/npa/.*token*"],                            лише назва, права, власник, дата зміни
-   "docker": "/usr/bin/docker"}                                    необов'язково (інакше — пошук у PATH)
+   "docker": "/usr/bin/docker",                                    необов'язково (інакше — пошук у PATH)
+   "na_khosti": false,                                              у контейнері: crontab і /etc/os-release не збирати
+   "host": "TNAS"}                                                  назва NAS у звіті (у контейнері hostname — інший)
 Коди виходу: 0 — звіт надіслано (проблеми NAS — у самому звіті); 2 — помилка конфігурації, доступу чи API.
 """
 import argparse
@@ -48,7 +52,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSIIA = "1.0.0"
+VERSIIA = "1.1.0"
 API = "https://api.github.com"
 AVTOR = {"name": "В'ячеслав Плескач", "email": "viacheslavpleskach-cpu@users.noreply.github.com"}
 MAKS_FAIL = 200 * 1024
@@ -248,9 +252,9 @@ def fajly_konfihuratsii(k, compose, problemy):
     return rez
 
 
-def systema():
+def systema(na_khosti=True):
     rez = {"host": socket.gethostname(), "python": platform.python_version(), "yadro": platform.release()}
-    for f in ("/etc/os-release", "/etc/tos_version", "/etc/version"):
+    for f in ("/etc/os-release", "/etc/tos_version", "/etc/version") if na_khosti else ():
         if os.path.exists(f):
             try:
                 rez[os.path.basename(f)] = pathlib.Path(f).read_text(encoding="utf-8", errors="replace").strip()[:2000]
@@ -264,19 +268,22 @@ def systema():
 
 def zibraty(k):
     problemy = []
-    stan = {"versiia": VERSIIA, "chas": utc(), "host": socket.gethostname()}
+    na_khosti = k.get("na_khosti", True)
+    stan = {"versiia": VERSIIA, "chas": utc(), "host": k.get("host") or socket.gethostname(),
+            "zapusk": "khost" if na_khosti else "konteiner"}
     stan["dzerkalo"] = dzerkalo(k, problemy)
     stan["zhurnaly"] = zhurnaly(k, problemy)
     fajly = {}
-    kod, vyvid, pom = komanda(["crontab", "-l"])
-    if kod == 0:
-        fajly["crontab.txt"] = maskuvaty(vyvid)
-    else:
-        problemy.append(f"crontab -l: {(pom or 'код ' + str(kod)).strip()[:120]}")
+    if na_khosti:
+        kod, vyvid, pom = komanda(["crontab", "-l"])
+        if kod == 0:
+            fajly["crontab.txt"] = maskuvaty(vyvid)
+        elif "no crontab" not in (pom or ""):
+            problemy.append(f"crontab -l: {(pom or 'код ' + str(kod)).strip()[:120]}")
     dok, compose = docker(k, problemy)
     fajly["docker.json"] = json.dumps(dok, ensure_ascii=False, indent=1)
     fajly["tokeny.json"] = json.dumps(tokeny(k), ensure_ascii=False, indent=1)
-    fajly["systema.json"] = json.dumps(systema(), ensure_ascii=False, indent=1)
+    fajly["systema.json"] = json.dumps(systema(na_khosti), ensure_ascii=False, indent=1)
     fajly.update(fajly_konfihuratsii(k, compose, problemy))
     stan["konfihuratsiia"] = sorted(fajly)
     stan["problemy"] = problemy

@@ -236,6 +236,10 @@ class TestNasZvit(unittest.TestCase):
             self.assertNotIn("секрет", "".join(fajly.values()))
             self.assertIn(".token_x", fajly["tokeny.json"])  # лише назва, права, дата
             self.assertTrue(stan["chas"].endswith("+00:00"))
+            stan2, fajly2 = nz.zibraty(dict(k, na_khosti=False, host="TNAS"))
+            self.assertEqual((stan2["host"], stan2["zapusk"]), ("TNAS", "konteiner"))
+            self.assertNotIn("crontab.txt", fajly2)
+            self.assertFalse(any("crontab" in p for p in stan2["problemy"]))
 
 
     def test_nadislaty_povtor_i_vydalennia(self):
