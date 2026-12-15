@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.0.1 (15.12.2026). Лише стандартна бібліотека Python, git і gh.
+Автор: В'ячеслав Плескач. Версія 1.0.2 (15.12.2026): SHA256SUMS і ZMINY — лише розділи знімка (без ruchne/ і nas/). Лише стандартна бібліотека Python, git і gh.
 
 Що робить. Частину проєкту видно лише через інструменти Claude: інструкцію й документи проєкту,
 пам'ять, заплановані завдання, перелік скілів і плагінів. Claude складає їх у «проміжну теку»
@@ -41,7 +41,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSIIA = "1.0.1"
+VERSIIA = "1.0.2"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -354,6 +354,12 @@ def fail_index(korin):
     return rez
 
 
+def fail_index_znimka(korin):
+    """Лише файли знімка (розділи й службові): ruchne/ веде власник, nas/ — щоденний звіт NAS (nas_zvit.py);
+    їхні зміни між знімками не є пошкодженням і не мають потрапляти в ZMINY чи SHA256SUMS."""
+    return {f: h for f, h in fail_index(korin).items() if f.split("/", 1)[0] in ROZDILY or f in SLUZHBOVI}
+
+
 def instruktsiia(staging, proekt):
     """Текст інструкції: staging/instruktsiia.md (зручніше писати без екранування) або поле instruktsiia."""
     f = staging / "instruktsiia.md"
@@ -581,7 +587,7 @@ def cmd_zibraty(a):
     if not staging.is_dir():
         pomylka(f"немає проміжної теки {staging}")
     znimok.mkdir(parents=True, exist_ok=True)
-    stari = fail_index(znimok)
+    stari = fail_index_znimka(znimok)
     nedostupno = []
     zibraty_proekt(znimok, staging, a.dokumenty, nedostupno)
     zibraty_pamiat(znimok, staging, nedostupno)
@@ -626,7 +632,7 @@ def cmd_zibraty(a):
     }
     # README, MANIFEST, SHA256SUMS — наприкінці; ZMINY — різниця з попереднім станом без службових файлів
     pysaty(znimok / "README_ВІДНОВЛЕННЯ.md", readme(znimok, manifest))
-    novi = fail_index(znimok)
+    novi = fail_index_znimka(znimok)
     for s in SLUZHBOVI:
         stari.pop(s, None)
         novi.pop(s, None)
@@ -645,7 +651,7 @@ def cmd_zibraty(a):
         riadky += ["## Неповно", ""] + [f"- {n}" for n in nedostupno]
     pysaty(znimok / "ZMINY.md", "\n".join(riadky))
     pysaty_json(znimok / "MANIFEST.json", manifest)
-    sumy = fail_index(znimok)
+    sumy = fail_index_znimka(znimok)
     sumy.pop("SHA256SUMS.txt", None)
     pysaty(znimok / "SHA256SUMS.txt", "".join(f"{h}  {f}\n" for f, h in sorted(sumy.items())))
     print(json.dumps({"kilkist": manifest["kilkist"], "zminy": manifest["zminy"], "nedostupno": len(nedostupno)}, ensure_ascii=False))

@@ -5,9 +5,9 @@ description: "Резервна копія проєкту СДІ і віднов�
 
 # Резервна копія проєкту «СДІ» (sdi-backup)
 
-Версія плагіна sdi-tools: 1.28.3 (15.12.2026).
+Версія плагіна sdi-tools: 1.29.0 (15.12.2026).
 
-Автор: В'ячеслав Плескач. Скрипти — `scripts/sdi_backup.py` (знімок, маніфест GitHub, bundle, перевірка, відновлення скіла й завдання) і `scripts/nas_dzerkalo.py` (дзеркало на NAS), лише стандартна бібліотека Python, git і gh. Теку скіла названо в рядку «Base directory for this skill» — підставляй її замість `<тека скіла>`. Запуск — з `/home/claude`, через `python3 -I`, окремими командами. Формат проміжної теки — `python3 -I <тека скіла>/scripts/sdi_backup.py opys`.
+Автор: В'ячеслав Плескач. Скрипти — `scripts/sdi_backup.py` (знімок, маніфест GitHub, bundle, перевірка, відновлення скіла й завдання) `scripts/nas_dzerkalo.py` (дзеркало на NAS) і `scripts/nas_zvit.py` (щоденний звіт NAS у sdi-backup), лише стандартна бібліотека Python, git і gh. Теку скіла названо в рядку «Base directory for this skill» — підставляй її замість `<тека скіла>`. Запуск — з `/home/claude`, через `python3 -I`, окремими командами. Формат проміжної теки — `python3 -I <тека скіла>/scripts/sdi_backup.py opys`.
 
 Повний опис відновлення — `shablon_vidnovlennia.md` (він же розділи 1–4 `README_ВІДНОВЛЕННЯ.md` кожного знімка).
 
@@ -18,6 +18,7 @@ description: "Резервна копія проєкту СДІ і віднов�
 | знімок конфігурації (текст) | приватний `viacheslavpleskach-cpu/sdi-backup` (main; історія git = попередні знімки) + zip у теці Диска «СДІ — резервні копії» (id `1iZkUgI7B6DRJLFG7eONUireNijOgyCNV`, без доступу за посиланням; останні 8) | щонеділі |
 | дзеркала всіх репозиторіїв + релізи, які не зібрати знову | NAS `/Volume1/backup/github/` (`nas_dzerkalo.py`, cron) | щодня |
 | git bundle усіх репозиторіїв (захист від force-push і видалень, які дзеркало повторює) | NAS `/Volume1/backup/github/_bundli/РРРР-ММ/` (останні 3 місяці) | перший запуск дзеркала в місяці |
+| стан дзеркала й робіт NAS + копія налаштувань NAS (crontab, контейнери, Dockerfile, конфігурації; без секретів) | sdi-backup `nas/` (`nas_zvit.py`, cron NAS одразу після дзеркала) | щодня |
 | індекси в релізах | не копіюються — збираються процесами Actions | — |
 
 Значень секретів ніде немає. Назви секретів і змінних Actions та налаштування Pages середовище сесії через `gh api` не віддає (проксі: «not permitted through this proxy») — у маніфесті вони позначені `nedostupno_v_sesii`, а перелік секретів і де взяти значення веде власник у `ruchne/sekrety.md` sdi-backup (скрипт `ruchne/` не змінює). Rulesets приватних репозиторіїв на плані Free недоступні — у маніфесті `[]`.
@@ -82,7 +83,9 @@ python3 -I $B perevirka --znimok /home/claude/sdi-backup --staging $S --dokument
 Відновлювати лише те, що `perevirka` назвала втраченим; усе, що «змінено після знімка», не чіпати.
 
 ## Дзеркало на NAS
-`scripts/nas_dzerkalo.py` (1.1.0): для кожного власника з конфігурації бере перелік репозиторіїв через API (нові підхоплюються самі), робить `git clone --mirror` / `git remote update --prune`, `git fsck --connectivity-only`, копіює активи релізів зі списку `relizy`, у перший запуск місяця — `git bundle --all` усіх дзеркал у `_bundli/РРРР-ММ/` з `SHA256SUMS` (лишає `bundli.lyshyty` місяців); журнал `_zhurnal.txt`, стан `_stan.json`. Токени — два fine-grained (власник viacheslavpleskach-cpu і організація prescient-dream), лише Contents: Read і Metadata: Read, файли з правами 600. Налаштування — `ruchne/nas.md` у sdi-backup.
+`scripts/nas_dzerkalo.py` (1.1.0): для кожного власника з конфігурації бере перелік репозиторіїв через API (нові підхоплюються самі), робить `git clone --mirror` / `git remote update --prune`, `git fsck --connectivity-only`, копіює активи релізів зі списку `relizy`, у перший запуск місяця — `git bundle --all` усіх дзеркал у `_bundli/РРРР-ММ/` з `SHA256SUMS` (лишає `bundli.lyshyty` місяців); журнал `_zhurnal.txt`, стан `_stan.json`. Токени — два fine-grained (власник viacheslavpleskach-cpu і організація prescient-dream), лише Contents: Read і Metadata: Read, файли з правами 600. Налаштування — `ruchne/nas.md` у sdi-backup. На хості NAS git немає: дзеркало запускається в локальному образі `sdi-dzerkalo` (python:3.12-alpine + git) з теками `/Volume1/npa` і `/Volume1/backup` і `/etc/localtime`.
+
+`scripts/nas_zvit.py` (1.0.0, хост NAS, без git — коміт через Git Data API): одразу після дзеркала збирає `nas/stan.json` (час звіту; підсумок `_stan.json` дзеркала — коли завершився за mtime, помилки, fsck, bundle; журнали інших робіт NAS з порогами свіжості; список `problemy`) і `nas/konfihuratsiia/` (crontab, контейнери — образ, команда, теки, перезапуск, **без змінних середовища**; образи; Dockerfile і compose-файли; конфігурації з переліку `fajly`; файли токенів — лише назва, права, дата) і одним комітом без force кладе в sdi-backup (гілку зрушили — повтор). Секрети маскуються; файли `.token*`, `*.env`, `*.key`, `*.pem` не копіюються ніколи. Токен — окремий fine-grained, лише sdi-backup, Contents: Read and write. `--sukhyi <тека>` — зібрати локально без надсилання; `--perevirka` — доступ. Перевірка ззовні — `datagov.py` 1.3.0 (`nas-zvit`: звіт не давніший за 2 дні, `problemy` — у звіті «Стан джерел даних СДІ»). `nas/` і `ruchne/` знімок не чіпає і в `SHA256SUMS`/`ZMINY` не враховує (`sdi_backup.py` 1.0.2). Відновлення NAS — з `nas/konfihuratsiia/` і `ruchne/nas.md`.
 
 ## Обмеження
 - Знімок містить приватні дані (пам'ять, промти, назви приватних репозиторіїв): sdi-backup — лише приватний; тека Диска — без доступу за посиланням.

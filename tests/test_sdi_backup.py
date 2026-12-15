@@ -13,6 +13,7 @@ import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "skills" / "sdi-backup" / "scripts"))
 import sdi_backup as sb  # noqa: E402
+import nas_zvit as nz  # noqa: E402
 
 
 def zapysaty(p, tekst):
@@ -176,6 +177,101 @@ class TestZnimok(Seredovyshche):
         with self.assertRaises(ValueError):
             sb.bezpechnyi_shliakh("/projects/../../etc/passwd")
         self.assertEqual(sb.bezpechnyi_shliakh("/profile.md").as_posix(), "profile.md")
+
+
+class TestPozaZnimkom(Seredovyshche):
+    def test_ruchne_i_nas_ne_v_sumakh(self):
+        self.zibraty()
+        zapysaty(self.znimok / "ruchne" / "nas.md", "довідка власника\n")
+        zapysaty(self.znimok / "nas" / "stan.json", "{}\n")
+        self.zibraty()
+        sumy = (self.znimok / "SHA256SUMS.txt").read_text(encoding="utf-8")
+        self.assertNotIn("ruchne/", sumy)
+        self.assertNotIn("nas/", sumy)
+        self.assertNotIn("nas/stan.json", (self.znimok / "ZMINY.md").read_text(encoding="utf-8"))
+        zapysaty(self.znimok / "nas" / "stan.json", '{"chas": "2026-12-16"}\n')  # NAS оновив звіт між знімками
+        _, vyvid = tykho(None, "perevirka", "--znimok", str(self.znimok))
+        self.assertIn("Цілісність знімка: гаразд", vyvid)
+        self.assertTrue((self.znimok / "ruchne" / "nas.md").exists())
+
+
+class TestNasZvit(unittest.TestCase):
+    def test_maskuvannia(self):
+        t = nz.maskuvaty("TOKEN=ghp_abcdefghijklmnopqrstuvwx1234 x\n"
+                         '{"password": "s3cr3t!", "token": "/Volume1/npa/.token_x"}\n'
+                         "Authorization: Bearer abc.def\nhttps://user:pa55@host/x\napi_key: QWERTY12345")
+        for taiemne in ("abcdefghijklmnop", "s3cr3t", "abc.def", "pa55", "QWERTY"):
+            self.assertNotIn(taiemne, t)
+        self.assertIn('"/Volume1/npa/.token_x"', t)  # шлях до файлу токена — не секрет
+        self.assertTrue(nz.zaboroneno(".token_dzerkalo_user") and nz.zaboroneno("app.env") and not nz.zaboroneno("Dockerfile"))
+
+    def test_zibraty_sukhyi(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            dz = t / "github"
+            zapysaty(dz / "_stan.json", json.dumps({"versiia": "1.1.0", "pomylok": 1, "repozytorii": {
+                "o/a": {"head": "abc123", "rozmir_mb": 1.5, "fsck": "ok"}, "o/b": {"pomylka": "HTTP 403"}}}))
+            (dz / "_bundli" / "2026-12").mkdir(parents=True)
+            zapysaty(t / "npa" / "zhurnal.txt", "рядок 1\ntoken=ghp_abcdefghijklmnopqrstuvwx1234\n")
+            zapysaty(t / "npa" / "obraz" / "Dockerfile", "FROM python:3.12-alpine\n")
+            zapysaty(t / "npa" / ".token_x", "секрет")
+            zapysaty(t / "npa" / "kfg.json", '{"teka": "/x"}')
+            k = {"dzerkalo": {"teka": str(dz), "dniv": 2},
+                 "zhurnaly": [{"nazva": "НПА", "shliakh": str(t / "npa" / "zhurnal.txt"), "dniv": 1},
+                              {"nazva": "Немає", "shliakh": str(t / "nema.txt"), "dniv": 1}],
+                 "fajly": [str(t / "npa" / "kfg.json"), str(t / "npa" / ".token_x")],
+                 "poshuk": {"teky": [str(t / "npa")], "glybyna": 3}, "tokeny": [str(t / "npa" / ".token*")],
+                 "docker": str(t / "nema_dockera")}
+            stan, fajly = nz.zibraty(k)
+            self.assertEqual(stan["dzerkalo"]["repozytorii"], 2)
+            self.assertEqual(stan["dzerkalo"]["z_pomylkoiu"], ["o/b"])
+            self.assertEqual(stan["dzerkalo"]["bundli"], ["2026-12"])
+            self.assertTrue(any("помилок 1" in p for p in stan["problemy"]))
+            self.assertTrue(any("Немає" in p for p in stan["problemy"]))
+            self.assertNotIn("abcdefghijklmnop", json.dumps(stan, ensure_ascii=False))
+            imena = " ".join(fajly)
+            self.assertIn("Dockerfile", imena)
+            self.assertIn("kfg.json", imena)
+            self.assertNotIn(".token_x", imena)  # файл токена не копіюється навіть із переліку
+            self.assertNotIn("секрет", "".join(fajly.values()))
+            self.assertIn(".token_x", fajly["tokeny.json"])  # лише назва, права, дата
+            self.assertTrue(stan["chas"].endswith("+00:00"))
+
+
+    def test_nadislaty_povtor_i_vydalennia(self):
+        vyklyky, stan_ref = [], {"n": 0}
+
+        def falshyvyi(metod, shliakh, tok, dani=None):
+            vyklyky.append((metod, shliakh, dani))
+            if metod == "GET" and "/git/ref/" in shliakh:
+                return 200, {"object": {"sha": "b%d" % stan_ref["n"]}}
+            if metod == "GET" and "/git/commits/" in shliakh:
+                return 200, {"tree": {"sha": "t0"}}
+            if metod == "GET" and "/git/trees/" in shliakh:
+                return 200, {"tree": [{"path": "nas/stan.json", "type": "blob"}, {"path": "nas/konfihuratsiia/staryi.txt", "type": "blob"},
+                                      {"path": "MANIFEST.json", "type": "blob"}]}
+            if metod == "POST" and shliakh.endswith("/git/trees"):
+                return 201, {"sha": "t1"}
+            if metod == "POST" and shliakh.endswith("/git/commits"):
+                return 201, {"sha": "c%d" % stan_ref["n"]}
+            if metod == "PATCH":
+                stan_ref["n"] += 1
+                return (422, {"message": "not fast forward"}) if stan_ref["n"] == 1 else (200, {})
+            raise AssertionError(shliakh)
+        stary, nz.zapyt = nz.zapyt, falshyvyi
+        stary_son, nz.time.sleep = nz.time.sleep, lambda s: None
+        try:
+            sha, n, vyd = nz.nadislaty({"repo": "o/sdi-backup"}, "t", {"chas": "2026-12-16T03:20:00+00:00", "problemy": [],
+                                                                      "dzerkalo": {"repozytorii": 24, "pomylok": 0}},
+                                       {"crontab.txt": "17 3 * * * x\n"})
+        finally:
+            nz.zapyt, nz.time.sleep = stary, stary_son
+        self.assertEqual((sha, n, vyd), ("c1", 2, 1))
+        derevo = [d for m, s, d in vyklyky if m == "POST" and s.endswith("/git/trees")][-1]
+        shliakhy = {e["path"]: e for e in derevo["tree"]}
+        self.assertIsNone(shliakhy["nas/konfihuratsiia/staryi.txt"]["sha"])  # зниклий файл прибрано
+        self.assertNotIn("MANIFEST.json", shliakhy)  # поза nas/ нічого не чіпає
+        self.assertTrue(all(d["force"] is False for m, s, d in vyklyky if m == "PATCH"))
 
 
 if __name__ == "__main__":

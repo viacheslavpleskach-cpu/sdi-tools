@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""datagov.py 1.2.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
+"""datagov.py 1.3.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
 
-Автор: В'ячеслав Плескач. 1.2.0 (15.12.2026): у stan — свіжість резервної копії СДІ (приватний sdi-backup, дата знімка
+Автор: В'ячеслав Плескач. 1.3.0 (15.12.2026): у stan — щоденний звіт NAS (nas/stan.json у sdi-backup, nas_zvit.py):
+свіжість звіту (очікувано — не давніший за 2 дні) і проблеми, які повідомив NAS (дзеркало, журнали робіт NAS) — поле problemy.
+1.2.0 (15.12.2026): у stan — свіжість резервної копії СДІ (приватний sdi-backup, дата знімка
 з MANIFEST.json, очікувано — не давніше 8 днів; без доступу — «немає доступу»). 1.1.0 (14.12.2026): каталог сайту ДСА (opendata_data.php, усі набори ДСА — ≈875, на
 порталі лише ≈62) — у stan нові набори сайту ДСА з номером сторінки oddata/<N> і кількість наборів; каталог відповідає
 лише із заголовком Referer сторінки каталогу (без нього — «error code: lmlkhg», HTTP 200, 18 байт; з'ясовано 14.12.2026).
@@ -50,7 +52,7 @@ try:
 except Exception:  # pragma: no cover
     KYIV = timezone(timedelta(hours=2))
 
-VERSIIA = "1.2.0"
+VERSIIA = "1.3.0"
 UA = f"sdi-tools datagov.py/{VERSIIA} (+https://github.com/viacheslavpleskach-cpu/sdi-tools)"
 API = "https://data.gov.ua/api/3/action/"
 DSA_PASPORT = "https://dsa.court.gov.ua/open_data_json.php?json={}"
@@ -96,7 +98,8 @@ DSA = [
 
 # Репозиторії проєкту на GitHub (перевіряються через git, без GitHub API): ключ, назва, власник/репозиторій,
 # частота (днів), що читати: "meta" — meta.json індексу; "teg:<префікс>" — дата в назві найновішого тегу релізу;
-# "json:<шлях>:<поле>" — найпізніша і найраніша дата поля в JSON-файлі; "komit" — лише останній коміт.
+# "json:<шлях>:<поле>" — найпізніша і найраніша дата поля в JSON-файлі; "nas:<шлях>" — звіт NAS (поле chas і список
+# problemy, див. nas_zvit.py); "komit" — лише останній коміт.
 # Приватні — у чаті після add_repo для читання; без доступу рядок позначається «немає доступу», а не помилкою.
 GITHUB = [
     ("gh-edrsr-indeks", "Індекс ЄДРСР edrsr-indeks", "viacheslavpleskach-cpu/edrsr-indeks", 2, "meta"),
@@ -109,6 +112,8 @@ GITHUB = [
     ("gh-vpvs", "Дайджест і реєстр ВП ВС postanovi_VP-VS-monitoring", "viacheslavpleskach-cpu/postanovi_VP-VS-monitoring", 3, "komit"),
     # дата знімка з MANIFEST.json (не останній коміт: власник може правити ruchne/ між знімками); завдання — щонеділі
     ("gh-sdi-backup", "Резервна копія СДІ sdi-backup", "viacheslavpleskach-cpu/sdi-backup", 8, "json:MANIFEST.json:data"),
+    # щоденний звіт NAS (nas_zvit.py після дзеркала): зупинка NAS чи cron — звіт старіє; збої дзеркала й робіт — problemy
+    ("nas-zvit", "NAS: дзеркало репозиторіїв і роботи NAS", "viacheslavpleskach-cpu/sdi-backup", 2, "nas:nas/stan.json"),
 ]
 
 
@@ -405,6 +410,21 @@ def perevir_github(kliuch, nazva, repo, chastota, shcho, tymchasova):
             if daty:
                 z["dani_na"] = daty[-1].isoformat()
                 opys.append(f"{len(daty)} записів перевірено {_kyiv(daty[0], False)}–{_kyiv(daty[-1], False)}")
+        elif shcho.startswith("nas:"):
+            try:
+                s = json.loads(_git_fail(teka, shcho[4:]))
+            except RuntimeError:
+                raise RuntimeError(f"NAS ще не надсилав звіту (немає {shcho[4:]}) — налаштування за ruchne/nas.md") from None
+            z["dani_na"] = s.get("chas")
+            d = s.get("dzerkalo") or {}
+            if d.get("repozytorii") is not None:
+                opys.append(f"дзеркало: {d['repozytorii']} репозиторіїв, {d.get('rozmir_mb', '?')} МБ, "
+                            f"останній запуск {_kyiv(_utc(d.get('kinets')))}, bundle {', '.join(d.get('bundli', [])[-1:]) or '—'}")
+            opys.append(f"звіт NAS {_kyiv(_utc(s.get('chas')))}")
+            if s.get("problemy"):
+                z["problemy"] = [str(x)[:200] for x in s["problemy"]][:10]
+            if not z.get("dani_na"):
+                raise RuntimeError(f"у {shcho[4:]} немає поля chas")
         if not z.get("dani_na"):
             z["dani_na"] = z["komit"]
         opys.append(f"коміт {_kyiv(komit)}: {tema[:60]}")
@@ -597,6 +617,8 @@ def zvit_md(r, dniv):
             uvaha.append(f"дані {z['zastarilo_dniv']} дн. тому (очікувано — не давніші за {z['chastota']} дн.)")
         if z.get("poperedzhennia"):
             uvaha.append(z["poperedzhennia"])
+        if z.get("problemy"):
+            uvaha.append("NAS повідомляє: " + "; ".join(z["problemy"])[:300])
         if z.get("vidstavannia_god") is not None and z["vidstavannia_god"] > 12:
             uvaha.append(f"портал відстає від ДСА на {z['vidstavannia_god']} год")
         shcho = z.get("resurs") or ""

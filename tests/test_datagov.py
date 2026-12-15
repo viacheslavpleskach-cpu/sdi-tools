@@ -198,5 +198,20 @@ class TestResevnaKopiia(unittest.TestCase):
         self.assertEqual(z[0][4], "json:MANIFEST.json:data")
 
 
+class TestZvitNas(unittest.TestCase):
+    def test_nas_u_pereliku(self):
+        z = [g for g in datagov.GITHUB if g[0] == "nas-zvit"]
+        self.assertEqual(len(z), 1)
+        self.assertEqual(z[0][2], "viacheslavpleskach-cpu/sdi-backup")
+        self.assertEqual(z[0][3], 2)
+        self.assertEqual(z[0][4], "nas:nas/stan.json")
+
+    def test_problemy_u_zviti(self):
+        r = {"perevireno": "2026-12-21T09:42:00+00:00", "versiia": datagov.VERSIIA, "poperednii": None, "nove": [], "onovleno": [],
+             "org": [], "dzherela": [{"kliuch": "nas-zvit", "nazva": "NAS", "dzherelo": "GitHub", "id": "x", "dani_na": "2026-12-21T03:20:00+00:00",
+                                      "resurs": "звіт NAS", "zmina": "оновлено", "problemy": ["дзеркало: помилок 1 (o/b)"]}]}
+        self.assertIn("NAS повідомляє: дзеркало: помилок 1", datagov.zvit_md(r, 7))
+
+
 if __name__ == "__main__":
     unittest.main()

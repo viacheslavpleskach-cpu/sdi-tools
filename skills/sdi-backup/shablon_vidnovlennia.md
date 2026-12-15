@@ -5,6 +5,7 @@
 | Знімок конфігурації | інструкція й документи проєкту, пам'ять, скіли користувача, плагін discovery, заплановані завдання з промтами, маніфест GitHub, згадки Диска | приватний репозиторій `viacheslavpleskach-cpu/sdi-backup` (гілка main; історія git — усі попередні знімки) і zip `SDI_znimok_РРРР-ММ-ДД.zip` у теці Диска «СДІ — резервні копії» (id 1iZkUgI7B6DRJLFG7eONUireNijOgyCNV; останні 8) | щонеділі |
 | Код, історія і дані, які не зібрати знову | дзеркала всіх репозиторіїв з історією + релізи з `relizy` конфігурації (IUROPA) | NAS: `/Volume1/backup/github/<власник>/<репозиторій>.git` (скрипт `nas_dzerkalo.py`, cron SSSlawik) | щодня |
 | Місячні знімки історії | `git bundle --all` усіх дзеркал (захист від force-push і видалень, які дзеркало повторює) | NAS: `/Volume1/backup/github/_bundli/РРРР-ММ/` (останні 3) | перший запуск місяця |
+| Налаштування й стан NAS | crontab, контейнери, образи, Dockerfile і compose, конфігурації скриптів, файли токенів (лише назви), стан дзеркала й журналів | sdi-backup `nas/` (`nas_zvit.py`, без секретів) | щодня |
 | Відтворювані індекси | релізи edrsr-indeks, protokoly-indeks, cjeu-cellar, cjeu-indeks (крім dzherela-iuropa), codices-indeks, espl-hudoc, sdi-poshuk | не копіюються: збираються процесами Actions (Run workflow або `workflow_dispatch`, п. 3 інструкції) | — |
 
 Чого в копіях немає й бути не може: **значень секретів** (назв секретів і змінних Actions середовище сесії теж не віддає — перелік і де взяти значення веде власник у `ruchne/sekrety.md`), налаштувань конекторів claude.ai, історії чатів (запасний шлях — claude.ai → Settings → Privacy → Export data), вмісту Google Диска (перелік тек — `infrastruktura/dysk_zghadky.md`), даних самого NAS поза дзеркалом (архів НПА NAS — `/Volume1/npa/`).
@@ -51,10 +52,10 @@
 - Ідентифікатори нових завдань відрізнятимуться — оновити «Реєстр_запланованих_завдань.md» і промти, що посилаються на id.
 
 ### 3.7. NAS
-`ruchne/nas.md` — cron, скрипти, токени, контейнери. Копії скриптів NAS — у npa-vkhid (`nas/`) і sdi-tools (`skills/sdi-backup/scripts/nas_dzerkalo.py`).
+`ruchne/nas.md` — порядок налаштування, токени, cron. Що саме стояло на NAS востаннє — `nas/konfihuratsiia/` (crontab, `docker.json` — контейнери з теками й командами, Dockerfile і compose, конфігурації скриптів, `tokeny.json` — які файли токенів були, без вмісту) і `nas/stan.json` (дата останнього звіту — коли NAS востаннє працював). Копії скриптів NAS — у npa-vkhid (`nas/`) і sdi-tools (`skills/sdi-backup/scripts/nas_dzerkalo.py`, `nas_zvit.py`). Значення токенів — створити наново (`ruchne/sekrety.md`).
 
 ## 4. Перевірка копії (без відновлення)
 - `sha256sum -c SHA256SUMS.txt` у корені знімка — цілісність файлів.
 - NAS: `cd _bundli/РРРР-ММ && sha256sum -c SHA256SUMS`; `git bundle verify <файл>.bundle`.
-- NAS: `_stan.json` — дата, HEAD і `fsck` кожного дзеркала.
+- NAS: `_stan.json` — дата, HEAD і `fsck` кожного дзеркала; ззовні — `nas/stan.json` у цьому репозиторії (дата звіту й `problemy`).
 - Пробне відновлення раз на квартал: один скіл (`skil`) і один репозиторій з bundle в тимчасову теку; достатньо звіту в чаті.
