@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """Інструменти для перенесення олівцевих правок літературного редактора в DOCX
-у режимі рецензування (tracked changes). Версія 3 (01.11.2026).
+у режимі рецензування (tracked changes). Версія 3.1 (16.12.2026).
 
 Робоча тека — поточна (cwd). Очікувані файли: orig.docx, scan.pdf, edits.py.
 
   python3 pravky_tools.py scan              # scan.pdf → pg/ (200 dpi), half/ (напівсторінки 1550 px), grid/ (огляд 8 стор.)
-  python3 pravky_tools.py zoom P y0 y1 [x0 x1] [rot]   # фрагмент сторінки P → z.png (частки 0..1; rot = 90/-90/180)
+  python3 pravky_tools.py zoom P y0 y1 [x0 x1] [rot] [out.png]   # фрагмент сторінки P → z.png (частки 0..1; rot = 90/-90/180)
   python3 pravky_tools.py index             # orig.docx → u/ + paras.txt («[індекс] текст», {курсив})
   python3 pravky_tools.py build             # правки з edits.py → unpacked/word/document.xml
   python3 pravky_tools.py comments          # коментарі з edits.COMMENTS
@@ -15,6 +15,10 @@
   python3 pravky_tools.py all out.docx      # build + comments + pack + validate + check
 
 Великий документ (800+ абзаців, сотні правок) збирається 2–4 хв — запускати у фоні.
+Великий скан (понад ~50 сторінок) — паралельними агентами: pravky_veliki.py (сторінки, поділ, зведення).
+
+3.1 (16.12.2026): правка не може захопити фрагмент через уже внесену правку (tracked-фрагмент — бар'єр;
+раніше заміна «через» ins/del стирала текст між ними); zoom і scan — для сканів понад 99 сторінок (p-NNN.png).
 """
 import html, os, re, shutil, subprocess, sys, zipfile
 
@@ -103,9 +107,13 @@ class Doc:
             for pi in rng:
                 pm = paras[pi]; ptxt = pm.group(0)
                 marked = [(mm.start(), mm.end()) for mm in TRACKED_RE.finditer(ptxt)]
-                runs = []
+                runs, last_mark = [], None
                 for rm in RUN_RE.finditer(ptxt):
-                    if any(a <= rm.start() < b for a, b in marked): continue
+                    mk = next((ab for ab in marked if ab[0] <= rm.start() < ab[1]), None)
+                    if mk is not None:   # tracked-фрагмент — бар'єр: збіг через нього неможливий
+                        if mk != last_mark:
+                            runs.append([rm.start(), rm.end(), '', '\x00', False, False]); last_mark = mk
+                        continue
                     r = rm.group(0); tm = T_RE.search(r)
                     cx = bool(COMPLEX.search(r)) or len(T_RE.findall(r)) > 1
                     runs.append([rm.start(), rm.end(), r, tm.group(1) if tm else '', '<w:i/>' in r, tm is not None and not cx])
@@ -151,8 +159,9 @@ def cmd_scan():
     for dname in ('pg', 'half', 'grid'): os.makedirs(dname, exist_ok=True)
     subprocess.run(['pdftoppm', '-r', '200', '-png', 'scan.pdf', 'pg/p'], check=True)
     fs = sorted(glob.glob('pg/p-*.png'))
+    w = 3 if len(fs) > 99 else 2
     for f in fs:
-        n = re.search(r'-(\d+)\.png$', f).group(1).zfill(2)
+        n = re.search(r'-(\d+)\.png$', f).group(1).zfill(w)
         if not f.endswith(f'p-{n}.png'): os.rename(f, f'pg/p-{n}.png'); f = f'pg/p-{n}.png'
         im = Image.open(f); W, H = im.size
         for k, (a, b) in enumerate([(0, 0.52), (0.48, 1)]):
@@ -167,14 +176,23 @@ def cmd_scan():
     print('сторінок:', len(fs))
 
 
-def cmd_zoom(pg, y0, y1, x0='0', x1='1', rot='0'):
+def page_png(pg):
+    """Файл сторінки скану: pdftoppm дає p-01.png або p-001.png залежно від кількості сторінок."""
+    import glob
+    for w in (2, 3, 4):
+        f = f'pg/p-{int(pg):0{w}d}.png'
+        if os.path.exists(f): return f
+    raise SystemExit(f'немає сторінки {pg} у pg/ (є: {", ".join(sorted(glob.glob("pg/p-*.png"))[:3])} …)')
+
+
+def cmd_zoom(pg, y0, y1, x0='0', x1='1', rot='0', out='z.png'):
     from PIL import Image
-    im = Image.open(f'pg/p-{int(pg):02d}.png'); W, H = im.size
+    im = Image.open(page_png(pg)); W, H = im.size
     c = im.crop((int(W * float(x0)), int(H * float(y0)), int(W * float(x1)), int(H * float(y1))))
     if int(rot): c = c.rotate(int(rot), expand=True)
     s = 1550 / c.width
-    c.resize((int(c.width * s), int(c.height * s))).save('z.png')
-    print('z.png')
+    c.resize((int(c.width * s), int(c.height * s))).save(out)
+    print(out)
 
 
 def cmd_index():
@@ -203,8 +221,8 @@ def cmd_build():
     d = Doc(xml)
     st = {'n': 0, 'fails': []}
 
-    def ptext(pi):   # текст без tracked-фрагментів (ні ins, ні del)
-        return ''.join(T_RE.findall(TRACKED_RE.sub('', d.paras()[pi].group(0))))
+    def ptext(pi):   # текст без tracked-фрагментів (ні ins, ні del); на їхньому місці — бар'єр \x00
+        return ''.join(T_RE.findall(TRACKED_RE.sub('<w:t>\x00</w:t>', d.paras()[pi].group(0))))
 
     def atext(pi):   # текст «прийняти все»
         x = re.sub(r'<w:del(?:\s[^>]*)?>.*?</w:del>', '', d.paras()[pi].group(0), flags=re.S)
@@ -241,6 +259,7 @@ def cmd_build():
         t = ptext(pi).rstrip(); k = 6
         while t.count(t[-k:]) > 1 and k < len(t): k += 2
         old = t[-k:]; new = fn(old)
+        if '\x00' in old: st['fails'].append(f'[{pi}] кінцівка перетинає наявну правку'); return
         if new != old:
             try: st['n'] += d.replace(old, new, expect=1, para=pi, skip_italic=False)
             except AssertionError as e: st['fails'].append(f'[{pi}] кінцівка {e}')
@@ -262,6 +281,7 @@ def cmd_build():
     # 4) абзаци з крапками («…..», «<...>») → «<…>»
     for pi in getattr(ed, 'ELLIPSIS', []):
         t = ptext(pi).strip()
+        if '\x00' in t: st['fails'].append(f'[{pi}] <…> абзац уже має правки'); continue
         try: st['n'] += d.replace(t, '&lt;…&gt;', expect=1, para=pi, skip_italic=False)
         except AssertionError as e: st['fails'].append(f'[{pi}] <…> {e}')
     # 5) довільний гачок для специфічних системних правил документа
