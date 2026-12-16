@@ -1,6 +1,6 @@
 {
   "name": "sdi-tools",
-  "description": "Скіли проєкту СДІ зі скриптами: sdi-tools, npa-redaktsii, praktyka-vs-lpd, praktyka-espl, praktyka-codices, sdi-backup",
+  "description": "Скіли проєкту СДІ зі скриптами: sdi-tools, npa-redaktsii, praktyka-vs-lpd, praktyka-espl, praktyka-codices, praktyka-cjeu, sdi-backup",
   "owner": {
     "name": "В'ячеслав Плескач"
   },
@@ -8,7 +8,7 @@
     {
       "name": "sdi-tools",
       "source": "./",
-      "description": "Шість скілів проєкту СДІ зі скриптами: sdi-tools (скрипти, шаблони DOCX і довідкові CSV репозиторію sdi-tools), npa-redaktsii (тексти НПА України та їхні редакції на дату), praktyka-vs-lpd (практика Верховного Суду з бази lpd.court.gov.ua), praktyka-espl (практика ЄСПЛ з HUDOC і HUDOC-EXEC), praktyka-codices (практика конституційних судів з CODICES) і sdi-backup (резервна копія проєкту і відновлення з неї)."
+      "description": "Сім скілів проєкту СДІ зі скриптами: sdi-tools (скрипти, шаблони DOCX і довідкові CSV репозиторію sdi-tools), npa-redaktsii (тексти НПА України та їхні редакції на дату), praktyka-vs-lpd (практика Верховного Суду з бази lpd.court.gov.ua), praktyka-espl (практика ЄСПЛ з HUDOC і HUDOC-EXEC), praktyka-codices (практика конституційних судів з CODICES), praktyka-cjeu (практика Суду ЄС і Загального суду з CELLAR) і sdi-backup (резервна копія проєкту і відновлення з неї)."
     }
   ]
 }
