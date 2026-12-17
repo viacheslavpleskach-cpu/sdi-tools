@@ -4,7 +4,7 @@ name: Тести sdi-tools
 on:
   push:
     branches: [main]
-    paths: ['datagov.py', 'spisok_poshuk.py', 'pravky_tools.py', 'pravky_veliki.py', 'skills/sdi-backup/scripts/**', 'tests/**', '.github/workflows/testy.yml']
+    paths: ['datagov.py', 'spisok_poshuk.py', 'pravky_tools.py', 'pravky_veliki.py', 'ua_sait.py', 'skills/sdi-backup/scripts/**', 'tests/**', '.github/workflows/testy.yml']
   pull_request:
   workflow_dispatch:
   schedule:
