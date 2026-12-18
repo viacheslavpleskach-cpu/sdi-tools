@@ -3,7 +3,7 @@
 Дисциплінарної палати на дату, звірка «Реєстру_рішень_ВРП.csv», пошук у текстах актів, одноосібні акти;
 автоматизований розподіл матеріалів, проєкти порядків денних, стягнення, відсторонення, звільнення, втручання.
 
-Автор: В'ячеслав Плескач. Версія 2.1 (13.12.2026): `rozpodil --novishi` — спершу найновіші надходження; `stiahnennia` з ПІБ наприкінці друкує рядок «⚠ …», якщо щодо судді
+Автор: В'ячеслав Плескач. Версія 2.2 (18.12.2026): кеш ~/.cache/vrp_od — незавершені завантаження процесів, яких уже немає (`<файл>.part.<pid>` після тайм-ауту картки справи), видаляються перед новим завантаженням і перед побудовою індексу розподілу; перед завантаженням перевіряється вільне місце (розмір ресурсу × 1,1), а помилка curl — зрозуміле повідомлення з вільним місцем замість traceback; у файлі замка — хто його тримає, той, хто чекає, щохвилини пише, скільки чекає і скільки завантажено, і після VRP_ZAMOK_KHV хвилин (типово 40) зупиняється з поясненням (раніше паралельні картки, що чекали набору розподілу 1,8 ГБ, висіли без повідомлень, а перервані завантаження лишали гігабайти в кеші й заповнили диск 18.12.2026). Версія 2.1 (13.12.2026): `rozpodil --novishi` — спершу найновіші надходження; `stiahnennia` з ПІБ наприкінці друкує рядок «⚠ …», якщо щодо судді
 є записи про притягнення, звільнення чи відсторонення (картка справи kartka.py 1.4 виносить його в «Що перевірити насамперед»).
 Версія 2.0 (13.12.2026): команди `rozpodil` (набір 83d567d1 — розподіл матеріалів між
 членами ВРП та інспекторами; JSON 1,7 ГБ стискається в компактний індекс у кеші без повних звітів, звіт — `--zvit`),
@@ -97,6 +97,8 @@ PKG = {'rishennia': '16a4fb23-e65d-4a4a-956d-32f5f2d14dd4', 'akty': '04ccf0ad-c7
        'vidstoronennia': '0bf18f2b-10d6-4f9c-b01e-9378f5e181e5', 'vtruchannia': 'a1eaafbc-241d-4099-a752-e99b95ec492c'}
 CACHE = os.path.expanduser('~/.cache/vrp_od')
 META_AGE = 12 * 3600
+ZAMOK_KHV = int(os.environ.get('VRP_ZAMOK_KHV') or 40)   # скільки хвилин чекати замка кешу, потім зупинитися
+ZAPAS_MISTSIA = 1.1                                      # вільне місце перед завантаженням: розмір ресурсу × 1,1
 ORGAN = {'Вища рада правосуддя': 'ВРП', 'Перша дисциплінарна палата': '1ДП',
          'Друга дисциплінарна палата': '2ДП', 'Третя дисциплінарна палата': '3ДП'}
 PAL = {'1': 'Перша дисциплінарна палата', '1дп': 'Перша дисциплінарна палата',
@@ -115,18 +117,87 @@ def say(*a):
 
 @contextlib.contextmanager
 def cache_lock(name):
-    """Файловий замок на ресурс кешу: одночасні запуски (картки справи, паралельні чати) чекають, а не пишуть разом."""
+    """Файловий замок на ресурс кешу: одночасні запуски (картки справи, паралельні чати) чекають, а не пишуть разом.
+
+    У файлі замка — хто його тримає (pid і час); той, хто чекає, щохвилини пише, скільки вже чекає і скільки
+    завантажено, а після ZAMOK_KHV хвилин зупиняється з поясненням замість безкінечного очікування.
+    Замок fcntl знімається й тоді, коли власника вбито (тайм-аут картки справи), тож очікування не вічне."""
     os.makedirs(CACHE, exist_ok=True)
-    with open(os.path.join(CACHE, name + '.lock'), 'w') as lf:
+    with open(os.path.join(CACHE, name + '.lock'), 'a+') as lf:
         try:
             fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            say(f'Чекаю: кеш «{name}» оновлює інший процес…')
-            fcntl.flock(lf, fcntl.LOCK_EX)
+            lf.seek(0)
+            holder = lf.read().strip() or 'інший процес'
+            say(f'Чекаю: кеш «{name}» оновлює {holder}…')
+            t0 = last = time.time()
+            while True:
+                try:
+                    fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    pass
+                if time.time() - t0 > ZAMOK_KHV * 60:
+                    sys.exit(f'Кеш «{name}» понад {ZAMOK_KHV} хв зайнятий ({holder}). Якщо цей процес ще завантажує '
+                             f'дані — дочекайтеся його завершення й повторіть запуск; час очікування задає змінна '
+                             f'VRP_ZAMOK_KHV (хвилини).{postup(name)}')
+                if time.time() - last >= 60:
+                    say(f'  … чекаю {round((time.time() - t0) / 60)} хв{postup(name)}')
+                    last = time.time()
+                time.sleep(2)
+        lf.seek(0)
+        lf.truncate()
+        lf.write(f'pid {os.getpid()} з {dt.datetime.now():%d.%m.%Y %H:%M:%S}')
+        lf.flush()
         try:
             yield
         finally:
+            lf.seek(0)
+            lf.truncate()
+            lf.flush()
             fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def postup(name):
+    """Скільки вже завантажив процес, що тримає замок (за розміром його тимчасового файла)."""
+    parts = glob.glob(os.path.join(CACHE, glob.escape(name) + '.part.*'))
+    n = sum(os.path.getsize(t) for t in parts if os.path.exists(t))
+    return f'; завантажено {n / 1e6:.0f} МБ' if n else ''
+
+
+def pid_zhyvyi(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def prybraty_syroty(path):
+    """Тимчасові файли <файл>.part.<pid>[.body] процесів, яких уже немає (вбитих тайм-аутом картки справи чи аварійно
+    завершених), — видалити: інакше кожен перерваний запуск лишає у кеші гігабайти і диск заповнюється."""
+    zvilneno = 0
+    for t in glob.glob(glob.escape(path) + '.part.*'):
+        m = re.match(r'(\d+)', t.rsplit('.part.', 1)[-1])
+        if m and not pid_zhyvyi(int(m.group(1))):
+            try:
+                zvilneno += os.path.getsize(t)
+                os.remove(t)
+            except FileNotFoundError:
+                pass
+    if zvilneno:
+        say(f'Прибрано незавершені завантаження попередніх запусків: {zvilneno / 1e6:.0f} МБ')
+
+
+def perevirka_mistsia(path, potribno, nazva):
+    """Зупинитися з поясненням, якщо на диску немає місця для завантаження (раніше curl заповнював диск і
+    процеси, що чекали замка, висіли без жодного повідомлення)."""
+    vilno = shutil.disk_usage(os.path.dirname(path)).free
+    if potribno and vilno < potribno:
+        sys.exit(f'Недостатньо місця на диску для {nazva}: потрібно ≈{potribno / 1e9:.1f} ГБ, вільно {vilno / 1e9:.1f} ГБ '
+                 f'(кеш {CACHE}). Звільніть місце і повторіть запуск.')
 
 
 def curl_to(url, path, timeout=1800):
@@ -200,11 +271,18 @@ def fetch(path, r, stamp, fresh=False):
     def stale():
         return not os.path.exists(path) or (os.path.exists(sp) and open(sp).read() != stamp)
 
+    prybraty_syroty(path)       # і тоді, коли кеш свіжий: файли вбитих процесів не мають лишатися на диску
     if fresh or stale():
         with cache_lock(name):
             if fresh or stale():    # поки чекали замка, файл міг завантажити інший процес
-                say(f'Завантажую {name} ({(r.get("size") or 0) / 1e6:.0f} МБ)…')
-                curl_to(r['url'], path)
+                rozmir = int(r.get('size') or 0)
+                perevirka_mistsia(path, int(rozmir * ZAPAS_MISTSIA), name)
+                say(f'Завантажую {name} ({rozmir / 1e6:.0f} МБ)…')
+                try:
+                    curl_to(r['url'], path)
+                except RuntimeError as e:
+                    sys.exit(f'Не вдалося завантажити {name}: {e}. Вільно на диску: '
+                             f'{shutil.disk_usage(CACHE).free / 1e9:.1f} ГБ.')
                 with open(sp + f'.{os.getpid()}', 'w') as f:
                     f.write(stamp)
                 os.replace(sp + f'.{os.getpid()}', sp)
@@ -842,11 +920,14 @@ def rozpodil_index(a):
         h = header()
         return all(h.get(k) == v for k, v in want.items())
 
+    prybraty_syroty(path)       # файли вбитих процесів прибираються й тоді, коли індекс свіжий і завантаження немає
+    prybraty_syroty(ip)
     if a.onovyty or not valid():
         ijson = ijson_mod()
         with cache_lock('rozpodil_indeks'):
             if a.onovyty or not valid():
                 fetch(path, r, stamp, a.onovyty)
+                prybraty_syroty(ip)
                 say(f'Будую індекс розподілу з {os.path.basename(path)} (один раз, ≈1 хв)…')
                 tmp = f'{ip}.part.{os.getpid()}'
                 n, days = 0, []
