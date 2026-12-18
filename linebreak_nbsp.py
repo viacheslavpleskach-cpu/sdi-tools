@@ -15,6 +15,9 @@
 Документ рендериться (LibreOffice → PDF) з прийнятими правками; у кожному знайденому місці
 замінюється ОДИН пробіл (а не всі схожі фрагменти), документ рендериться знову — до --max-iter разів.
 Наявні нерозривні пробіли не змінюються; правки вносяться без рецензування (розд. 12).
+Таблиці (з 18.12.2026, плагін 1.39.2): кожна клітинка таблиці з видимими межами читається окремо,
+тому розриви в клітинках знаходяться, а рядки сусідніх колонок не склеюються; у таблицях
+без меж колонки можуть склеюватися, як і раніше.
 Верстка Word може трохи відрізнятися від LibreOffice, тому поодинокі розриви можливі.
 """
 import argparse, copy, io, os, re, shutil, subprocess, sys, tempfile, zipfile
@@ -88,7 +91,63 @@ def accepted_copy(src, dst):
                 data = s.encode('utf-8')
             zout.writestr(it, data)
 
+def _seg_lines(area):
+    out = []
+    for ln in area.extract_text_lines(layout=False, strip=True):
+        t = ln['text'].strip()
+        if t and not re.fullmatch(r'\d{1,3}', t):   # номери сторінок
+            out.append(t)
+    return out
+
+def page_segments(pg):
+    """Сегменти сторінки (вид, рядки): текст поза таблицями («text») і кожна клітинка таблиці («cell») окремо.
+
+    Без цього pdfplumber склеює в один «рядок» текст сусідніх клітинок, і хвіст рядка
+    та початок наступного беруться з різних колонок (виправлення 1.39.2).
+    Виявляються таблиці з видимими межами клітинок; у таблицях без меж колонки й далі
+    можуть склеюватися.
+    """
+    segs = []   # (верх, лівий край, [рядки])
+    try:
+        tables = pg.find_tables()
+    except Exception:
+        tables = []
+    rest = pg
+    for tb in tables:
+        try:
+            rest = rest.outside_bbox(tb.bbox)
+        except Exception:
+            pass
+        for c in tb.cells:
+            if not c:
+                continue
+            x0, top, x1, bottom = c
+            x0, top = max(x0, pg.bbox[0]), max(top, pg.bbox[1])
+            x1, bottom = min(x1, pg.bbox[2]), min(bottom, pg.bbox[3])
+            if x1 - x0 < 1 or bottom - top < 1:
+                continue
+            ls = _seg_lines(pg.within_bbox((x0, top, x1, bottom)))
+            if ls:
+                segs.append((top, x0, ('cell', ls)))
+    if tables:
+        # текст поза таблицями — окремими блоками між таблицями (за вертикаллю)
+        cuts = sorted((tb.bbox[1], tb.bbox[3]) for tb in tables)
+        y = pg.bbox[1]
+        for t0, t1 in cuts + [(pg.bbox[3], pg.bbox[3])]:
+            if t0 - y >= 1:
+                ls = _seg_lines(rest.within_bbox((pg.bbox[0], y, pg.bbox[2], t0)))
+                if ls:
+                    segs.append((y, -1, ('text', ls)))
+            y = max(y, t1)
+    else:
+        ls = _seg_lines(pg)
+        if ls:
+            segs.append((pg.bbox[1], -1, ('text', ls)))
+    segs.sort(key=lambda s: (round(s[0], 1), s[1]))
+    return [s[2] for s in segs]
+
 def render_lines(docx):
+    """Рядки рендеру; None — межа між сегментами (клітинками, текстом поза таблицею), через яку розрив не шукається."""
     import pdfplumber
     d = tempfile.mkdtemp()
     acc = os.path.join(d, 'r.docx')
@@ -98,10 +157,14 @@ def render_lines(docx):
     lines = []
     with pdfplumber.open(os.path.join(d, 'r.pdf')) as pdf:
         for pg in pdf.pages:
-            for ln in pg.extract_text_lines(layout=False, strip=True):
-                t = ln['text'].strip()
-                if t and not re.fullmatch(r'\d{1,3}', t):   # номери сторінок
-                    lines.append(t)
+            for kind, seg in page_segments(pg):
+                if kind == 'cell':                       # клітинка — окремо від усього іншого
+                    if lines and lines[-1] is not None:
+                        lines.append(None)
+                    lines.extend(seg)
+                    lines.append(None)
+                else:                                    # текст поза таблицями продовжується між сторінками
+                    lines.extend(seg)
     shutil.rmtree(d, ignore_errors=True)
     return lines
 
@@ -123,8 +186,12 @@ def bad_breaks(lines):
     out = []   # (опис, хвіст рядка, початок наступного, номер входження в потоці тексту)
     flow = ''
     for idx, (a, b) in enumerate(zip(lines, lines[1:])):
+        if a is None:                 # межа сегмента (клітинки таблиці): ключ не перетинає її
+            flow += '\n'
+            continue
         flow += norm(a) + ' '
-
+        if b is None:
+            continue
         wa, wb = a.split(), b.split()
         if not wa or not wb:
             continue
