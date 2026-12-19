@@ -5,7 +5,7 @@ description: "Практика ЄСПЛ з HUDOC і HUDOC-EXEC: підбір р�
 
 # Практика ЄСПЛ (HUDOC)
 
-Версія плагіна sdi-tools: 1.45.1 (19.12.2026).
+Версія плагіна sdi-tools: 1.46.0 (19.12.2026).
 
 Автор: В'ячеслав Плескач
 
@@ -44,7 +44,7 @@ python3 -I $H slovnyky --tezaurus impartial                                     
 python3 -I $H pozytsii давност --povno                                                              # картки позицій (теза, пункти, цитати англ. і укр.)
 ```
 
-Фільтри: `--derzhava` (UKR, RUS…), `--typ` (rishennia, ukhvaly, komunikovani, rezume, rezoliutsii, konsultatyvni, pereklady, vsi; типово — rishennia,ukhvaly англійською), `--mova` (eng, fre, ukr), `--sklad` (vp, palata, komitet), `--vazhlyvist` (key, 1, 2, 3 — людські значення; скрипт сам переводить у зсунуті коди HUDOC), `--stattia`, `--porushennia`, `--neporushennia`, `--zaiava`, `--ecli`, `--vid`/`--do` (РРРР-ММ-ДД), `--okrema-dumka`, `--tezaurus`, `--tekst` (фраза; кілька — через AND), `--zapyt` (сирий фрагмент запиту HUDOC: `OR`, дужки, лапки), `--limit`, `--kolonky`, `--vyvid` (.tsv / .xlsx), `--dzherelo` (auto, indeks, api). Назви колонок у файлах — латиницею: реєстр `meta` — `itemid, data, nazva, typ, sklad, orhan, vazhlyvist, zaiavy, derzhava, statti, porushennia, neporushennia, vysnovky, tezaurus, okrema_dumka, ecli, dodano, url`; `predmet` — `itemid, data, nazva, typ, sklad, kliuchovi, predmet_punkt, predmet, vysnovky, pidstavy, pidstavy_tekst, url`; `pereklad` — `itemid, data, vyd, perekladach, status, nazva, url, nazva_ukr`; `grep` — `itemid, punkt, chastyna, rozdil, fragment`.
+Фільтри: `--derzhava` (UKR, RUS…), `--typ` (rishennia, ukhvaly, komunikovani, rezume, rezoliutsii, konsultatyvni, pereklady, vsi; типово — rishennia,ukhvaly англійською), `--mova` (eng, fre, ukr), `--sklad` (vp, palata, komitet; приймає й grand, chamber, committee, «Велика палата»), `--vazhlyvist` (key, 1, 2, 3 — людські значення; скрипт сам переводить у зсунуті коди HUDOC), `--stattia`, `--porushennia`, `--neporushennia` («6-1»; «6 § 1», «6.1», «Art. 8», «p1-1» зводяться), `--zaiava` (кілька — через кому; «21722-11», «no. 21722/11», «21722/2011» зводяться до «21722/11»), `--ecli` (регістр не важить), `--vid`/`--do` (РРРР-ММ-ДД, ДД.ММ.РРРР чи РРРР; обидві межі включно), `--okrema-dumka`, `--tezaurus`, `--tekst` (фраза; кілька — через AND), `--zapyt` (сирий фрагмент запиту HUDOC: `OR`, дужки, лапки), `--limit`, `--kolonky`, `--vyvid` (.tsv / .xlsx), `--dzherelo` (auto, indeks, api). Невідоме значення фільтра (держава не з трьох латинських літер, склад, тип без потрібної мовної версії — напр., `--typ rezume --mova ukr`, неіснуюча дата, колонка `--kolonky`) — помилка з переліком можливих значень, а не «нічого не знайдено» (з hudoc.py 0.5.0, 19.12.2026; раніше склад і тип мовчки скидалися). Назви колонок у файлах — латиницею: реєстр `meta` — `itemid, data, nazva, typ, sklad, orhan, vazhlyvist, zaiavy, derzhava, statti, porushennia, neporushennia, vysnovky, tezaurus, okrema_dumka, ecli, dodano, url`; `predmet` — `itemid, data, nazva, typ, sklad, kliuchovi, predmet_punkt, predmet, vysnovky, pidstavy, pidstavy_tekst, url`; `pereklad` — `itemid, data, vyd, perekladach, status, nazva, url, nazva_ukr`; `grep` — `itemid, punkt, chastyna, rozdil, fragment`.
 
 ## Порядок роботи
 
@@ -75,5 +75,5 @@ python3 -I $H pozytsii давност --povno                                   
 ## Обмеження
 
 - Для частини старих документів (2005–2006) HUDOC не віддає текст — скрипт попереджає; у звіт.
-- Переклади бувають неповними (напр., у перекладі «Олександр Волков» немає пунктів 151 і 216) — `struktura` показує пропущені номери.
+- Переклади бувають неповними, а в деяких номер пункту стоїть упритул до попереднього тексту і розбір його не бачить: у перекладі «Олександр Волков» (001-208818) пункт 151 злитий із 150, а 216 — із 215 (`struktura` показує їх як пропущені). Якщо `struktura` показує пропущений номер N, прочитати пункт N−1 перекладу: текст пункту N може бути в його кінці; не цитувати такий «пункт N−1» цілим.
 - Переклади українською мовою, крім рішень щодо України, — переважно ключові справи; пошук ведеться в англійських версіях, французькі документи — окремо (`--mova fre`).

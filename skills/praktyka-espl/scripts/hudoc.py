@@ -23,10 +23,10 @@
 Ввічливість: власний User-Agent, не більше 2 запитів на секунду, повтор на 429/5xx, кеш ~/.cache/hudoc.
 HUDOC віддає не більше 10 000 записів на запит — більші вибірки скрипт сам ділить за датами.
 """
-import argparse, csv, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
+import argparse, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.4.1"
+VERSIA = "0.5.0"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -280,6 +280,77 @@ def rozshyfruvaty_tezaurus(kody, sl):
     return "; ".join(kw.get(k, {}).get("nazva", k) for k in (kody or "").split(";") if k)
 
 
+# ---------- перевірка введення (з 19.12.2026; ті самі правила — у codices.py і cjeu.py) ----------
+def data_iso(s, nazva="--vid"):
+    """Дата РРРР-ММ-ДД, ДД.ММ.РРРР чи РРРР → РРРР-ММ-ДД; неіснуюча дата чи інший формат — помилка (раніше фільтр
+    мовчки зникав: дати порівнювалися як рядки, і «01.01.2025» пропускала все)."""
+    if not s:
+        return s
+    t = s.strip()
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", t) or None
+    if m:
+        r, mi, d = m.groups()
+    elif re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", t):
+        d, mi, r = t.split(".")
+    elif re.fullmatch(r"\d{4}", t):
+        r, mi, d = t, "12" if nazva == "--do" else "1", "31" if nazva == "--do" else "1"
+    else:
+        raise SystemExit(f"{nazva}: «{s}» — дата має бути РРРР-ММ-ДД, ДД.ММ.РРРР або РРРР")
+    try:
+        return dt.date(int(r), int(mi), int(d)).isoformat()
+    except ValueError:
+        raise SystemExit(f"{nazva}: «{s}» — такої дати немає")
+
+
+def mezhi_dat(vid, do):
+    vid, do = data_iso(vid, "--vid"), data_iso(do, "--do")
+    if vid and do and vid > do:
+        raise SystemExit(f"--vid {vid} пізніше за --do {do}")
+    return vid, do
+
+
+def vybir(znach, dozvoleni, nazva, synonimy=None):
+    """Значення зі списку (без урахування регістру) або синонім → канонічне; інакше помилка з переліком."""
+    z = (znach or "").strip().lower()
+    for d in dozvoleni:
+        if z == d.lower():
+            return d
+    for k, v in (synonimy or {}).items():
+        if z in v:
+            return k
+    raise SystemExit(f"{nazva}: «{znach}» — можливі: {', '.join(dozvoleni)}")
+
+
+def teka_dlia(shliakh):
+    """Створює теку для файла виводу (раніше — FileNotFoundError з traceback)."""
+    d = os.path.dirname(os.path.abspath(shliakh or "."))
+    if shliakh and not os.path.isdir(d):
+        os.makedirs(d, exist_ok=True)
+
+
+def norm_zaiava(s):
+    """№ заяви: «21722-11», « no. 21722/11 », «№21722/11», «21722/2011» → «21722/11»."""
+    t = (s or "").strip()
+    t = re.sub(r"^(?:no\.?|nos\.?|№|N°)\s*", "", t, flags=re.I).strip()
+    m = re.fullmatch(r"(\d{1,6})\s*[/\-‑–]\s*(\d{2}|\d{4})", t)
+    if not m:
+        return t
+    rik = m.group(2)
+    return f"{m.group(1)}/{rik[-2:] if len(rik) == 4 else rik}"
+
+
+def norm_stattia(s):
+    """Стаття: «6§1», «6 § 1», «6.1», «Art. 6-1», «ст. 6» → «6-1» / «6»; «p1-1» → «P1-1»."""
+    t = re.sub(r"^(?:art(?:icle)?\.?|ст(?:аття)?\.?)\s*", "", (s or "").strip(), flags=re.I)
+    t = re.sub(r"\s*(?:§|\.|п\.)\s*", "-", t)
+    t = re.sub(r"\s+", "", t)
+    return re.sub(r"^p", "P", t)
+
+
+SKLAD_SYNONIMY = {"vp": ["grand", "grandchamber", "gc", "велика", "велика палата", "вп"],
+                  "palata": ["chamber", "палата"], "komitet": ["committee", "комітет"]}
+
+
 # ---------- фільтри ----------
 def sp(x):
     return [t.strip() for t in (x or "").split(",") if t.strip()]
@@ -304,17 +375,27 @@ def filtry(a, sl):
                 ukr = True; continue
             if t not in TYPY:
                 raise SystemExit(f"Невідомий --typ {t}; можливі: {', '.join(TYPY)}, pereklady, vsi")
-            if mova in TYPY[t]:
-                dt_.add(TYPY[t][mova])
+            if mova not in TYPY[t]:
+                # раніше тип мовчки зникав, і --typ rezume --mova ukr давав рішення англійською
+                raise SystemExit(f"--typ {t}: версії мовою {mova} в HUDOC немає; є: {', '.join(TYPY[t])}"
+                                 + (" (українські переклади рішень і ухвал — --typ pereklady)" if mova == "ukr" else ""))
+            dt_.add(TYPY[t][mova])
         f["doctype"], f["ukr"] = dt_, ukr
     f["derzhava"] = set(x.upper() for x in sp(a.derzhava))
-    f["sklad"] = set(k for s in sp((a.sklad or "").lower()) for k in SKLAD.get(s, []))
+    for x in f["derzhava"]:
+        if not re.fullmatch(r"[A-Z]{3}", x):
+            raise SystemExit(f"--derzhava: «{x}» — код держави HUDOC з трьох латинських літер (UKR, POL, RUS…)")
+    if mova not in ("eng", "fre", "ukr"):
+        raise SystemExit(f"--mova: «{a.mova}» — можливі: eng, fre, ukr")
+    f["sklad"] = set(k for s in sp(a.sklad) for k in SKLAD[vybir(s, list(SKLAD), "--sklad", SKLAD_SYNONIMY)])
     try:
         f["vazhl"] = set(VAZHL[v.lower()] for v in sp(a.vazhlyvist))
     except KeyError:
         raise SystemExit("--vazhlyvist: key, 1, 2, 3")
-    f["stattia"], f["por"], f["nepor"] = sp(a.stattia), sp(a.porushennia), sp(a.neporushennia)
-    f["zaiava"], f["ecli"], f["vid"], f["do"] = a.zaiava, a.ecli, a.vid, a.do
+    f["stattia"], f["por"], f["nepor"] = ([norm_stattia(x) for x in sp(v)] for v in (a.stattia, a.porushennia, a.neporushennia))
+    f["zaiava"] = [norm_zaiava(x) for x in sp(a.zaiava)]
+    f["ecli"] = (a.ecli or "").strip().upper() or None
+    f["vid"], f["do"] = mezhi_dat(a.vid, a.do)
     f["dumka"] = a.okrema_dumka
     kody = []
     for s in sp(a.tezaurus):
@@ -343,7 +424,7 @@ def zapyt_hudoc(f, a):
     if f["nepor"]:
         ch.append("(" + " OR ".join(f'nonviolation:"{x}"' for x in f["nepor"]) + ")")
     if f["zaiava"]:
-        ch.append(f'appno:"{f["zaiava"]}"')
+        ch.append("(" + " OR ".join(f'appno:"{x}"' for x in f["zaiava"]) + ")")
     if f["ecli"]:
         ch.append(f'ecli:"{f["ecli"]}"')
     if f["vid"]:
@@ -379,7 +460,7 @@ def vidpovidaie(r, f):
         return False
     if f["nepor"] and not any(zbih_statti(tokeny(r.get("nonviolation")), x) for x in f["nepor"]):
         return False
-    if f["zaiava"] and f["zaiava"] not in tokeny(r.get("appno")):
+    if f["zaiava"] and not (set(f["zaiava"]) & tokeny(r.get("appno"))):
         return False
     if f["ecli"] and (r.get("ecli") or "") != f["ecli"]:
         return False
@@ -414,7 +495,8 @@ def z_indeksu(f, db):
         umovy.append("(" + " OR ".join("respondent LIKE ?" for _ in f["derzhava"]) + ")")
         par += [f"%{x}%" for x in sorted(f["derzhava"])]
     if f["zaiava"]:
-        umovy.append("appno LIKE ?"); par.append(f"%{f['zaiava']}%")
+        umovy.append("(" + " OR ".join("appno LIKE ?" for _ in f["zaiava"]) + ")")
+        par += [f"%{x}%" for x in f["zaiava"]]
     if f["ecli"]:
         umovy.append("ecli=?"); par.append(f["ecli"])
     sql = "SELECT * FROM echr" + (" WHERE " + " AND ".join(umovy) if umovy else "") + " ORDER BY kpdate DESC"
@@ -497,6 +579,7 @@ SHYRYNY = {"itemid": 13, "data": 11, "nazva": 55, "vysnovky": 70, "tezaurus": 50
 def zapysaty(riadky, shliakh, arkush="HUDOC"):
     if not riadky:
         print("Нічого не знайдено."); return
+    teka_dlia(shliakh)
     kolonky = list(riadky[0].keys())
     if shliakh and shliakh.endswith(".xlsx"):
         try:
@@ -535,7 +618,11 @@ def cmd_meta(a):
     log(f"Джерело: {opys}; знайдено {len(rows)}; запитів до HUDOC {LICHYLNYK['zapyty']}")
     riadky = [riadok(r, sl) for r in rows]
     if a.kolonky:
-        kk = a.kolonky.split(",")
+        kk = [k.strip() for k in a.kolonky.split(",") if k.strip()]
+        if riadky:
+            zaivi = [k for k in kk if k not in riadky[0]]
+            if zaivi:
+                raise SystemExit(f"--kolonky: немає колонок {', '.join(zaivi)}; є: {', '.join(riadky[0])}")
         riadky = [{k: r[k] for k in kk} for r in riadky]
     zapysaty(riadky, a.vyvid)
 
@@ -914,7 +1001,7 @@ def cmd_pereklad(a):
         if not m: raise SystemExit("Документ не знайдено")
         rez = ukr_pereklady(ecli=m["ecli"]) if m.get("ecli") else ukr_pereklady(appno=(m.get("appno") or "").split(";")[0])
     else:
-        rez = ukr_pereklady(appno=x)
+        rez = ukr_pereklady(appno=norm_zaiava(x))
     if not a.bez_nazv:
         rez = dodaty_nazvy(rez)
     zapysaty(rez, a.vyvid, "Переклади")
@@ -1014,6 +1101,7 @@ def cmd_report(a):
                 w.add_page(pg)
             w.add_outline_item(f"{r.get('data','')} {r.get('nazva','')}"[:150], pochatok)
         w.add_metadata({"/Author": "В'ячеслав Плескач", "/Title": "Практика ЄСПЛ (HUDOC)"})
+        teka_dlia(a.pdf)
         with open(a.pdf, "wb") as fo:
             w.write(fo)
         log(f"PDF: {len(rows) - len(bez)} документів, {len(w.pages)} сторінок → {a.pdf}"
@@ -1022,6 +1110,7 @@ def cmd_report(a):
 
 # ---------- виконання ----------
 def cmd_vykonannia(a):
+    a.zaiava = norm_zaiava(a.zaiava)
     sl = slovnyky()
     ex = sl["exec"]
     db = onovyty_indeks(tykho=True)

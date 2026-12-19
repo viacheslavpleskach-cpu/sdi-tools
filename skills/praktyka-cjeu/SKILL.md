@@ -5,7 +5,7 @@ description: "Практика Суду Європейського Союзу і
 
 # Практика Суду ЄС (CELLAR + IUROPA)
 
-Версія плагіна sdi-tools: 1.45.1 (19.12.2026).
+Версія плагіна sdi-tools: 1.46.0 (19.12.2026).
 
 Автор: В'ячеслав Плескач
 
@@ -51,7 +51,7 @@ python3 -I $J poshuk --slova '"independence of judges"' --rezultat successful   
 python3 -I $J novi --z 2026-12-01 --sud C                                # ухвалені з дати (включно)
 python3 -I $J kartka C-791/19                                            # або ECLI, CELEX; номер об'єднаної справи (C-624/18)
 python3 -I $J tekst C-791/19 --punkty 134-139                            # дослівні пункти з номерами
-python3 -I $J tekst C-791/19 --shukaty "content of judicial decisions" --kontekst 1   # пункти з фразою (± 1 сусідній)
+python3 -I $J tekst C-791/19 --shukaty "content of judicial decisions" --kontekst 1   # пункти з фразою (± 1 сусідній; дефіси й апострофи зводяться: «C-896/19» = «C‑896/19» у тексті)
 python3 -I $J tekst C-791/19 --rezoliutyvna                              # резолютивна частина
 python3 -I $J tekst C-585/18 --vyvid r.txt                               # повний текст у файл
 python3 -I $J posylannia C-585/18 --napriam vkhidni --hlybyna 2          # хто посилається; другий рівень
@@ -66,7 +66,7 @@ python3 -I $J zhyvo C-123/26 --shukaty "independence"                    # на�
 python3 -I $J eurlex 'DN = 62023CJ???? AND Text ~ "independence of judges"'   # вебсервіс EUR-Lex (1–3 виклики)
 ```
 
-Фільтри `poshuk` / `novi`: `--tekst` (FTS5 у тексті пунктів: `"фраза"`, `AND`, `OR`, `NOT`, `NEAR(слово1 слово2, N)`, префікс `слово*`, дужки; без діакритики; дефіси й косі риски — лише в лапках), `--slova` (FTS5 у назві, сторонах, ланцюжку ключових слів і рубриках, а в повному індексі — і в тезах, предметних ключових словах і назві провадження IUROPA; ланцюжок ключових слів CELLAR є не в усіх рішеннях), `--sud C|T`, `--vid`/`--do` (дата рішення, РРРР-ММ-ДД), `--sklad` (`velyka`, `povnyi`, `rozshyrena`, номер палати чи код), `--provadzhennia` (`preiudytsiine`, `nevykonannia`, `skasuvannia`, `apeliatsiia`, `shkoda`, `sluzhba` чи код — `kody`), `--derzhava` (ISO-3: POL, HUN, ROU, BGR, MLT…; для преюдиційних — держава суду, що звернувся, для позовів про невиконання — держава-відповідач), `--dopovidach`, `--gen-advokat`, `--rubryka`, `--storona` (частина назви сторін), `--vytiah`, `--rezultat` (лише повний індекс: результат процедури за IUROPA — `successful`, `unfounded`, `inadmissible`, `partially successful`…), `--haluz` (галузь права: код чи частина української назви, кілька — через кому; перелік — `haluzi`), `--znachennia` (вид значення для України: 1–4, через кому), `--sort vidpovidnist|data|posylannia` (posylannia — за кількістю рішень, що посилаються), `--limit` (на екран; у файл — усі), `--vyvid` (.xlsx або .tsv). Для пошуку в тексті рішення впорядковано за кількістю пунктів зі збігом; у виводі — номери пунктів і фрагмент. Колонки реєстру: `sprava, data, sud, sklad, provadzhennia, rezultat, haluzi, znachennia_ua, derzhava, storony, kliuchovi_slova, rubryky, dopovidach, gen_advokat, punkty, fragment, tekst, ecli, celex, url`.
+Фільтри `poshuk` / `novi`: `--tekst` (FTS5 у тексті пунктів: `"фраза"`, `AND`, `OR`, `NOT`, `NEAR(слово1 слово2, N)`, префікс `слово*`, дужки; без діакритики; слова з дефісом, косою рискою чи апострофом — `self-government`, `C-896/19` — беруться в лапки самі), `--slova` (FTS5 у назві, сторонах, ланцюжку ключових слів і рубриках, а в повному індексі — і в тезах, предметних ключових словах і назві провадження IUROPA; ланцюжок ключових слів CELLAR є не в усіх рішеннях), `--sud C|T`, `--vid`/`--do` (дата рішення, РРРР-ММ-ДД, ДД.ММ.РРРР чи РРРР; обидві межі включно — до cjeu.py 1.4.0 `--do` не включав дату), `--sklad` (`velyka`, `povnyi`, `rozshyrena`, номер палати чи код; англійською — grand, full, extended), `--provadzhennia` (`preiudytsiine`, `nevykonannia`, `skasuvannia`, `apeliatsiia`, `shkoda`, `sluzhba` чи код — `kody`; англійською — preliminary, infringement, annulment, appeal), `--derzhava` (ISO-3: POL, HUN, ROU, BGR, MLT…; для преюдиційних — держава суду, що звернувся, для позовів про невиконання — держава-відповідач), `--dopovidach`, `--gen-advokat`, `--rubryka`, `--storona` (частина назви сторін), `--vytiah`, `--rezultat` (лише повний індекс: результат процедури за IUROPA — `successful`, `unfounded`, `inadmissible`, `partially successful`…), `--haluz` (галузь права: код чи частина української назви, кілька — через кому; перелік — `haluzi`), `--znachennia` (вид значення для України: 1–4, через кому), `--sort vidpovidnist|data|posylannia` (posylannia — за кількістю рішень, що посилаються), `--limit` (на екран; у файл — усі), `--vyvid` (.xlsx або .tsv). Невідомий склад, вид провадження, код держави, результат, суддя-доповідач чи генеральний адвокат — помилка з переліком чи підказкою (з cjeu.py 1.4.0), а не «Знайдено рішень: 0». Для пошуку в тексті рішення впорядковано за кількістю пунктів зі збігом; у виводі — номери пунктів і фрагмент. Колонки реєстру: `sprava, data, sud, sklad, provadzhennia, rezultat, haluzi, znachennia_ua, derzhava, storony, kliuchovi_slova, rubryky, dopovidach, gen_advokat, punkty, fragment, tekst, ecli, celex, url`.
 
 ## Порядок роботи
 
