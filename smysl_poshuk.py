@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.0 (13.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.0.1 (19.12.2026): tokenizers<1 — версія 1.0 змінила API (немає encode,
+enable_truncation); стара версія пакета — зрозуміла підказка замість AttributeError. 1.0 (13.12.2026).
 
 Знаходить пункти рішень, у яких та сама позиція сформульована іншими словами, ніж запит («суддя не вжив заходів
 для забезпечення явки свідка» ↔ «не застосовано привід»). Результати — лише КАНДИДАТИ: кожну позицію звірити
@@ -11,7 +12,7 @@
 проєкту, п. 3): фрагменти з метаданими, вектори bge-m3, індекс BM25, meta.json. Перший запуск завантажує ≈ 265 МБ
 індексу і ≈ 2,3 ГБ моделі запиту (ONNX BAAI/bge-m3 з huggingface.co) у кеш ~/.cache/sdi-poshuk/; далі — лише meta
 останнього релізу. SDI_POSHUK_DIR=<тека з файлами релізу> — без мережі (тести, NAS); SDI_POSHUK_MODEL=<тека onnx>.
-Пакети (окремою командою, get.sh їх не ставить): python3 -m pip install -q --break-system-packages bm25s PyStemmer onnxruntime tokenizers numpy
+Пакети (окремою командою, get.sh їх не ставить): python3 -m pip install -q --break-system-packages bm25s PyStemmer onnxruntime 'tokenizers<1' numpy
 
 Методи (--metod):
   rrf       (типовий) — злиття рангів (Reciprocal Rank Fusion, k = 60) перших 1000 BM25 і перших 1000 bge-m3;
@@ -35,7 +36,7 @@
 import argparse, fcntl, gzip, hashlib, json, os, pickle, re, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.0'
+VERSIIA = '1.0.1'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 HF = 'https://huggingface.co/BAAI/bge-m3/resolve/main/onnx/'
 MODEL_FILES = ['model.onnx', 'model.onnx_data', 'Constant_7_attr__value', 'tokenizer.json']
@@ -58,7 +59,7 @@ def need(mod, pip=None):
         return __import__(mod)
     except ImportError:
         sys.exit(f'Немає пакета «{pip or mod}». Встановіть окремою командою: python3 -m pip install -q '
-                 '--break-system-packages bm25s PyStemmer onnxruntime tokenizers numpy')
+                 '--break-system-packages bm25s PyStemmer onnxruntime "tokenizers<1" numpy')
 
 
 def gh(*args):
@@ -255,6 +256,9 @@ class Indeks:
 
 def koduvaty(zapyt, md):
     np = need('numpy'); ort = need('onnxruntime'); tk = need('tokenizers')
+    if not tk.__version__.startswith('0.'):
+        sys.exit(f'Пакет tokenizers {tk.__version__} не підходить (з 1.0 інший API — немає encode). Окремою командою: '
+                 "python3 -m pip install -q --break-system-packages 'tokenizers<1'")
     so = ort.SessionOptions(); so.intra_op_num_threads = os.cpu_count() or 2
     s = ort.InferenceSession(os.path.join(md, 'model.onnx'), so, providers=['CPUExecutionProvider'])
     tok = tk.Tokenizer.from_file(os.path.join(md, 'tokenizer.json')); tok.enable_truncation(512)
