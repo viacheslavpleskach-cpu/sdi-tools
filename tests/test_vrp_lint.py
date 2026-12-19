@@ -134,5 +134,41 @@ class TestStresTest(unittest.TestCase):
         self.assertNotIn('T27', self.ids('Закон України № 1402-VIII.')[0])
 
 
+class TestPdfAbzatsy(unittest.TestCase):
+    """1.2 (19.12.2026): абзаци PDF з рядків за версткою (без PDF-файла — рядки підставляються)."""
+
+    def abz(self, rows):
+        stare = VL._riadky_pdf
+        VL._riadky_pdf = lambda path: (rows, True)
+        try:
+            return VL.paras_pdf('x.pdf')
+        finally:
+            VL._riadky_pdf = stare
+
+    def test_skleiuvannia(self):
+        rows = [
+            (0, 300, 306, 30, '2', []),                                   # номер сторінки
+            (0, 85, 566, 70, 'недбалості незазначення в судовому рішенні мотивів прийняття', []),
+            (0, 85, 566, 86, 'аргументів сторін щодо суті спору; допущення поведінки, що пору-', []),
+            (0, 85, 300, 102, 'шує звання судді.', [(4, 10)]),
+            (0, 121, 566, 118, '4. Копію ухвали Третьої Дисциплінарної палати Вищої ради', []),
+            (0, 85, 566, 134, 'правосуддя надіслано судді листом від 27 серпня 2026 року, а копію', []),
+            (1, 85, 566, 70, 'скарги — скаржниці листом від того самого дня і за тим самим номером.', []),
+            (1, 85, 200, 86, 'Кінець абзацу.', []),
+        ]
+        p = self.abz(rows)
+        self.assertEqual(len(p), 2, [x[0] for x in p])
+        self.assertTrue(p[0][0].startswith('недбалості'))
+        self.assertIn('порушує звання', p[0][0])
+        self.assertTrue(p[1][0].startswith('4. Копію'))
+        self.assertIn('а копію скарги', p[1][0])
+        a, b = p[0][1][0]
+        self.assertEqual(p[0][0][a:b], 'звання')
+
+    def test_skleity_defis(self):
+        self.assertEqual(VL._skleity('справу № 15-', '26')[0], 'справу № 15- 26')
+        self.assertEqual(VL._skleity('пору-', 'шує')[0], 'порушує')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -22,10 +22,12 @@
 у / в перед «який» за загальним правилом, «, зокрема,» не помилка, «скарга» судді й апеляційна — не дисциплінарна,
 назви справ ЄСПЛ і «Європейський суд з прав людини» не чіпати; нові: V23 «… – доповідача», T27 кирилиця в римських
 цифрах номера закону, «˂…˃»; PDF — текстовий шар через pypdf.
+1.2 (19.12.2026): PDF — абзаци збираються з рядків за версткою (pdfplumber: відступ, короткий рядок, інтервал,
+перехід сторінки, номери сторінок і переноси слів), курсив — за шрифтом; T08, T09 для PDF не застосовуються.
 Кандидати у/в, і/й, з/із/зі визначено за сусідніми літерами: це перелік місць для перевірки
 за звуком, а не готові правки (пауза, абревіатура, власна назва — вирішувати за контекстом).
 """
-import argparse, json, re, subprocess, sys, tempfile, zipfile, os
+import argparse, json, re, statistics, subprocess, sys, tempfile, zipfile, os
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 
@@ -160,6 +162,106 @@ def tablytsi_docx(path):
         out.append(rows)
     return out
 
+def _skleity(a, b):
+    """Склеїти рядок b з абзацом a: перенос слова «сло-/во» — без дефіса й пробілу.
+    Повертає (абзац, зсув початку b в абзаці)."""
+    if not a:
+        return b, 0
+    if re.search(r'[^\W\d_]-$', a) and re.match(r'[а-яґєіїa-z]', b):
+        return a[:-1] + b, len(a) - 1
+    return a + ' ' + b, len(a) + 1
+
+def _kursyv(txt, chars):
+    """Відрізки курсиву в тексті рядка за шрифтами символів pdfplumber (Italic / Oblique у назві шрифту)."""
+    sym = [c for c in chars if c.get('text', '').strip()]
+    spans, j = [], 0
+    for i, ch in enumerate(txt):
+        if not ch.strip():
+            continue
+        while j < len(sym) and sym[j]['text'] != ch:
+            j += 1
+        if j >= len(sym):
+            break
+        if re.search(r'italic|oblique|-it\b|,it\b', sym[j].get('fontname', ''), re.I):
+            if spans and spans[-1][1] >= i - 1:
+                spans[-1] = (spans[-1][0], i + 1)
+            else:
+                spans.append((i, i + 1))
+        j += 1
+    return spans
+
+def _riadky_pdf(path):
+    """Рядки PDF з геометрією: (сторінка, x0, x1, top, текст). pdfplumber, інакше pypdf (без геометрії)."""
+    try:
+        import pdfplumber
+    except ImportError:
+        pdfplumber = None
+    out = []
+    if pdfplumber:
+        with pdfplumber.open(path) as pdf:
+            for n, pg in enumerate(pdf.pages):
+                for l in pg.extract_text_lines(layout=False, strip=True, return_chars=True):
+                    txt = l['text']
+                    out.append((n, l['x0'], l['x1'], l['top'], txt, _kursyv(txt, l.get('chars', []))))
+        return out, True
+    from pypdf import PdfReader
+    for n, pg in enumerate(PdfReader(path).pages):
+        for l in (pg.extract_text() or '').split('\n'):
+            out.append((n, 0, 0, 0, l.strip(), []))
+    return out, False
+
+def paras_pdf(path):
+    """Абзаци PDF з текстовим шаром (1.2, 19.12.2026). Рядки склеюються в абзаци за геометрією сторінки:
+    новий абзац — відступ першого рядка, центрований чи вужчий рядок (заголовок), більший міжрядковий
+    інтервал, або попередній рядок не дотягнув до правого поля; абзац продовжується на наступній сторінці.
+    Номери сторінок (рядок лише з цифр у колонтитулі) відкидаються, перенос слова «сло-/во» знімається.
+    Курсив — за назвою шрифту символів (як курсив DOCX, для меж цитат). Без pdfplumber — рядки pypdf
+    без курсиву (як до 1.2)."""
+    rows, geo = _riadky_pdf(path)
+    if not any(r[4] for r in rows):
+        sys.exit('PDF без текстового шару (скан): спершу OCR, потім TXT')
+    if not geo:
+        return [(r[4], [], False) for r in rows]
+    import collections
+    # ліве й праве поле тексту — найчастіші x0 і x1 (округлено до 2 pt)
+    x0s = collections.Counter(round(r[1] / 2) * 2 for r in rows if len(r[4]) > 20)
+    x1s = collections.Counter(round(r[2] / 2) * 2 for r in rows if len(r[4]) > 20)
+    lm = x0s.most_common(1)[0][0] if x0s else 0
+    rm = x1s.most_common(1)[0][0] if x1s else 0
+    gaps = [b[3] - a[3] for a, b in zip(rows, rows[1:]) if a[0] == b[0] and 0 < b[3] - a[3] < 60]
+    krok = statistics.median(gaps) if gaps else 16
+    # колонтитули: рядок лише з цифр (номер сторінки) першим чи останнім на сторінці
+    pershi, ostanni = {}, {}
+    for i, r in enumerate(rows):
+        pershi.setdefault(r[0], i); ostanni[r[0]] = i
+    kolon = {i for i in set(pershi.values()) | set(ostanni.values())
+             if re.fullmatch(r'[-–— ]*\d{1,4}[-–— ]*', rows[i][4] or '')}
+    paras, cur, curit, prev = [], '', [], None
+    for i, r in enumerate(rows):
+        n, x0, x1, top, txt, it = r
+        if i in kolon or not txt:
+            continue
+        novyi = prev is None
+        if prev is not None:
+            pn, px0, px1, ptop = prev[:4]
+            if x0 > lm + 8:                                   # відступ першого рядка, центрований рядок
+                novyi = True
+            elif px1 < rm - 30:                               # попередній рядок короткий — кінець абзацу
+                novyi = True
+            elif pn == n and top - ptop > krok * 1.45:        # більший інтервал між абзацами
+                novyi = True
+            elif px0 > lm + 8 and px1 < rm - 30:
+                novyi = True
+        if novyi and cur:
+            paras.append((cur, curit))
+            cur, curit = '', []
+        cur, zsuv = _skleity(cur, txt)
+        curit += [(a + zsuv, b + zsuv) for a, b in it]
+        prev = r
+    if cur:
+        paras.append((cur, curit))
+    return [(p, it, False) for p, it in paras]
+
 DOCX = [None]   # шлях до DOCX, з якого прочитано абзаци (для перевірок таблиць і посилань)
 
 def read_doc(path):
@@ -176,10 +278,7 @@ def read_doc(path):
         DOCX[0] = os.path.join(d, f)
         return paras_docx(DOCX[0])
     if ext == '.pdf':
-        from pypdf import PdfReader
-        txt = '\n'.join((pg.extract_text() or '') for pg in PdfReader(path).pages)
-        if not txt.strip():
-            sys.exit('PDF без текстового шару (скан): спершу OCR, потім TXT')
+        return paras_pdf(path)
     else:
         with open(path, encoding='utf-8') as fh:
             txt = fh.read()
@@ -783,8 +882,11 @@ def pos_doc_rules(paras):
                 out.append((k, mm.start(), mm.end(), 'T26', 'ТЕХН', '5.7', 'посилання в клітинці таблиці — без «https://» (низький пріоритет)'))
     return out
 
+BEZ_PDF = {'T08', 'T09'}   # нерозривні пробіли PDF не передає надійно — ці правила для PDF не застосовуються
+
 def run(path, minw=3, maxshow=40):
     paras = read_doc(path)
+    pdf = path.lower().endswith('.pdf')
     hits = OrderedDict()
     inquote = OrderedDict()
     pkt = None
@@ -801,6 +903,8 @@ def run(path, minw=3, maxshow=40):
             continue
         qs = quote_spans(t, ital, minw)
         for rid, grp, sec, desc, rx, flt in R:
+            if pdf and rid in BEZ_PDF:
+                continue
             for mm in rx.finditer(t):
                 if flt and not flt(t, mm):
                     continue
@@ -839,7 +943,10 @@ def report(path, paras, hits, inquote, dch, maxshow):
     out = [f'# vrp_lint — {os.path.basename(path)}', '',
            f'Абзаців: {len(paras)}, слів: {words}. Правил-шаблонів: {len(R)} + перевірки документа. '
            f'Знахідок поза цитатами: {sum(len(v) for v in hits.values())}; у цитатах (не правити): {sum(len(v) for v in inquote.values())}. '
-           '«абз. N» — від 0, як у paras.txt (pravky_tools.py index); «п. N» — номер пункту документа.', '']
+           '«абз. N» — від 0, як у paras.txt (pravky_tools.py index); «п. N» — номер пункту документа.'
+           + (' PDF: абзаци зібрано з рядків за версткою, курсив — за шрифтом; нерозривних пробілів PDF надійно не передає '
+              '(T08, T09 не застосовано, інші правила можуть спрацювати там, де в DOCX стоїть нерозривний пробіл) — '
+              'для повної перевірки краще DOCX.' if path.lower().endswith('.pdf') else ''), '']
     for grp in ('ТЕХН', 'МОВА', 'МОВА*'):
         g = [(k, v) for k, v in hits.items() if k[1] == grp]
         if not g:
