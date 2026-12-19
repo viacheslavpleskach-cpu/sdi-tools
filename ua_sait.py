@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Крок «Сайт» завдання «Українська дисциплінарна практика і ВП ВС» двома командами замість 8–10 окремих.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (17.12.2026). Пропозиція «Можливості покращення» запуску 17.12.2026:
+Автор: В'ячеслав Плескач. Версія 1.1 (19.12.2026; 1.0 — 17.12.2026). Пропозиція «Можливості покращення» запуску 17.12.2026:
 підкроки С3 а–г, ґ, порівняння С4 і перевірки С5 промту завдання виконує скрипт; агент лише пише резюме (в2)
 і читає готовий підсумок. Логіка підкроків — у ua_dysc.py і ua_dodatky.py (цей скрипт їх запускає, не дублює).
 
@@ -16,18 +16,24 @@
       змінився; резюме в2, на якому зупинилася перевірка знеособлення, прибирається, і ua_dysc.py запускається ще раз);
       С4 (немає змін — git checkout -- . у клоні сайту); С5 (лише три файли, без видалень, обсяги, наявні rez,
       персональні дані); з --commit — коміт «Сайт ДД.ММ.РРРР: …» від імені В'ячеслава Плескача; з --push — push
-      (відхилено — pull --rebase і повтор; конфлікт — код 3, без reset і без force-push).
+      (відхилено — pull --rebase і повтор; конфлікт — код 3, без reset і без force-push). З 1.1 перед кожною спробою
+      push — перевірка авторів: усі ненадіслані коміти клону сайту (origin/main..HEAD) мають бути від
+      «В'ячеслав Плескач <viacheslavpleskach-cpu@users.noreply.github.com>»; інакше push не робиться, вивід
+      («PUSH НЕ ЗРОБЛЕНО») називає коміти, код 1 (як vpvs_daidzhest.py commit — запис 110 «Реєстру пропозицій»).
 
 Порівняння — з останнім комітом клону сайту (git show HEAD:<файл>), тож повторний запуск не псує «попередній» стан.
 Підсумок — у виводі (рядки «ПІДСУМОК», «КОМІТ», «ЗВІТ») і в <robota>/zvit.json.
-Коди виходу: 0 — гаразд (закомічено або змін немає); 1 — помилка підкроку (нічого не комітити); 2 — перевірка С5
-не пройшла (коміту немає); 3 — конфлікт під час push (потрібні fetch, reset у частковому клоні й повтор С3–С6).
+Коди виходу: 0 — гаразд (закомічено або змін немає); 1 — помилка підкроку (нічого не комітити), push відхилено
+тричі або серед ненадісланих комітів є коміти іншого автора (push не зроблено, коміти лишилися в клоні — force-push
+і ручний push не робити); 2 — перевірка С5 не пройшла (коміту немає); 3 — конфлікт під час push (потрібні fetch,
+reset у частковому клоні й повтор С3–С6).
 """
 import argparse, ast, datetime as dt, glob, json, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+AVTOR = "В'ячеслав Плескач <viacheslavpleskach-cpu@users.noreply.github.com>"
 FAILY = ("ua/dani.json", "ua/dodatky.json", "vpvs/dajdzhest.json")
 BEZ_TEKSTU_NIDE = {"ВРП:936/0/15-26"}       # тексту немає ні на Диску, ні в наборі — у звіті не називати
 DP = ("1дп", "2дп", "3дп")
@@ -47,6 +53,44 @@ def sh(cmd, cwd=None, check=False):
     if check and r.returncode:
         raise SystemExit(f"Помилка: {' '.join(cmd[:4])}… — {(r.stderr or r.stdout).strip()[-1500:]}")
     return r
+
+
+def chuzhi_avtory(repo, avtor=AVTOR):
+    """Ще не надіслані коміти (origin/main..HEAD), автор яких не avtor: рядки «хеш\tавтор\tтема» (з 1.1, 19.12.2026).
+    Як chuzhi_avtory у vpvs_daidzhest.py (postanovi_VP-VS-monitoring): страхує від ручного коміту в тому самому клоні,
+    коли git config не задано (глобальні налаштування git середовище перезаписує). Історію прочитати не вдалося —
+    теж «чужий» рядок: push без перевірки не робиться."""
+    baza = "origin/main" if sh(["git", "rev-parse", "-q", "--verify", "origin/main"], cwd=repo).returncode == 0 else "HEAD~1"
+    fmt = "--format=%h\t%an <%ae>\t%s"
+    r = sh(["git", "log", fmt, f"{baza}..HEAD"], cwd=repo)
+    if r.returncode:  # неглибокий клон без попереднього коміту — перевірити лише HEAD
+        r = sh(["git", "log", "-1", fmt], cwd=repo)
+    if r.returncode:
+        return [f"?\t(не вдалося прочитати історію клону: {(r.stderr or r.stdout).strip()[-200:]})\t"]
+    return [l for l in r.stdout.splitlines() if l.split("\t")[1:2] != [avtor]]
+
+
+def push_khab(hub, zvit):
+    """Push клону сайту без force: перед кожною спробою — chuzhi_avtory; відхилено — pull --rebase і повтор."""
+    for sproba in range(3):
+        chuzhi = chuzhi_avtory(hub)
+        if chuzhi:
+            zvit["push_chuzhi_avtory"] = chuzhi
+            print("PUSH НЕ ЗРОБЛЕНО — серед ненадісланих комітів клону сайту (origin/main..HEAD) є коміти з іншим автором "
+                  f"(потрібен {AVTOR}):\n" + "\n".join("  - " + l.replace("\t", " — ").rstrip(" —") for l in chuzhi)
+                  + "\nКоміти лишилися в локальному клоні; force-push і ручний push не робити — повідомити користувачу.")
+            return 1
+        r = sh(["git", "-c", "push.negotiate=true", "push", "origin", "main"], cwd=hub)
+        if r.returncode == 0:
+            print("PUSH: гаразд"); return 0
+        rb = sh(["git", "pull", "--rebase", "origin", "main"], cwd=hub)
+        if rb.returncode:
+            sh(["git", "rebase", "--abort"], cwd=hub)
+            print("PUSH: КОНФЛІКТ під час pull --rebase — потрібні git fetch --depth=20 origin main, git reset --hard origin/main "
+                  f"у частковому клоні й повтор С3–С6. {(rb.stderr or rb.stdout).strip()[-500:]}")
+            return 3
+    print(f"PUSH: відхилено тричі — {(r.stderr or r.stdout).strip()[-500:]}")
+    return 1
 
 
 def py(args, cwd):
@@ -338,18 +382,7 @@ def porivniannia_i_perevirka(a, zvit):
         "commit", "-q", "-m", msg + ("\n\n" + "\n".join(a.trailer) if a.trailer else "")], cwd=hub, check=True)
     if not a.push:
         return 0
-    for sproba in range(3):
-        r = sh(["git", "-c", "push.negotiate=true", "push", "origin", "main"], cwd=hub)
-        if r.returncode == 0:
-            print("PUSH: гаразд"); return 0
-        rb = sh(["git", "pull", "--rebase", "origin", "main"], cwd=hub)
-        if rb.returncode:
-            sh(["git", "rebase", "--abort"], cwd=hub)
-            print("PUSH: КОНФЛІКТ під час pull --rebase — потрібні git fetch --depth=20 origin main, git reset --hard origin/main "
-                  f"у частковому клоні й повтор С3–С6. {(rb.stderr or rb.stdout).strip()[-500:]}")
-            return 3
-    print(f"PUSH: відхилено тричі — {(r.stderr or r.stdout).strip()[-500:]}")
-    return 1
+    return push_khab(hub, zvit)
 
 
 def dopovid(zvit, a):
