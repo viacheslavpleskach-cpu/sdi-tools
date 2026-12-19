@@ -242,6 +242,24 @@ class TestNasZvit(unittest.TestCase):
             self.assertFalse(any("crontab" in p for p in stan2["problemy"]))
 
 
+    def test_konteinery_stan(self):
+        dok = {"konteinery": [
+            {"imia": "sdi-runner", "stan": "running", "perezapusk": "unless-stopped"},
+            {"imia": "sdi-nas-runner", "stan": "exited", "perezapusk": "unless-stopped"},
+            {"imia": "github-zapusk", "stan": "restarting", "perezapusk": "always"},
+            {"imia": "staryi", "stan": "exited", "perezapusk": "no"},          # зупинено свідомо — не проблема
+        ]}
+        problemy = []
+        stan = nz.konteinery_stan({"konteinery": ["sdi-runner", "sdi-dzerkalo"]}, dok, problemy)
+        self.assertEqual(stan["sdi-nas-runner"], "exited")
+        tekst = " | ".join(problemy)
+        self.assertIn("sdi-nas-runner: стан exited", tekst)
+        self.assertIn("github-zapusk: стан restarting", tekst)
+        self.assertIn("sdi-dzerkalo: немає на NAS", tekst)
+        self.assertNotIn("staryi", tekst)
+        self.assertNotIn("sdi-runner:", tekst)
+        self.assertEqual(nz.konteinery_stan({"konteinery": ["x"]}, {"nedostupno": "docker не знайдено"}, []), {})
+
     def test_nadislaty_povtor_i_vydalennia(self):
         vyklyky, stan_ref = [], {"n": 0}
 

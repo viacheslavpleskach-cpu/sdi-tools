@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Звіт NAS у приватний sdi-backup: стан дзеркала й інших робіт NAS + копія налаштувань самого NAS.
 
-Автор: В'ячеслав Плескач. Версія 1.1.0 (15.12.2026): запуск і в контейнері ("na_khosti": false) — цикл dzerkalo_tsykl.sh;
+Автор: В'ячеслав Плескач. Версія 1.2.0 (19.12.2026): стан контейнерів — постійний контейнер (перезапуск unless-stopped
+чи always), що не працює, і відсутній обов'язковий контейнер (ключ "konteinery") — у problemy;
+1.1.0 (15.12.2026): запуск і в контейнері ("na_khosti": false) — цикл dzerkalo_tsykl.sh;
 1.0.0 (15.12.2026) — перша версія. Лише стандартна бібліотека Python; git не потрібен
 (коміт робиться через Git Data API GitHub), тож скрипт працює просто на хості NAS (там git немає).
 
@@ -29,6 +31,8 @@
    "poshuk": {"teky": ["/Volume1/npa"], "glybyna": 3},             Dockerfile і compose-файли в цих теках
    "tokeny": ["/Volume1/npa/.*token*"],                            лише назва, права, власник, дата зміни
    "docker": "/usr/bin/docker",                                    необов'язково (інакше — пошук у PATH)
+   "konteinery": ["sdi-runner", "sdi-nas-runner"],                 необов'язково: контейнери, що мають бути на NAS;
+                                                                    постійні (unless-stopped / always) перевіряються й без нього
    "na_khosti": false,                                              у контейнері: crontab і /etc/os-release не збирати
    "host": "TNAS"}                                                  назва NAS у звіті (у контейнері hostname — інший)
 Коди виходу: 0 — звіт надіслано (проблеми NAS — у самому звіті); 2 — помилка конфігурації, доступу чи API.
@@ -52,7 +56,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSIIA = "1.1.0"
+VERSIIA = "1.2.0"
 API = "https://api.github.com"
 AVTOR = {"name": "В'ячеслав Плескач", "email": "viacheslavpleskach-cpu@users.noreply.github.com"}
 MAKS_FAIL = 200 * 1024
@@ -209,6 +213,26 @@ def docker(k, problemy):
                                            ensure_ascii=False))), sorted(compose)
 
 
+POSTIINI = ("unless-stopped", "always")
+
+
+def konteinery_stan(k, dok, problemy):
+    """Стан контейнерів: {імʼя: стан}; у problemy — постійні, що не працюють, і відсутні обовʼязкові.
+
+    Постійним вважається контейнер із перезапуском unless-stopped чи always: такий зупиняють свідомо лише разом із
+    docker update --restart no, тож «exited» у нього — збій (runner GitHub, годинник github-zapusk, дзеркало тощо)."""
+    if "konteinery" not in dok:
+        return {}
+    stan = {c["imia"]: c.get("stan") for c in dok["konteinery"]}
+    for c in dok["konteinery"]:
+        if c.get("perezapusk") in POSTIINI and c.get("stan") != "running":
+            problemy.append(f"контейнер {c['imia']}: стан {c.get('stan')} (перезапуск {c.get('perezapusk')})")
+    for imia in k.get("konteinery") or []:
+        if imia not in stan:
+            problemy.append(f"контейнер {imia}: немає на NAS")
+    return stan
+
+
 def tokeny(k):
     rez = []
     for v in k.get("tokeny", []):
@@ -281,6 +305,7 @@ def zibraty(k):
         elif "no crontab" not in (pom or ""):
             problemy.append(f"crontab -l: {(pom or 'код ' + str(kod)).strip()[:120]}")
     dok, compose = docker(k, problemy)
+    stan["konteinery"] = konteinery_stan(k, dok, problemy)
     fajly["docker.json"] = json.dumps(dok, ensure_ascii=False, indent=1)
     fajly["tokeny.json"] = json.dumps(tokeny(k), ensure_ascii=False, indent=1)
     fajly["systema.json"] = json.dumps(systema(na_khosti), ensure_ascii=False, indent=1)
