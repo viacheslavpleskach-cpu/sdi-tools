@@ -2,7 +2,8 @@
 """Пакет для зовнішнього аудиту ресурсу «Judex» іншим ШІ — однією командою.
 
 Автор: В'ячеслав Плескач. Версія 1.0 (19.12.2026): повторює ручне складання пакета від 19.12.2026
-(пропозиція «Можливості покращення» з чату ресурсу «Judex»).
+(пропозиція «Можливості покращення» з чату ресурсу «Judex»). 1.0.1 (20.12.2026): секрети, адреси, суми й архів —
+зі спільного модуля audyt_spilne.py (той самий, що в skily_audyt.py), поведінка не змінилася.
 
 Запуск (з будь-якої теки, окрім теки скрипта):
   python3 -I <sdi-tools>/judex_audyt.py zibraty --out /home/claude/audyt \
@@ -37,7 +38,6 @@
 import argparse
 import datetime
 import gzip
-import hashlib
 import json
 import pathlib
 import random
@@ -46,15 +46,14 @@ import shutil
 import subprocess
 import sys
 import urllib.request
-import zipfile
 
 sys.dont_write_bytecode = True
-VERSIIA = "1.0"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
+from audyt_spilne import (ADRESA, DOZVOLENI_ADRESY, POZNACHKA_ADRESY, SEKRETY, VLASNYK_NOREPLY,  # noqa: E402,F401
+                          arkhiv as spilnyi_arkhiv, ochyshchennia_adres, sumy as spilni_sumy, znaity)
+VERSIIA = "1.0.1"
 TUT = pathlib.Path(__file__).resolve().parent
 SAIT = "https://prescient-dream.github.io/"
-VLASNYK_NOREPLY = "viacheslavpleskach-cpu@users.noreply.github.com"
-POZNACHKA_ADRESY = "<noreply-адреса власника на GitHub>"
-DOZVOLENI_ADRESY = {VLASNYK_NOREPLY, "noreply@anthropic.com", "41898282+github-actions[bot]@users.noreply.github.com"}
 
 # назва в пакеті: (репозиторій, приватний, файли, теки, додаткові шляхи для часткового клону)
 REPO = {
@@ -89,9 +88,6 @@ VKLADKY = [
 SAIT_FAILY = {"index.html": "", "llms.txt": "llms.txt", "robots.txt": "robots.txt", "tekst_dani.html": "tekst/dani.html"}
 DOKUMENTY = {"Judex_kontekst_i_plan.md": "claude_Judex_контекст_і_план.md",
              "Reiestr_zaplanovanykh_zavdan.md": "claude_Реєстр_запланованих_завдань.md"}
-SEKRETY = re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[osu]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}"
-                     r"|sk-[A-Za-z0-9]{20,}|xox[bp]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY")
-ADRESA = re.compile(r"[A-Za-z0-9._%+\-\[\]]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 RE_JUDEX = re.compile(r"judex|вкладк|хаб|tekst\.yml|prescient|сторож|cjeu-cellar|lpd|венеційськ|конституційн"
                       r"|дисциплінарн.*практик|ua_dysc|ua_sait|dajdzhest", re.I)
 
@@ -166,10 +162,6 @@ def zrazok(masyv, zerno):
     rnd = random.Random(zerno)
     reshta = masyv[10:]
     return masyv[:10] + rnd.sample(reshta, min(10, len(reshta)))
-
-
-def ochyshchennia_adres(tekst):
-    return tekst.replace(VLASNYK_NOREPLY, POZNACHKA_ADRESY)
 
 
 def riadky_judex(reiestr):
@@ -337,42 +329,19 @@ def zibraty(a):
     if (P / "03_Kod/sdi-tools/Реєстр_рішень_ВРП.csv").exists():
         print("ПОМИЛКА: у пакет потрапив Реєстр_рішень_ВРП.csv (повні імена суддів)", file=sys.stderr)
         return 2
-    sekrety, adresy = [], set()
-    for f in sorted(P.rglob("*")):
-        if not f.is_file() or f.suffix == ".gz":
-            continue
-        try:
-            t = f.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-        for m in SEKRETY.finditer(t):
-            sekrety.append(f"{f.relative_to(P)}: {m.group(0)[:12]}…")
-        for m in ADRESA.finditer(t):
-            if m.group(0) not in DOZVOLENI_ADRESY:
-                adresy.add(f"{f.relative_to(P)}: {m.group(0)}")
+    sekrety, adresy = znaity(P)
     if sekrety:
         print("ПОМИЛКА: схоже на секрети — пакет не створено:\n  " + "\n  ".join(sekrety), file=sys.stderr)
         return 2
     if adresy:
         poperedzhennia.append("адреси e-mail поза дозволеними (перевірте, чи можна їх показувати аудитору):\n    "
                               + "\n    ".join(sorted(adresy)[:40]))
-    sumy = []
-    for f in sorted(x for x in P.rglob("*") if x.is_file() and x.name != "SHA256SUMS.txt"):
-        sumy.append(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  ./{f.relative_to(P).as_posix()}")
-    (P / "SHA256SUMS.txt").write_text("\n".join(sumy) + "\n", encoding="utf-8")
+    sumy = spilni_sumy(P)
     arkhiv = out / f"{nazva}.zip"
-    with zipfile.ZipFile(arkhiv, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(x for x in P.rglob("*") if x.is_file()):
-            z.write(f, f"{nazva}/{f.relative_to(P).as_posix()}")
-    with zipfile.ZipFile(arkhiv) as z:
-        if z.testzip() is not None:
-            print("ПОМИЛКА: архів пошкоджено", file=sys.stderr)
-            return 2
-        for riadok in sumy:
-            h, shl = riadok.split("  ./", 1)
-            if hashlib.sha256(z.read(f"{nazva}/{shl}")).hexdigest() != h:
-                print(f"ПОМИЛКА: контрольна сума не збігається: {shl}", file=sys.stderr)
-                return 2
+    pomylka = spilnyi_arkhiv(P, arkhiv, nazva, sumy)
+    if pomylka:
+        print(f"ПОМИЛКА: {pomylka}", file=sys.stderr)
+        return 2
     chastyny = [instr, "\n---\n"]
     kd = K / "Judex_kontekst_i_plan.md"
     if kd.is_file():

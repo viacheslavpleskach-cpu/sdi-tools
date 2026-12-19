@@ -2,7 +2,8 @@
 """Пакет для зовнішнього аудиту скілів СДІ (ЄДРСР і відкриті дані судів; судова практика) іншим ШІ — однією командою.
 
 Автор: В'ячеслав Плескач. Версія 1.0 (20.12.2026): повторює ручне складання пакетів «Audyt_EDRSR» і «Audyt_Praktyka»
-від 19.12.2026 (пропозиція «Можливості покращення» з того чату). Склад пакетів — skily_audyt.json поруч зі скриптом,
+від 19.12.2026 (пропозиція «Можливості покращення» з того чату). 1.0.1 (20.12.2026): секрети, суми й архів — зі
+спільного модуля audyt_spilne.py (той самий, що в judex_audyt.py), поведінка не змінилася. Склад пакетів — skily_audyt.json поруч зі скриптом,
 завдання аудитору — шаблони skily_audyt_edrsr.md і skily_audyt_praktyka.md, витяг з інструкції проєкту —
 skily_audyt_instruktsiia_proektu.md. Схожий скрипт для ресурсу «Judex» — judex_audyt.py.
 
@@ -45,16 +46,13 @@ import subprocess
 import sys
 import time
 import urllib.request
-import zipfile
 
 sys.dont_write_bytecode = True
-VERSIIA = "1.0"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
+from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity  # noqa: E402,F401
+VERSIIA = "1.0.1"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
-VLASNYK_NOREPLY = "viacheslavpleskach-cpu@users.noreply.github.com"
-POZNACHKA_ADRESY = "<noreply-адреса власника на GitHub>"
-SEKRETY = re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[osu]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}"
-                     r"|sk-[A-Za-z0-9]{20,}|xox[bp]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY")
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
 DYSK_PRAKTYKY = "1YmR0OrsVVswVFn8VBUaS3P7Q_HeSrPaW"
 DYSK_FAILY = {"Індекс_практики_ВРП_публічний.md", "Індекс_практики_ВП_ВС_публічний.md",
@@ -396,42 +394,20 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
             .replace("{NEMAIE}", nemaie_md))
     (P / "00_ЗАВДАННЯ_АУДИТОРУ.md").write_text(zavd, encoding="utf-8")
     # 6. адреси, секрети, суми, архів, версія одним файлом
-    sekrety = []
-    for f in sorted(P.rglob("*")):
-        if not f.is_file() or f.suffix.lower() not in TEKSTOVI:
-            continue
-        try:
-            tx = f.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-        if VLASNYK_NOREPLY in tx:
-            tx = tx.replace(VLASNYK_NOREPLY, POZNACHKA_ADRESY)
-            f.write_text(tx, encoding="utf-8")
-        for m in SEKRETY.finditer(tx):
-            sekrety.append(f"{f.relative_to(P)}: {m.group(0)[:12]}…")
+    sekrety, _ = znaity(P, zaminyty_noreply=True, rozshyrennia=TEKSTOVI, propustyty=())
     if sekrety:
         print("ПОМИЛКА: схоже на секрети — пакет не створено:\n  " + "\n  ".join(sekrety), file=sys.stderr)
         return 2, None
-    sumy = [f"{hashlib.sha256(f.read_bytes()).hexdigest()}  ./{f.relative_to(P).as_posix()}"
-            for f in sorted(x for x in P.rglob("*") if x.is_file() and x.name != "SHA256SUMS.txt")]
-    (P / "SHA256SUMS.txt").write_text("\n".join(sumy) + "\n", encoding="utf-8")
+    sumy = spilni_sumy(P)
     base = out / t["nazva"]
     odn = odnym_failom(P, t["zaholovok"], str(base), a.biudzhet or cfg["biudzhet_tokeniv_chastyny"])
     for f in odn:
         shutil.copy2(f, P / f.name)
     arkhiv = out / f"{t['nazva']}_{data}.zip"
-    with zipfile.ZipFile(arkhiv, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(x for x in P.rglob("*") if x.is_file()):
-            z.write(f, f"{t['nazva']}/{f.relative_to(P).as_posix()}")
-    with zipfile.ZipFile(arkhiv) as z:
-        if z.testzip() is not None:
-            print("ПОМИЛКА: архів пошкоджено", file=sys.stderr)
-            return 2, None
-        for riadok in sumy:
-            h, shl = riadok.split("  ./", 1)
-            if hashlib.sha256(z.read(f"{t['nazva']}/{shl}")).hexdigest() != h:
-                print(f"ПОМИЛКА: контрольна сума не збігається: {shl}", file=sys.stderr)
-                return 2, None
+    pomylka = spilnyi_arkhiv(P, arkhiv, t["nazva"], sumy)
+    if pomylka:
+        print(f"ПОМИЛКА: {pomylka}", file=sys.stderr)
+        return 2, None
     shutil.copy2(P / "00_ЗАВДАННЯ_АУДИТОРУ.md", out / f"00_Завдання_аудитору_{tema}.md")
     vsogo = sum(1 for x in P.rglob("*") if x.is_file())
     print(f"ПАКЕТ {tema}: {arkhiv} ({arkhiv.stat().st_size // 1024} КБ, файлів {vsogo}); одним файлом: "
