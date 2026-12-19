@@ -134,6 +134,53 @@ class TestStresTest(unittest.TestCase):
         self.assertNotIn('T27', self.ids('Закон України № 1402-VIII.')[0])
 
 
+
+class TestKontrolnyiTekst26(TestStresTest):
+    """1.3 (20.12.2026): контрольний текст «Тест_ВРП_26» — пастки, де правило зводу v5.9 не діє, і де діє."""
+
+    def lid(self, phrase):
+        """Номер правила LEX за фрагментом його шаблону (номери L… залежать від порядку в LEX)."""
+        for k, (rx, _d, _s) in enumerate(VL.LEX, 1):
+            if phrase in rx:
+                return 'L%03d' % k
+        raise AssertionError(phrase)
+
+    def test_poza_rozumnym_sumnivom(self):
+        lid = self.lid('поза розумним')
+        self.assertNotIn(lid, self.ids('Представник порівняв стандарт доказування поза розумним сумнівом зі стандартом чітких доказів.')[0])
+        self.assertIn(lid, self.ids('Суддя поза розумним сумнівом знав про строк.')[0])
+
+    def test_z_momentu(self):
+        lid = self.lid('з моменту')
+        self.assertNotIn(lid, self.ids('Заборона діяла з моменту постановлення ухвали о 16:00, а дія відбулася о 09:00 того дня.')[0])
+        self.assertIn(lid, self.ids('Строк обчислюється з моменту постановлення ухвали.')[0])
+
+    def test_mety_i_zavdan(self):
+        lid = self.lid('мети і завдань')
+        self.assertNotIn(lid, self.ids('Комісія обговорила визначення мети і завдань перевірки. Перелік містив три завдання.')[0])
+        self.assertIn(lid, self.ids('Комісія обговорила визначення мети і завдань перевірки.')[0])
+
+    def test_i_pered_i(self):
+        h = self.ids('Суд заслухав як заявника, так і інших учасників.')[0]
+        self.assertIn('M09b', h)
+        self.assertNotIn('M09', h)
+        h = self.ids('Він перебуває і інше майно. Суд витребував документи і інформацію.')[0]
+        self.assertIn('M09b', h)
+        self.assertIn('M09', h)
+        self.assertIn('M09', self.ids('Шкода для здоров’я і майна.')[0])
+
+    def test_rymski_tsyfry_bez_pidkazky_viii(self):
+        opys = [r[3] for r in VL.R if r[0] == 'T27'][0]
+        self.assertNotIn('VIII', opys)
+        self.assertIn('VII', opys)
+
+    def test_odnoridni_prysudky_pidkazka(self):
+        lid = self.lid('(?:було|були|був|була|буде|будуть)')
+        opys = [r[3] for r in VL.R if r[0] == lid][0]
+        self.assertIn('і їх повернуто', opys)
+        self.assertIn(lid, self.ids('Повістки не були вручені й повернулися до суду.')[0])
+
+
 class TestPdfAbzatsy(unittest.TestCase):
     """1.2 (19.12.2026): абзаци PDF з рядків за версткою (без PDF-файла — рядки підставляються)."""
 
