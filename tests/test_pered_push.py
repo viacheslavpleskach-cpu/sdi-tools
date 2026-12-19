@@ -1,0 +1,146 @@
+"""Офлайн-тести skil/pered_push.py: два «чати» (клони) одного репозиторію змінюють його паралельно.
+
+Автор: В'ячеслав Плескач. 19.12.2026. Без мережі: «GitHub» — локальний голий репозиторій.
+"""
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SKIL = pathlib.Path(__file__).resolve().parent.parent / "skil"
+JA = ("В'ячеслав Плескач", "viacheslavpleskach-cpu@users.noreply.github.com")
+
+
+def run(cwd, *args, check=True):
+    r = subprocess.run(list(args), cwd=cwd, capture_output=True, text=True)
+    if check and r.returncode:
+        raise AssertionError(f"{args}: {r.stdout}{r.stderr}")
+    return r
+
+
+def g(cwd, *args, check=True):
+    return run(cwd, "git", *args, check=check).stdout
+
+
+class PeredPush(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.remote = self.tmp / "remote.git"
+        g(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.remote))
+        init = self.tmp / "init"
+        init.mkdir()
+        g(init, "init", "-q", "-b", "main")
+        self.avtor(init)
+        (init / "skil").mkdir()
+        for f in ("versiia.py", "pered_push.py"):
+            shutil.copy(SKIL / f, init / "skil" / f)
+        (init / ".claude-plugin").mkdir()
+        (init / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "sdi-tools", "version": "1.0.0"}) + "\n", encoding="utf-8")
+        (init / "skills" / "a").mkdir(parents=True)
+        (init / "skills" / "a" / "SKILL.md").write_text("# A\n\nВерсія плагіна sdi-tools: 1.0.0 (01.12.2026).\n\nТекст.\n", encoding="utf-8")
+        (init / "CHANGELOG.md").write_text("# Журнал\n\n## 19.12.2026\n\n- Плагін 1.0.0. Початок.\n", encoding="utf-8")
+        (init / "x.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+        (init / "y.py").write_text("y = 1\n", encoding="utf-8")
+        g(init, "add", "-A")
+        g(init, "commit", "-q", "-m", "початок")
+        g(init, "remote", "add", "origin", str(self.remote))
+        g(init, "push", "-q", "origin", "main")
+        self.a = self.klon("a")
+        self.b = self.klon("b")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def avtor(self, d, imia=JA[0], posh=JA[1]):
+        g(d, "config", "user.name", imia)
+        g(d, "config", "user.email", posh)
+
+    def klon(self, n):
+        d = self.tmp / n
+        g(self.tmp, "clone", "-q", str(self.remote), str(d))
+        self.avtor(d)
+        run(d, sys.executable, "-I", "skil/pered_push.py", "pochatok")
+        return d
+
+    def zmina(self, d, faily, zhurnal, krok="patch", msg="зміна"):
+        for f, t in faily.items():
+            (d / f).write_text(t, encoding="utf-8")
+        run(d, sys.executable, "-I", "skil/versiia.py", krok)
+        v = json.loads((d / ".claude-plugin" / "plugin.json").read_text())["version"]
+        p = d / "CHANGELOG.md"
+        p.write_text(p.read_text(encoding="utf-8").replace("## 19.12.2026\n\n", f"## 19.12.2026\n\n- Плагін {v}. {zhurnal}\n", 1), encoding="utf-8")
+        g(d, "add", "-A")
+        g(d, "commit", "-q", "-m", msg)
+        return v
+
+    def pp(self, d):
+        return run(d, sys.executable, "-I", "skil/pered_push.py", check=False)
+
+    def test_bez_chuzhykh_zmin(self):
+        self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "свій запис")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Можна push", r.stdout)
+
+    def test_paralelna_versiia(self):
+        # чат B відправив 1.0.1 раніше; чат A теж підняв до 1.0.1 від тієї самої бази
+        self.zmina(self.b, {"y.py": "y = 2\n"}, "чужий запис")
+        g(self.b, "push", "-q", "origin", "main")
+        self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "свій запис")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads((self.a / ".claude-plugin" / "plugin.json").read_text())["version"], "1.0.2")
+        zh = (self.a / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("- Плагін 1.0.2. свій запис", zh)
+        self.assertIn("- Плагін 1.0.1. чужий запис", zh)
+        self.assertLess(zh.index("1.0.2. свій"), zh.index("1.0.1. чужий"))
+        self.assertIn("1.0.2", (self.a / "skills/a/SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual((self.a / "y.py").read_text(), "y = 2\n")
+        self.assertEqual(g(self.a, "status", "--porcelain"), "")
+        self.assertEqual(g(self.a, "rev-list", "--count", "origin/main..HEAD").strip(), "1")
+
+    def test_spravzhnii_konflikt(self):
+        self.zmina(self.b, {"x.py": "a = 2\nb = 2\nc = 3\n"}, "чужий")
+        g(self.b, "push", "-q", "origin", "main")
+        self.zmina(self.a, {"x.py": "a = 3\nb = 2\nc = 3\n"}, "свій")
+        do = g(self.a, "rev-parse", "HEAD")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("x.py", r.stdout)
+        self.assertEqual(g(self.a, "rev-parse", "HEAD"), do)  # rebase скасовано
+
+    def test_kopiia_poverkh_main(self):
+        stara = (self.a / "x.py").read_text()
+        self.zmina(self.b, {"x.py": "a = 1\nb = 2\nc = 30\n"}, "чужий", msg="чужий коміт")
+        g(self.b, "push", "-q", "origin", "main")
+        # чат A забрав свіжий main і скопіював поверх свою версію файла, зроблену зі старого
+        g(self.a, "pull", "-q", "--rebase", "origin", "main")
+        self.zmina(self.a, {"x.py": stara.replace("a = 1", "a = 10")}, "свій")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("x.py", r.stdout)
+        self.assertIn("чужий коміт", r.stdout.split("Коміти main")[-1])
+
+    def test_chuzhyi_avtor(self):
+        self.avtor(self.a, "Claude", "noreply@anthropic.com")
+        self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "свій")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("іншим автором", r.stdout)
+
+    def test_versiiu_zabuly(self):
+        (self.a / "x.py").write_text("a = 10\nb = 2\nc = 3\n", encoding="utf-8")
+        g(self.a, "commit", "-qam", "без версії")
+        r = self.pp(self.a)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
+    def test_nezakomicheno(self):
+        (self.a / "x.py").write_text("z\n", encoding="utf-8")
+        self.assertEqual(self.pp(self.a).returncode, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
