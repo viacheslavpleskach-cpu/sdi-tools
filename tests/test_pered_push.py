@@ -124,6 +124,39 @@ class PeredPush(unittest.TestCase):
         self.assertIn("x.py", r.stdout)
         self.assertIn("чужий коміт", r.stdout.split("Коміти main")[-1])
 
+    def test_druhyi_push_toho_zh_chatu(self):
+        # 1.1: другий коміт того самого чату змінює ті самі рядки, що й його попередній push, — не «чужі зміни»
+        self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "перший")
+        self.assertEqual(self.pp(self.a).returncode, 0)
+        g(self.a, "push", "-q", "origin", "main")
+        self.zmina(self.a, {"x.py": "a = 11\nb = 2\nc = 3\n"}, "другий")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("власний попередній push", r.stdout)
+
+    def test_druhyi_push_i_chuzha_kopiia(self):
+        # після власного push інший чат змінив файл; копіювання старої версії поверх і далі ловиться
+        self.zmina(self.a, {"y.py": "y = 5\n"}, "перший")
+        self.assertEqual(self.pp(self.a).returncode, 0)
+        g(self.a, "push", "-q", "origin", "main")
+        g(self.b, "pull", "-q", "--rebase", "origin", "main")
+        stara = (self.a / "x.py").read_text()
+        self.zmina(self.b, {"x.py": "a = 1\nb = 2\nc = 30\n"}, "чужий", msg="чужий коміт")
+        g(self.b, "push", "-q", "origin", "main")
+        g(self.a, "pull", "-q", "--rebase", "origin", "main")
+        self.zmina(self.a, {"x.py": stara.replace("a = 1", "a = 10")}, "другий")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("x.py", r.stdout)
+
+    def test_nevidpravlenyi_ok_ne_zminiuie_bazy(self):
+        # перевірка з кодом 0 без push — початок роботи не зсувається
+        self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "свій")
+        self.assertEqual(self.pp(self.a).returncode, 0)
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("власний попередній push", r.stdout)
+
     def test_chuzhyi_avtor(self):
         self.avtor(self.a, "Claude", "noreply@anthropic.com")
         self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "свій")
