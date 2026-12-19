@@ -15,6 +15,12 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import opysy_sprav as op  # noqa: E402
 
+try:
+    import docx  # noqa: F401
+    DOCX = True
+except ImportError:  # у GitHub Actions python-docx не встановлено
+    DOCX = False
+
 
 class TestZnosky(unittest.TestCase):
     def test_znak_pered_krapkoiu(self):
@@ -133,6 +139,7 @@ class TestFixlint(unittest.TestCase):
             self.assertIn('вже о', open(os.path.join(W, 'work', kopii[0], '01_a.txt'), encoding='utf-8').read())
 
 
+@unittest.skipUnless(DOCX, 'немає python-docx')
 class TestZnakhidky(unittest.TestCase):
     def test_docx(self):
         import docx
