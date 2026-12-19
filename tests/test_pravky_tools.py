@@ -2,7 +2,8 @@
 
 Автор: В'ячеслав Плескач. З 16.12.2026. Запуск: python3 -I -m unittest discover -s tests (з кореня репозиторію).
 Перевіряється: правка не захоплює фрагмент через уже внесену правку (tracked-фрагмент — бар'єр; до 3.1 текст між
-ins/del стирався), звичайна заміна через кілька runs, сторінки скану p-NN / p-NNN, узгодження друкованих номерів сторінок.
+ins/del стирався), розмітка між runs (якір коментаря, закладка) — бар'єр, proofErr — ні (з 3.2), перевірка втрачених
+якорів у check, звичайна заміна через кілька runs, сторінки скану p-NN / p-NNN, узгодження друкованих номерів сторінок.
 """
 import os
 import re
@@ -44,6 +45,41 @@ class TestReplace(unittest.TestCase):
         d.replace('виходила Палата,', 'виходила Дисциплінарна палата,', expect=1, para=0)
         self.assertEqual(tekst(d.xml, accept=False), orig)
         self.assertIn('Дисциплінарна палата, має дві складові частини. Дисциплінарна палата виходила', tekst(d.xml))
+
+
+class TestRozmitka(unittest.TestCase):
+    """3.2: правка не поглинає якір коментаря чи закладку між runs (раніше вони мовчки зникали)."""
+    def test_yakir_komentaria_bariier(self):
+        x = ('<w:body><w:p><w:r><w:t xml:space="preserve">до 14 грудня</w:t></w:r><w:commentRangeStart w:id="12"/>'
+             '<w:r><w:t xml:space="preserve"> 2026 року включно</w:t></w:r><w:commentRangeEnd w:id="12"/></w:p></w:body>')
+        d = P.Doc(x)
+        with self.assertRaises(AssertionError):
+            d.replace('грудня 2026 року включно', 'грудня 2026 року (включно)', expect=1, para=0)
+        self.assertIn('<w:commentRangeStart w:id="12"/>', d.xml)
+        d.replace('року включно', 'року (включно)', expect=1, para=0)   # у межах одного run — можна
+        self.assertIn('<w:commentRangeStart w:id="12"/>', d.xml)
+        self.assertIn('2026 року (включно)', tekst(d.xml))
+
+    def test_zakladka_bariier(self):
+        x = ('<w:body><w:p><w:r><w:t xml:space="preserve">у пункті </w:t></w:r><w:bookmarkStart w:id="3" w:name="_Ref1"/>'
+             '<w:r><w:t xml:space="preserve">255 цього висновку</w:t></w:r><w:bookmarkEnd w:id="3"/></w:p></w:body>')
+        d = P.Doc(x)
+        with self.assertRaises(AssertionError):
+            d.replace('у пункті 255', 'в пункті 255', expect=1, para=0)
+        self.assertEqual(len(P.YAKIR.findall(d.xml)), 2)
+
+    def test_proofErr_ne_bariier(self):
+        x = ('<w:body><w:p><w:r><w:t xml:space="preserve">суддя </w:t></w:r><w:proofErr w:type="spellStart"/>'
+             '<w:r><w:t xml:space="preserve">Ляхц Г.О.</w:t></w:r><w:proofErr w:type="spellEnd"/></w:p></w:body>')
+        d = P.Doc(x)
+        d.replace('суддя Ляхц', 'суддя Ляху', expect=1, para=0)
+        self.assertEqual(tekst(d.xml), 'суддя Ляху Г.О.')
+
+    def test_vtracheni_yakori(self):
+        orig = '<w:commentRangeStart w:id="12"/><w:commentRangeEnd w:id="12"/><w:bookmarkStart w:id="3" w:name="a"/>'
+        self.assertEqual(P.vtracheni_yakori(orig, orig + '<w:commentRangeStart w:id="0"/>'), [])
+        self.assertEqual(P.vtracheni_yakori(orig, '<w:commentRangeEnd w:id="12"/><w:bookmarkStart w:id="3" w:name="a"/>'),
+                         ['commentRangeStart 12'])
 
 
 class TestStorinky(unittest.TestCase):

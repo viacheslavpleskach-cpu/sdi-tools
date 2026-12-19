@@ -12,7 +12,11 @@
   ТЕХН — технічні правила, діють і в цитатах (апостроф, лапки, тире, «№», «а. с.», розряди, пробіли…);
   МОВА — лексика, синтаксис, милозвучність, коми; знахідки всередині цитат («…» від N слів
          або курсив) винесено окремо і не правляться (звід, розд. 6);
-  ЛОГІКА — сигнали для логічного розбору (скорочення, назви, форми прізвищ, повтори).
+  ЛОГІКА — сигнали для логічного розбору (скорочення, назви, форми прізвищ, повтори, посилання на пункти,
+           дати й підсумки таблиць).
+«абз. N» — номер абзацу від 0, як у paras.txt (`pravky_tools.py index`) і в `E` файла edits.py; «п. N» — номер
+пункту документа (автонумерація Word або «N.» на початку абзацу). Ручний розрив рядка (<w:br/>) читається як
+перенесення рядка, а не пробіл. 19.12.2026: нумерація абзаців від 0 (було від 1), D11–D13, розрив рядка.
 Кандидати у/в, і/й, з/із/зі визначено за сусідніми літерами: це перелік місць для перевірки
 за звуком, а не готові правки (пауза, абревіатура, власна назва — вирішувати за контекстом).
 """
@@ -49,7 +53,7 @@ def paras_docx(path):
                     elif x.tag == W + 'tab':
                         s = '\t'
                     elif x.tag in (W + 'br', W + 'cr'):
-                        s = ' '
+                        s = '\n'
                     elif x.tag == W + 'noBreakHyphen':
                         s = '\u2011'
                     if s:
@@ -64,22 +68,108 @@ def paras_docx(path):
     for tc in root.iter(W + 'tc'):
         for p in tc.iter(W + 'p'):
             intab.add(id(p))
+    nomery = numeracia(path, root)
     for p in root.iter(W + 'p'):
         buf, ital = [''], []
         walk(p, buf, ital)
-        out.append((buf[0], ital, id(p) in intab))
+        out.append((buf[0], ital, id(p) in intab, nomery.get(id(p))))
     return out
+
+
+def numeracia(path, root):
+    """Номери пунктів за автонумерацією Word (рівень 0, десятковий формат): {id(w:p): номер}.
+    Лічильник — на abstractNum (різні numId одного списку продовжують нумерацію), старт — з w:start або startOverride."""
+    with zipfile.ZipFile(path) as z:
+        try:
+            nx = ET.fromstring(z.read('word/numbering.xml'))
+        except KeyError:
+            return {}
+        try:
+            sx = ET.fromstring(z.read('word/styles.xml'))
+        except KeyError:
+            sx = None
+    rivni, abstr, perezapusk = {}, {}, {}
+    for an in nx.findall(W + 'abstractNum'):
+        aid = an.get(W + 'abstractNumId')
+        for lvl in an.findall(W + 'lvl'):
+            st, fmt = lvl.find(W + 'start'), lvl.find(W + 'numFmt')
+            rivni[(aid, lvl.get(W + 'ilvl'))] = (int(st.get(W + 'val')) if st is not None else 1,
+                                                fmt.get(W + 'val') if fmt is not None else 'decimal')
+    for n in nx.findall(W + 'num'):
+        a = n.find(W + 'abstractNumId')
+        abstr[n.get(W + 'numId')] = a.get(W + 'val') if a is not None else None
+        for ov in n.findall(W + 'lvlOverride'):
+            so = ov.find(W + 'startOverride')
+            if so is not None:
+                perezapusk[(n.get(W + 'numId'), ov.get(W + 'ilvl'))] = int(so.get(W + 'val'))
+    stylni = {}
+    if sx is not None:
+        for st in sx.findall(W + 'style'):
+            np_ = st.find(W + 'pPr/' + W + 'numPr')
+            if np_ is not None and np_.find(W + 'numId') is not None:
+                il = np_.find(W + 'ilvl')
+                stylni[st.get(W + 'styleId')] = (np_.find(W + 'numId').get(W + 'val'), il.get(W + 'val') if il is not None else '0')
+    lich, pochaty, out = {}, set(), {}
+    for p in root.iter(W + 'p'):
+        ppr = p.find(W + 'pPr')
+        num = None
+        if ppr is not None:
+            np_ = ppr.find(W + 'numPr')
+            if np_ is not None and np_.find(W + 'numId') is not None:
+                il = np_.find(W + 'ilvl')
+                num = (np_.find(W + 'numId').get(W + 'val'), il.get(W + 'val') if il is not None else '0')
+            elif ppr.find(W + 'pStyle') is not None:
+                num = stylni.get(ppr.find(W + 'pStyle').get(W + 'val'))
+        if not num or num[0] == '0' or num[1] != '0':
+            continue
+        aid = abstr.get(num[0])
+        start, fmt = rivni.get((aid, '0'), (1, 'decimal'))
+        if fmt != 'decimal':
+            continue
+        if num[0] not in pochaty and (num[0], '0') in perezapusk:
+            lich[aid] = perezapusk[(num[0], '0')] - 1
+        pochaty.add(num[0])
+        lich[aid] = lich.get(aid, start - 1) + 1
+        out[id(p)] = lich[aid]
+    return out
+
+
+def tablytsi_docx(path):
+    """Таблиці DOCX: [[[(колонка сітки, текст клітинки, індекс першого абзацу клітинки), …] — рядок], …]."""
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read('word/document.xml'))
+    idx = {id(p): i for i, p in enumerate(root.iter(W + 'p'))}
+    def tekst(el):
+        return '\n'.join(''.join(t.text or '' for t in p.iter(W + 't')) for p in el.iter(W + 'p')).strip()
+    out = []
+    for tbl in root.iter(W + 'tbl'):
+        rows = []
+        for tr in tbl.findall(W + 'tr'):
+            col, row = 0, []
+            for tc in tr.findall(W + 'tc'):
+                gs = tc.find(W + 'tcPr/' + W + 'gridSpan')
+                ps = list(tc.iter(W + 'p'))
+                row.append((col, tekst(tc).replace('\u00a0', ' '), idx.get(id(ps[0])) if ps else None))
+                col += int(gs.get(W + 'val')) if gs is not None else 1
+            rows.append(row)
+        out.append(rows)
+    return out
+
+DOCX = [None]   # шлях до DOCX, з якого прочитано абзаци (для перевірок таблиць і посилань)
 
 def read_doc(path):
     ext = os.path.splitext(path)[1].lower()
+    DOCX[0] = None
     if ext == '.docx':
+        DOCX[0] = path
         return paras_docx(path)
     if ext in ('.rtf', '.doc', '.odt'):
         d = tempfile.mkdtemp()
         subprocess.run(['soffice', '--headless', '--convert-to', 'docx', '--outdir', d, path],
                        check=True, capture_output=True, timeout=180)
         f = [x for x in os.listdir(d) if x.endswith('.docx')][0]
-        return paras_docx(os.path.join(d, f))
+        DOCX[0] = os.path.join(d, f)
+        return paras_docx(DOCX[0])
     txt = open(path, encoding='utf-8').read()
     return [(l, [], False) for l in txt.split('\n')]
 
@@ -132,7 +222,7 @@ rule('T14', 'ТЕХН', '4.6', '«%» — через пробіл («100 %»)', 
 rule('T15', 'ТЕХН', '4.5', '«грн» / «р.» / «год» / «хв» — через пробіл; «год», «хв» без крапки',
      r'\d(?:грн|р\.)|\bгод\.(?!\s*[А-ЯІЇЄ])|\bхв\.(?!\s*[А-ЯІЇЄ])')
 rule('T16', 'ТЕХН', '4.9', 'подвійний пробіл / подвійна кома / пробіл перед розділовим знаком',
-     r'(?<=\S)  +(?=\S)|,,|(?<=\S) [,;:](?!\))|(?<=[^.])\.\.(?!\.)')
+     r'(?<=\S)(?:  +| \u00a0|\u00a0 )[ \u00a0]*(?=\S)|,,|(?<=\S) [,;:](?!\))|(?<=[^.])\.\.(?!\.)')
 rule('T17', 'ТЕХН', '4.4', 'три крапки → «…»; пропуск у цитаті — «<…>»', r'\.{3,}|<\.\.\.>|\[\.\.\.\]|\[…\]')
 rule('T18', 'ТЕХН', '4.2', 'квадратні дужки — лише вставки упорядника в цитаті; в авторському тексті — круглі', r'\[[^\]\d]{2,}\]')
 rule('T19', 'ТЕХН', '4.4', 'крапка — після закривної лапки («…відмовити».)', r'(?<=[^.])\.[»”](?=\s|$|[»”])')
@@ -459,7 +549,7 @@ def doc_checks(paras):
                 res.append(('D06', '0', f'«{w}» у сусідніх реченнях — варіювати: «{sents[i][:60]}…»'))
     # дубльований фрагмент
     seen = {}
-    for k, (p, *_x) in enumerate(paras, 1):
+    for k, (p, *_x) in enumerate(paras):
         for s in re.split(r'(?<=[.!?])\s+', p):
             if len(s) > 140:
                 if s in seen and seen[s] != k:
@@ -473,6 +563,84 @@ def doc_checks(paras):
     for k, v in low.items():
         if len(v) > 1:
             res.append(('D08', '6', 'різні написання назви: ' + ' / '.join('«%s»' % x for x in sorted(v))))
+    return res
+
+
+REF = re.compile(r'пункт(?:ах|ами|ам|ів|ом|і|у|а|и)?\s+(\d{1,3}(?:\s*[–-]\s*\d{1,3})?(?:\s*(?:,|та|і|й)\s*\d{1,3}(?:\s*[–-]\s*\d{1,3})?)*)'
+                 r'\s+(?:цього|цієї|цих)\s+(?:висновку|рішення|ухвали|подання)')
+DATA = re.compile(r'^(?:не раніше\s+)?(\d{2})\.(\d{2})\.(\d{4})$')
+DNI = re.compile(r'(?i)днів|дні\b|дн\.|інтервал|проміжок|тривалість')
+USOGO = re.compile(r'(?i)^(?:усього|всього|разом|итого)\b')
+
+
+def chyslo(t):
+    t = t.replace('\u00a0', ' ').replace(' ', '').replace(',', '.')
+    return float(t) if re.fullmatch(r'-?\d+(?:\.\d+)?', t) else None
+
+
+def struct_checks(paras):
+    """D11 — посилання на пункти документа (перелік для звірки: куди веде кожне посилання; номер поза межами — помилка);
+    D12 — кількість днів у таблиці не дорівнює різниці жодних двох дат рядка; D13 — підсумок «Усього» не дорівнює сумі колонки."""
+    import datetime
+    res = []
+    punkty = {}
+    for k, p in enumerate(paras):
+        if len(p) > 3 and p[3]:
+            punkty.setdefault(p[3], k)
+    if punkty:
+        maks = max(punkty)
+        for k, p in enumerate(paras):
+            for m in REF.finditer(p[0]):
+                nomery = []
+                for a, b in re.findall(r'(\d{1,3})(?:\s*[–-]\s*(\d{1,3}))?', m.group(1)):
+                    nomery += [int(a)] + ([int(b)] if b else [])
+                vlasnyi = p[3] if len(p) > 3 else None
+                for n in nomery:
+                    if n not in punkty:
+                        res.append(('D11', '9', f'абз. {k}' + (f' (п. {vlasnyi})' if vlasnyi else '') +
+                                    f': посилання на пункт {n}, якого в документі немає (пунктів {maks})'))
+                    else:
+                        cil = paras[punkty[n]][0].replace('\u00a0', ' ').replace('\n', ' ').strip()
+                        res.append(('D11', '9', f'абз. {k}' + (f' (п. {vlasnyi})' if vlasnyi else '') +
+                                    f': «…{m.group(0)}» → п. {n} (абз. {punkty[n]}): «{cil[:90]}…» — звірити, чи це той пункт'))
+    if not DOCX[0]:
+        return res
+    for ti, rows in enumerate(tablytsi_docx(DOCX[0]), 1):
+        if len(rows) < 2:
+            continue
+        shapka = {c: t for c, t, _ in rows[0]}
+        dni_kol = {c for c, t in shapka.items() if DNI.search(t)}
+        dani = []
+        for ri, row in enumerate(rows[1:], 2):
+            pershyi = next((t for _, t, _ in row if t.strip()), '')
+            if USOGO.match(pershyi):
+                for c, t, pi in row:
+                    v = chyslo(t)
+                    if v is None or c == row[0][0]:
+                        continue
+                    znach = [x for x in (dict((cc, chyslo(tt)) for cc, tt, _ in r).get(c) for r in dani) if x is not None]
+                    if znach and abs(sum(znach) - v) > 0.005:
+                        res.append(('D13', '9', f'таблиця {ti}, рядок {ri} (абз. {pi}): підсумок {t} у колонці «{shapka.get(c, c)[:50]}» '
+                                    f'≠ сумі рядків вище ({sum(znach):g})'))
+                dani = []
+                continue
+            dani.append(row)
+            daty = []
+            for c, t, _ in row:
+                m = DATA.match(t.strip())
+                if m:
+                    try:
+                        daty.append(datetime.date(int(m.group(3)), int(m.group(2)), int(m.group(1))))
+                    except ValueError:
+                        res.append(('D12', '9', f'таблиця {ti}, рядок {ri}: неможлива дата «{t}»'))
+            if len(daty) < 2:
+                continue
+            rizn = {abs((b - a).days) for i, a in enumerate(daty) for b in daty[i + 1:]}
+            for c, t, pi in row:
+                v = chyslo(t)
+                if c in dni_kol and v is not None and v == int(v) and int(v) not in rizn:
+                    res.append(('D12', '9', f'таблиця {ti}, рядок {ri} (абз. {pi}): {t} у колонці «{shapka[c][:50]}» не дорівнює '
+                                f'різниці жодних двох дат рядка ({", ".join(d.strftime("%d.%m.%Y") for d in daty)})'))
     return res
 
 
@@ -591,9 +759,11 @@ def run(path, minw=8, maxshow=40):
     pos = {}
     for k0, a, b, rid, grp, sec, desc in pos_doc_rules(paras):
         pos.setdefault(k0, []).append((a, b, rid, grp, sec, desc))
-    for k, (t, ital, *_t) in enumerate(paras, 1):
+    for k, (t, ital, *_t) in enumerate(paras):
         m = re.match(r'\s*(\d{1,3})\.\s', t)
-        if m:
+        if len(_t) > 1 and _t[1]:
+            pkt = _t[1]
+        elif m:
             pkt = m.group(1)
         if not t.strip():
             continue
@@ -603,7 +773,7 @@ def run(path, minw=8, maxshow=40):
                 if flt and not flt(t, mm):
                     continue
                 a, b = mm.span()
-                frag = t[max(0, a-35):min(len(t), b+35)].replace('\u00a0', '°').replace('\t', ' ')
+                frag = t[max(0, a-35):min(len(t), b+35)].replace('\u00a0', '°').replace('\t', ' ').replace('\n', '⏎')
                 loc = f'абз. {k}' + (f' (п. {pkt})' if pkt else '')
                 item = (loc, frag.strip(), mm.group(0))
                 key = (rid, grp, sec, desc)
@@ -611,12 +781,12 @@ def run(path, minw=8, maxshow=40):
                     inquote.setdefault(key, []).append(item)
                 else:
                     hits.setdefault(key, []).append(item)
-        for a, b, rid, grp, sec, desc in pos.get(k - 1, []):
-            frag = t[max(0, a-35):min(len(t), b+35)].replace('\u00a0', '°').replace('\t', ' ')
+        for a, b, rid, grp, sec, desc in pos.get(k, []):
+            frag = t[max(0, a-35):min(len(t), b+35)].replace('\u00a0', '°').replace('\t', ' ').replace('\n', '⏎')
             item = (f'абз. {k}' + (f' (п. {pkt})' if pkt else ''), frag.strip(), t[a:b])
             key = (rid, grp, sec, desc)
             (inquote if grp != 'ТЕХН' and inq(qs, a, b) else hits).setdefault(key, []).append(item)
-    dch = [d for d in doc_checks(paras) if d[0] not in ('D02', 'D04')]
+    dch = [d for d in doc_checks(paras) if d[0] not in ('D02', 'D04')] + struct_checks(paras)
     return paras, hits, inquote, dch
 
 MANUAL = """## Що скрипт не перевіряє — обов’язковий ручний прохід за зводом
@@ -628,14 +798,16 @@ MANUAL = """## Що скрипт не перевіряє — обов’язко
 - розд. 5: голос органу, час переказу позицій, повне називання учасників, формули рішень, порядок «підмет → дата»;
 - розд. 6: межі цитат, юридичний зміст, реквізити (лише коментар);
 - розд. 7: нерозривні пробіли проти невдалих розривів рядка видно лише у верстці — linebreak_nbsp.py по готовому файлу;
-- розд. 9: логічний розбір — суперечності, номери справ, дати, суми, ПІБ, ініціали, пропущені слова, практика ВП ВС за Індексом.
+- розд. 9: логічний розбір — суперечності, номери справ, дати, суми, ПІБ, ініціали, пропущені слова, практика ВП ВС за Індексом
+  (D11 лише показує, куди ведуть посилання на пункти; D12–D13 перевіряють дні й підсумки таблиць, але не суми в тексті).
 """
 
 def report(path, paras, hits, inquote, dch, maxshow):
     words = sum(len(p[0].split()) for p in paras)
     out = [f'# vrp_lint — {os.path.basename(path)}', '',
            f'Абзаців: {len(paras)}, слів: {words}. Правил-шаблонів: {len(R)} + перевірки документа. '
-           f'Знахідок поза цитатами: {sum(len(v) for v in hits.values())}; у цитатах (не правити): {sum(len(v) for v in inquote.values())}.', '']
+           f'Знахідок поза цитатами: {sum(len(v) for v in hits.values())}; у цитатах (не правити): {sum(len(v) for v in inquote.values())}. '
+           '«абз. N» — від 0, як у paras.txt (pravky_tools.py index); «п. N» — номер пункту документа.', '']
     for grp in ('ТЕХН', 'МОВА', 'МОВА*'):
         g = [(k, v) for k, v in hits.items() if k[1] == grp]
         if not g:
@@ -651,7 +823,7 @@ def report(path, paras, hits, inquote, dch, maxshow):
                 out.append(f'- … ще {len(v) - maxshow} (усі — у --json)')
             out.append('')
     if dch:
-        out += ['## Перевірки документа (скорочення, одноманітність, ПІБ, повтори)', '']
+        out += ['## Перевірки документа (скорочення, одноманітність, ПІБ, повтори, посилання на пункти, таблиці)', '']
         for rid, sec, d in dch:
             out.append(f'- {rid} [звід {sec}] {d}')
         out.append('')

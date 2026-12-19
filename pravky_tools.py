@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Інструменти для перенесення олівцевих правок літературного редактора в DOCX
-у режимі рецензування (tracked changes). Версія 3.1 (16.12.2026).
+у режимі рецензування (tracked changes). Версія 3.2 (19.12.2026).
 
 Робоча тека — поточна (cwd). Очікувані файли: orig.docx, scan.pdf, edits.py.
 
@@ -17,6 +17,9 @@
 Великий документ (800+ абзаців, сотні правок) збирається 2–4 хв — запускати у фоні.
 Великий скан (понад ~50 сторінок) — паралельними агентами: pravky_veliki.py (сторінки, поділ, зведення).
 
+3.2 (19.12.2026): розмітка між runs (якорі коментарів, закладки для перехресних посилань, межі прав доступу) —
+бар'єр: раніше правка через неї мовчки її видаляла (зник якір чужого коментаря); `proofErr` бар'єром не є;
+`check` звіряє ідентифікатори коментарів і закладок оригіналу з результатом.
 3.1 (16.12.2026): правка не може захопити фрагмент через уже внесену правку (tracked-фрагмент — бар'єр;
 раніше заміна «через» ins/del стирала текст між ними); zoom і scan — для сканів понад 99 сторінок (p-NNN.png).
 """
@@ -35,6 +38,9 @@ RPR_RE = re.compile(r'<w:rPr>.*?</w:rPr>', re.S)
 PARA_RE = re.compile(r'<w:p[ >].*?</w:p>', re.S)
 TRACKED_RE = re.compile(r'<w:(?:ins|del)(?:\s[^>]*)?>.*?</w:(?:ins|del)>', re.S)
 SPLIT = re.compile(r'<w:r((?:\s[^>]*)?)>(<w:rPr>(?:(?!</w:rPr>).)*</w:rPr>)?((?:<w:(?:br|tab|noBreakHyphen)/>)+)(<w:t(?:\s[^>]*)?>[^<]*</w:t>)</w:r>', re.S)
+# розмітка між runs, яку правка не може поглинути (якорі коментарів, закладки REF-полів, межі прав доступу тощо);
+# proofErr (позначки перевірки правопису) поглинати можна
+GAP_IGNORE = re.compile(r'<w:proofErr\b[^>]*/>|\s+')
 COMPLEX = re.compile(r'<w:(?:noBreakHyphen|softHyphen|tab|br|cr|sym|fldChar|instrText|footnoteReference|endnoteReference|drawing|object)\b')
 
 
@@ -98,7 +104,8 @@ class Doc:
 
     def replace(self, old, new, expect=None, para=None, skip_italic=True):
         """Замінює old → new (del+ins) у вказаному абзаці. Runs у <w:ins>/<w:del> пропускаються;
-        runs із полями, виносками, br/tab/noBreakHyphen — бар'єри; курсивні runs — лише з skip_italic=False."""
+        runs із полями, виносками, br/tab/noBreakHyphen — бар'єри; розмітка між runs (крім proofErr) — теж бар'єр;
+        курсивні runs — лише з skip_italic=False."""
         applied = 0
         while True:
             paras = self.paras()
@@ -124,7 +131,8 @@ class Doc:
                 while idx >= 0:
                     span = cmap[idx: idx + len(old)]
                     inv = sorted({c[0] for c in span})
-                    if (skip_italic and any(runs[i][4] for i in inv)) or any(not runs[i][5] for i in range(inv[0], inv[-1] + 1)):
+                    if (skip_italic and any(runs[i][4] for i in inv)) or any(not runs[i][5] for i in range(inv[0], inv[-1] + 1)) \
+                            or any(GAP_IGNORE.sub('', ptxt[runs[i - 1][1]:runs[i][0]]) for i in range(inv[0] + 1, inv[-1] + 1)):
                         idx = concat.find(old, idx + 1); continue
                     found = (pm.start(), runs, span, inv); break
                 if found: break
@@ -384,7 +392,17 @@ def cmd_check(out):
         print(f'{tag:24} {c}', '' if len(set(c)) == 1 else '  ← РОЗБІЖНІСТЬ')
     ch = [i for i in range(len(po)) if ''.join(TOK.findall(po[i])) != ''.join(TOK.findall(pa[i]))]
     print('змінено абзаців:', len(ch), 'від', ch[:1], 'до', ch[-1:])
-    return 0 if not bad and len(po) == len(pr) == len(pa) else 1
+    vtr = vtracheni_yakori(orig, new)
+    print('якорі коментарів і закладки оригіналу:', 'усі на місці' if not vtr else 'ВТРАЧЕНО ' + ', '.join(vtr))
+    return 0 if not bad and not vtr and len(po) == len(pr) == len(pa) else 1
+
+
+YAKIR = re.compile(r'<w:(commentRangeStart|commentRangeEnd|commentReference|bookmarkStart|bookmarkEnd)\s[^>]*?w:id="(\d+)"')
+
+
+def vtracheni_yakori(orig, new):
+    """Якорі коментарів і закладки, що були в оригіналі, але зникли з результату (тег + id)."""
+    return sorted(f'{t} {i}' for t, i in set(YAKIR.findall(orig)) - set(YAKIR.findall(new)))
 
 
 def cmd_review(a, b):
