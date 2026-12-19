@@ -19,6 +19,8 @@
 тому розриви в клітинках знаходяться, а рядки сусідніх колонок не склеюються; у таблицях
 без меж колонки можуть склеюватися, як і раніше.
 Верстка Word може трохи відрізнятися від LibreOffice, тому поодинокі розриви можливі.
+19.12.2026: пробіл ставиться лише у визначеному входженні фрази; якщо там уже нерозривний пробіл або
+входження не визначено — розрив лишається у звіті як невиправлений (раніше — пробіл в іншому входженні фрази).
 """
 import argparse, copy, io, os, re, shutil, subprocess, sys, tempfile, zipfile
 from lxml import etree as ET   # lxml зберігає оголошення просторів імен (mc:Ignorable)
@@ -224,6 +226,7 @@ def apply(docx_in, docx_out, breaks, always=True):
     root = ET.fromstring(xml)
     paras = para_nodes(root)
     done, log = 0, []
+    nevyznacheno = []   # розриви, для яких входження в документі не визначено (не виправлено)
     # а) завжди: «а. с.» + номер, «т.» + номер тому
     if always:
         for p, acc, text in paras:
@@ -248,16 +251,25 @@ def apply(docx_in, docx_out, breaks, always=True):
                 j = nt.find(key, j + 1)
         if not occ:
             continue
-        order = ([occ[nth]] if nth < len(occ) else []) + occ
-        for pi, a0, b0 in order:
-            p, acc, text = paras[pi]
-            run = text[a0:b0 + 1]
-            if ' ' in run:                       # є звичайний пробіл, на якому рядок рветься
-                for i in range(b0, a0, -1):      # зайві пробіли вилучити (подвійний пробіл — технічна описка)
-                    set_char(acc, i, '')
-                set_char(acc, a0, '\u00a0')
-                done += 1; log.append((why, (tail + ' ° ' + head)))
-                break
+        # 19.12.2026: лише входження з номером nth; якщо номер не визначено однозначно або там уже
+        # нерозривний пробіл — нічого не ставити (раніше пробіл ставився в першому-ліпшому іншому входженні
+        # фрази, а розрив лишався: проєкт щодо Татіщевої — 8 зайвих нерозривних пробілів за 4 ітерації)
+        if nth < len(occ):
+            pi, a0, b0 = occ[nth]
+        elif len(occ) == 1:
+            pi, a0, b0 = occ[0]
+        else:
+            nevyznacheno.append((why, tail + ' / ' + head))
+            continue
+        p, acc, text = paras[pi]
+        run = text[a0:b0 + 1]
+        if ' ' in run:                           # є звичайний пробіл, на якому рядок рветься
+            for i in range(b0, a0, -1):          # зайві пробіли вилучити (подвійний пробіл — технічна описка)
+                set_char(acc, i, '')
+            set_char(acc, a0, '\u00a0')
+            done += 1; log.append((why, (tail + ' ° ' + head)))
+        else:
+            nevyznacheno.append((why, tail + ' / ' + head))
         paras = para_nodes(root)
     with zipfile.ZipFile(docx_in) as zin, zipfile.ZipFile(docx_out + '.tmp', 'w', zipfile.ZIP_DEFLATED) as zout:
         for it in zin.infolist():
@@ -266,6 +278,8 @@ def apply(docx_in, docx_out, breaks, always=True):
                 data = ET.tostring(root, xml_declaration=True, encoding='UTF-8', standalone=True)
             zout.writestr(it, data)
     os.replace(docx_out + '.tmp', docx_out)
+    for why, frag in nevyznacheno:
+        log.append(('не виправлено — входження фрази не визначено', frag))
     return done, log
 
 def main():

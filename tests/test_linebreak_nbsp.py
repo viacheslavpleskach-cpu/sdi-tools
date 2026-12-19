@@ -19,6 +19,7 @@ except ImportError:                      # для bad_breaks lxml не потр�
     sys.modules['lxml'] = lx
     sys.modules['lxml.etree'] = lx.etree
 import linebreak_nbsp as lb  # noqa: E402
+HAS_LXML = 'lxml' in sys.modules and hasattr(sys.modules['lxml'], '__file__')
 
 
 class BadBreaks(unittest.TestCase):
@@ -50,6 +51,27 @@ class BadBreaks(unittest.TestCase):
         # а той самий фрагмент усередині іншої клітинки — входження (номер 1)
         lines = ['засідання відкрите і Ваші слова', None, 'засідання відкрите і', 'Ваші слова тощо', None]
         self.assertEqual(lb.bad_breaks(lines)[0][3], 1)
+
+
+@unittest.skipUnless(HAS_LXML, 'потрібен lxml')
+class Vkhodzhennia(unittest.TestCase):
+    """19.12.2026: нерозривний пробіл — лише у визначеному входженні фрази, не в першому-ліпшому."""
+
+    def test_ne_staviaty_v_inshomu_vkhodzhenni(self):
+        import tempfile, zipfile
+        ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        par = lambda s: f'<w:p><w:r><w:t xml:space="preserve">{s}</w:t></w:r></w:p>'
+        body = par('Закону «Про судоустрій і статус суддів» перший.') + \
+            par('Закону «Про судоустрій і\u00a0статус суддів» другий.') + par('Закону «Про судоустрій і статус суддів» третій.')
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, 'a.docx')
+            with zipfile.ZipFile(f, 'w') as z:
+                z.writestr('word/document.xml', f'<w:document {ns}><w:body>{body}</w:body></w:document>')
+            n, log = lb.apply(f, f, [('1: однолітерне слово в кінці рядка', 'Про судоустрій і', 'статус суддів»', 1)], always=False)
+            x = zipfile.ZipFile(f).read('word/document.xml').decode()
+        self.assertEqual(n, 0)
+        self.assertEqual(x.count('і\u00a0статус'), 1)
+        self.assertTrue(any('не виправлено' in w for w, _ in log), log)
 
 
 if __name__ == '__main__':

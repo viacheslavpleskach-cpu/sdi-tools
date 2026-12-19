@@ -81,5 +81,58 @@ class TestVrpLint(unittest.TestCase):
         self.assertFalse([d for r, _, d in dch if r in ('D12', 'D13')])
 
 
+class TestStresTest(unittest.TestCase):
+    """1.1 (19.12.2026): знахідки стрес-тесту скіла і звід v5.8."""
+
+    def ids(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, 't.txt')
+            with open(f, 'w', encoding='utf-8') as fh:
+                fh.write(text)
+            _paras, hits, inq, _dch = VL.run(f)
+        return {k[0] for k in hits}, {k[0] for k in inq}
+
+    def test_statti_z_indeksom_ne_diapazon(self):
+        self.assertNotIn('T04', self.ids('Порушено статтю 172-6 КУпАП і статтю 366-2 КК України.')[0])
+        self.assertIn('T04', self.ids('Події відбулися у 2023-2025 роках.')[0])
+
+    def test_slovo_z_velykoi(self):
+        h = self.ids('Даний висновок зроблено. Згідно закону суд діяв.')[0]
+        self.assertIn('L024', h)
+        self.assertTrue(any(i.startswith('L') and i != 'L024' for i in h), h)
+
+    def test_iz_na_pochatku_rechennia(self):
+        self.assertIn('M13', self.ids('Суд розглянув. З того самого листа видно, що строк сплив.')[0])
+
+    def test_korotka_tsytata_zakhyshchena(self):
+        h, q = self.ids('Суд зазначив: «даний позов підлягає задоволенню».')
+        self.assertNotIn('L024', h)
+        self.assertIn('L024', q)
+
+    def test_o_ob(self):
+        self.assertNotIn('M14', self.ids('Засідання почалося о 08:30 і о 01:15.')[0])
+        self.assertIn('M14', self.ids('Засідання почалося о 11:30.')[0])
+        self.assertIn('M14', self.ids('Засідання почалося об 08:30.')[0])
+
+    def test_iz_pershoho_sichnia(self):
+        self.assertIn('M16', self.ids('Мораторій діяв у період з 1 січня до 12 січня 2007 року.')[0])
+
+    def test_zokrema_i_skarga_suddi(self):
+        self.assertNotIn('P03', self.ids('У постанові, зокрема, зазначено таке.')[0])
+        self.assertNotIn('V08', self.ids('Вища рада правосуддя розглянула справу за скаргою судді на рішення палати.')[0])
+        self.assertIn('V08', self.ids('Скаржник у скарзі просив притягнути особу.')[0])
+
+    def test_oficiini_nazvy(self):
+        h = self.ids('Європейський суд з прав людини у справі «Бурдов проти Росії» констатував порушення.')[0]
+        self.assertNotIn('V01', h)
+        self.assertNotIn('M11', h)
+
+    def test_dopovidacha_i_rymski_tsyfry(self):
+        h = self.ids('Розглянувши висновок доповідача – дисциплінарного інспектора Вищої ради правосуддя. Закон № 1402-УП.')[0]
+        self.assertIn('V23', h)
+        self.assertIn('T27', h)
+        self.assertNotIn('T27', self.ids('Закон України № 1402-VIII.')[0])
+
+
 if __name__ == '__main__':
     unittest.main()
