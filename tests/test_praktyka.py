@@ -9,6 +9,8 @@
   скидав фільтр (hudoc.py); номер заяви «21722-11», «no. 21722/11», «21722/2011» давав нуль;
 - codices.py, cjeu.py: слова з дефісом чи апострофом ламали запит FTS5; нерозривний дефіс у текстах рішень Суду ЄС
   («C‑896/19») не знаходився за звичайним; назва справи ЄСПЛ із діакритикою не знаходилася.
+- hudoc.py 0.6.0: зіпсовані номери пунктів («216199.», «3O.»), короткий пункт перед переліком і рядки переліку
+  «(a) …; and» давали пропуски номерів і хибні заголовки розділів.
 Звірка самих даних із HUDOC, EUR-Lex і тематичними добірками (потрібна мережа) — tests/zvirka_praktyky.py, вручну.
 """
 import argparse
@@ -131,6 +133,43 @@ class Hudoc(unittest.TestCase):
     def test_daty_u_filtrakh(self):
         f = hudoc.filtry(self.ns(vid="01.01.2025", do="2025"), {})
         self.assertEqual((f["vid"], f["do"]), ("2025-01-01", "2025-12-31"))
+
+
+class HudocRozbir(unittest.TestCase):
+    """rozibraty(): зіпсовані номери пунктів, короткий пункт перед переліком, рядки переліку (з 0.6.0)."""
+    POCH = "<p>Delivers the following judgment, which was adopted on that date:</p>"
+    DOVHYI = " The Court reiterates the general principles of its case-law, which are well established and apply here."
+
+    def rozbir(self, *abz):
+        p = hudoc.rozibraty(self.POCH + "".join(f"<p>{t}</p>" for t in abz))
+        return {y["n"]: y for y in p if y["n"]}, {y["rozdil"] for y in p}
+
+    def test_zipsovanyi_nomer(self):
+        abz = [f"{k}." + self.DOVHYI for k in (1, 2)] + ["3199." + self.DOVHYI, "44." + self.DOVHYI]
+        abz += [f"{k}." + self.DOVHYI for k in range(5, 10)] + ["1O." + self.DOVHYI]
+        n, _ = self.rozbir(*abz)
+        self.assertEqual(sorted(n), list(range(1, 11)))
+        self.assertTrue(n[3]["tekst"].startswith("The Court"))
+
+    def test_rymski_ne_nomer(self):
+        n, rozd = self.rozbir("1." + self.DOVHYI, "2." + self.DOVHYI, "II. THE LAW", "3." + self.DOVHYI)
+        self.assertEqual(sorted(n), [1, 2, 3])
+        self.assertIn("II. THE LAW", rozd)
+
+    def test_korotkyi_punkt_pered_perelikom(self):
+        n, rozd = self.rozbir("1." + self.DOVHYI, "2. On the merits, the Supreme Court noted",
+                              "(a) that there had been no manifest error; and", "(b) that the penalty was fair.",
+                              "3." + self.DOVHYI)
+        self.assertEqual(sorted(n), [1, 2, 3])
+        self.assertIn("(a) that there had been no manifest error; and", n[2]["tekst"])
+        self.assertFalse(any("(a) that" in r for r in rozd))
+
+    def test_pidzaholovok_lyshaietsia(self):
+        n, rozd = self.rozbir("1." + self.DOVHYI, "2." + self.DOVHYI, "3. The first applicant", "3." + self.DOVHYI,
+                              "(a) The applicant's submissions", "4." + self.DOVHYI)
+        self.assertEqual(sorted(n), [1, 2, 3, 4])
+        self.assertTrue(any(r.endswith("3. The first applicant") for r in rozd))
+        self.assertTrue(any(r.endswith("(a) The applicant's submissions") for r in rozd))
 
 
 class FtsZapyt(unittest.TestCase):

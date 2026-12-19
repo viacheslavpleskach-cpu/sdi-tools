@@ -26,7 +26,7 @@ HUDOC віддає не більше 10 000 записів на запит — �
 import argparse, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.5.0"
+VERSIA = "0.6.0"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -414,7 +414,8 @@ def zapyt_hudoc(f, a):
     if f["derzhava"]:
         ch.append("(" + " OR ".join(f"respondent:{x}" for x in sorted(f["derzhava"])) + ")")
     if f["sklad"]:
-        ch.append("(" + " OR ".join(f"documentcollectionid2:{k}" for k in sorted(f["sklad"])) + ")")
+        # без лапок HUDOC шукає неточно (DECGRANDCHAMBER OR GRANDCHAMBER для України — 0 замість 3)
+        ch.append("(" + " OR ".join(f'documentcollectionid2:"{k}"' for k in sorted(f["sklad"])) + ")")
     if f["vazhl"]:
         ch.append("(" + " OR ".join(f"importance:{k}" for k in sorted(f["vazhl"])) + ")")
     if f["stattia"]:
@@ -526,18 +527,27 @@ def vybirka(a, sl, dzherelo="auto"):
         mx = m.get("max_createddate")
         if mx:  # документи, додані після збирання індексу
             zq = zapyt_hudoc(f, a) + f' AND createddate>"{mx}"'
-            novi, _ = rezultaty(zq, POLIA_ECHR)
-            bachyv = {r["itemid"] for r in rows}
-            dod = [r for r in novi if vidpovidaie(r, f) and r.get("itemid") not in bachyv]
-            rows = dod + rows
-            opys += f" + {len(dod)} доданих у HUDOC після збирання"
+            try:
+                novi, _ = rezultaty(zq, POLIA_ECHR)
+            except SystemExit as e:   # HUDOC недоступний — працюємо з індексом
+                log(f"УВАГА: HUDOC недоступний ({e}) — показано лише записи індексу; документи, додані в HUDOC "
+                    f"після {mx[:10]}, не перевірено.")
+                opys += f"; HUDOC недоступний — документи, додані після {mx[:10]}, не перевірено"
+            else:
+                bachyv = {r["itemid"] for r in rows}
+                dod = [r for r in novi if vidpovidaie(r, f) and r.get("itemid") not in bachyv]
+                rows = dod + rows
+                opys += f" + {len(dod)} доданих у HUDOC після збирання"
         rows.sort(key=lambda r: r.get("kpdate") or "", reverse=True)
+        a._vsogo = len(rows)
         if getattr(a, "limit", None):
             rows = rows[:a.limit]
         return rows, opys
     zq = zapyt_hudoc(f, a)
     rows, vsogo = rezultaty(zq, POLIA_ECHR, limit=getattr(a, "limit", None))
     tochni = [r for r in rows if vidpovidaie(r, f)]
+    # з --limit точна кількість після фільтра невідома: HUDOC рахує за своїм (неточним) запитом
+    a._vsogo = len(tochni) if len(rows) >= vsogo else f"≤{vsogo} (за запитом HUDOC; точний фільтр — лише для отриманих)"
     return tochni, f"HUDOC напряму: запит «{zq}»; HUDOC {vsogo}, отримано {len(rows)}, після точного фільтра {len(tochni)}"
 
 
@@ -615,7 +625,10 @@ def zapysaty(riadky, shliakh, arkush="HUDOC"):
 def cmd_meta(a):
     sl = slovnyky()
     rows, opys = vybirka(a, sl, a.dzherelo)
-    log(f"Джерело: {opys}; знайдено {len(rows)}; запитів до HUDOC {LICHYLNYK['zapyty']}")
+    vsogo = getattr(a, "_vsogo", len(rows))
+    pokaz = f"знайдено {vsogo}, показано {len(rows)} (--limit {a.limit})" if (
+        getattr(a, "limit", None) and vsogo != len(rows)) else f"знайдено {len(rows)}"
+    log(f"Джерело: {opys}; {pokaz}; запитів до HUDOC {LICHYLNYK['zapyty']}")
     riadky = [riadok(r, sl) for r in rows]
     if a.kolonky:
         kk = [k.strip() for k in a.kolonky.split(",") if k.strip()]
@@ -715,23 +728,48 @@ def rozibraty(html_tekst):
         nonlocal shliakh
         shliakh = [x for x in shliakh if x[0] < riven] + [(riven, t)]
 
+    def nastupnyi_nomer(i_abz):
+        """Номер найближчого наступного пункту, що продовжує нумерацію (або None)."""
+        for v2, t2 in p.abz[i_abz + 1:i_abz + 12]:
+            m2 = re.match(r"^(\d{1,4})\.\s", t2)
+            if v2 == "abz" and m2 and ostannii < int(m2.group(1)) <= ostannii + 4:
+                return int(m2.group(1))
+        return None
+
     for i_abz, (vyd, t) in enumerate(p.abz):
         if i_abz <= pochatok:
             punkty.append({"n": None, "rozdil": "Шапка", "chastyna": "osnovna", "tekst": t}); continue
         m = re.match(r"^(\d{1,4})\.\s+(.+)", t, re.S)
-        bez_kintsia = len(t) < 200 and not re.search(r"[.;:,”\"»)…]$", t)
+        if vyd == "abz" and ostannii and chastyna != "dumka":
+            # номер пункту, зіпсований у джерелі: «216199.» (злитий з іншою нумерацією), «421.», «3O.», «l.»
+            m_z = re.match(r"^(\d[\dOol]{0,6}|[Ool]\d{1,6})\.\s+(.+)", t, re.S)   # без «I.», «II.» — це римські цифри
+            ochik = str(ostannii + 1)
+            if m_z and not (m and ostannii < int(m.group(1)) <= ostannii + 3):
+                tok = m_z.group(1)
+                vypr = tok.translate(str.maketrans("Ool", "001"))
+                if (vypr == ochik and tok != vypr) or (
+                        tok.isdigit() and tok != ochik and len(tok) <= len(ochik) + 3 and len(m_z.group(2)) > 80
+                        and (tok.startswith(ochik) or tok.endswith(ochik))):
+                    t = ochik + ". " + m_z.group(2)
+                    m = re.match(r"^(\d{1,4})\.\s+(.+)", t, re.S)
+        bez_kintsia = len(t) < 200 and not re.search(r"[.;:,”\"»)…—–-]$", t)
+        # рядок переліку («(a) that …; and», «(i) to …») — частина пункту, а не заголовок
+        perelik = bool((len(t) > 70 and re.match(rf"^(\([a-z]\)|\({RYMSKI}\))\s+[a-zа-яіїєґ]", t))
+                       or re.search(r"(?:[;,]\s*|\s)\[?(and|or|та|і|й|або|чи)\]?$", t))
         if vyd == "abz" and not m and len(t) < 200 and ZAGOLOVKY.match(t):
             if DUMKA.search(t) and osn_bulo:      # зміст на початку документа не перемикає на думки
                 chastyna, ostannii = "dumka", 0
             elif DODATOK.match(t) and osn_bulo:
                 chastyna = "dodatok"
             zagolovok(0, t); potochnyi = None; continue
-        if vyd == "abz" and m and bez_kintsia and len(t) < 100 and not VSTUP.search(t):
+        if (vyd == "abz" and m and bez_kintsia and len(t) < 100 and not VSTUP.search(t)
+                and not (ostannii and int(m.group(1)) == ostannii + 1 and nastupnyi_nomer(i_abz) != ostannii + 1)):
             zagolovok(2, t); potochnyi = None; continue   # «1. The first applicant» — підзаголовок, не пункт
+            # (короткий «65. On the merits, the Supreme Court noted» з наступним номером 66 — це пункт)
         if (vyd == "abz" and not m and bez_kintsia and re.match(r"^[A-ZА-ЯІЇЄҐ]", t)
                 and t.upper() == t and re.search(r"[A-ZА-ЯІЇЄҐ]{4}", t)):
             zagolovok(0, t); potochnyi = None; continue
-        if vyd == "abz" and not m and bez_kintsia and re.match(rf"^([A-H]\.|\([a-z]\)|\({RYMSKI}\)|\d\.)\s", t):
+        if vyd == "abz" and not m and bez_kintsia and not perelik and re.match(rf"^([A-H]\.|\([a-z]\)|\({RYMSKI}\)|\d\.)\s", t):
             riven = (1 if re.match(r"^[A-H]\.", t) else 2 if re.match(r"^\d\.", t) else
                      4 if re.match(rf"^\({RYMSKI}\)", t) else 3)
             zagolovok(riven, t); potochnyi = None; continue
@@ -749,7 +787,7 @@ def rozibraty(html_tekst):
     return punkty
 
 
-ROZBIR_VERSIA = 5  # змінюється, коли змінюється rozibraty(): кеш перерозбирається
+ROZBIR_VERSIA = 6  # змінюється, коли змінюється rozibraty(): кеш перерозбирається
 
 
 def tekst(itemid, baza="ECHR"):
@@ -1026,12 +1064,25 @@ def cmd_punkt(a):
                 print("# Повного українського перекладу в HUDOC немає — у документі власний переклад (без позначок); "
                       "англійський оригінал цитованого пункту — у звіт.")
     znaideno = False
+    nayavni = {y["n"] for y in p if y["n"] and y["chastyna"] == chastyna}
+    vidsutni = sorted(n for n in nomery if n not in nayavni and 0 < n < max(nayavni or {0}))
+    # номер пункту пропущено в джерелі (зазвичай його текст злито з попереднім пунктом) — показати § N−1
+    pokazaty = set(nomery) | {n - 1 for n in vidsutni if n - 1 in nayavni}
     for y in p:
-        if y["n"] in nomery and y["chastyna"] == chastyna:
+        if y["n"] in pokazaty and y["chastyna"] == chastyna:
             znaideno = True
+            if y["n"] not in nomery:
+                print(f"\n# § {y['n'] + 1} у тексті немає окремим пунктом (номер пропущено в джерелі) — "
+                      f"найімовірніше, його текст у кінці § {y['n']}; перевірте за оригіналом.")
             print(f"\n§ {y['n']}  [{y['rozdil']}]\n{y['tekst']}")
             if y["n"] in ukr:
                 print(f"--- укр. § {y['n']}:\n{ukr[y['n']]['tekst']}")
+            elif ukr and y["n"] - 1 in ukr:
+                print(f"--- укр. § {y['n']}: окремого пункту в перекладі немає (номер пропущено) — найімовірніше, "
+                      f"його текст у кінці § {y['n'] - 1} перекладу:\n{ukr[y['n'] - 1]['tekst']}")
+    for n in vidsutni:
+        if n - 1 not in nayavni:
+            print(f"\n# § {n} у тексті немає (номер пропущено в джерелі; див. struktura).")
     if not znaideno:
         print(f"Пунктів {a.punkty} у {'окремих думках' if a.dumka else 'основному тексті'} не знайдено (див. struktura).")
     print(f"\nДжерело: https://hudoc.echr.coe.int/eng?i={a.itemid}")
