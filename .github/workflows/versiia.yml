@@ -12,7 +12,7 @@ jobs:
   versiia:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Попередній стан main
         if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
         run: git fetch --depth=1 origin "${{ github.event.before }}"

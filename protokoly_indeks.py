@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Покажчик протоколів автоматизованого розподілу судових справ (сайт ДСА, oddata/757) для protokoly_poshuk.py.
 
-Автор: В'ячеслав Плескач. Версія 1.3 (13.12.2026): відомі прогалини ДСА (дні публікації, архіви яких є в паспорті, але
+Автор: В'ячеслав Плескач. Версія 1.4 (19.12.2026): тимчасова недоступність джерела (HTTP 5xx чи 429, обрив чи тайм-аут
+з'єднання на всіх архівах дня) у днях публікації, свіжіших за --terpity-dniv (типово 5), не валить dni: попередження
+GitHub (::warning) і код 0; день не позначається обробленим, тож наступний запуск пробує його знову. Старіші дні з таким
+збоєм і всі інші помилки — як раніше, код 3. Раніше кожен збій сховища ДСА (19.12.2026 — 502 на всіх файлах) давав
+«червоний» запуск і лист, хоча наступний запуск і так дотягував дні. Версія 1.3 (13.12.2026): відомі прогалини ДСА (дні публікації, архіви яких є в паспорті, але
 сервер віддає 404; перелік — VIDOMI_PROGALYNY) не валять dni (лише попередження, код 0) і не роблять півріччя «новим» у plan;
 їх і далі пробують щоразу, коли півріччя обробляється через інші нові дні, — щойно ДСА виправить архів, день буде оброблено.
 Раніше кожен запуск збірки був «червоним» і заново перезбирав і перепубліковував 2026 рік без нових даних. Версія 1.2 (13.12.2026): rik — база на диску й відбір повторів за вузькими колонками (перша збірка
@@ -14,9 +18,11 @@
 публікується лише в ПРИВАТНОМУ репозиторії (viacheslavpleskach-cpu/protokoly-indeks).
 
 Команди:
-  dni   --rik РРРР --out ТЕКА [--obrobleno файл.json] [--procesiv N] [--dni РРРРММДД,…]
+  dni   --rik РРРР --out ТЕКА [--obrobleno файл.json] [--procesiv N] [--dni РРРРММДД,…] [--terpity-dniv N]
         обробити дні публікації року (лише ті, чиїх архівів ще немає в obrobleno) → ТЕКА/den_РРРРММДД.parquet;
         obrobleno.json: {день: [адреси архівів]} — зміна адреси (ДСА переопублікував архів) = день обробляється знову.
+        Код 3 — є помилки; тимчасова недоступність джерела в днях не старших за --terpity-dniv (0 — завжди помилка) —
+        лише попередження й код 0 (1.4).
   rik   --rik РРРР --dni ТЕКА --out ТЕКА2 [--ranishi kliuchi_РРРР.parquet,…]
         зібрати рік: повтори одного протоколу (doc_dbid+doc_id) — лише найраніший день публікації; протоколи, що вже є
         в покажчиках попередніх років (--ranishi), відкидаються. Результат: sud_РРРР_NN (усі колонки, 64 групи за
@@ -35,6 +41,7 @@
 Ключ справи k — як у edrsr.py 3.11+: без усіх пробільних символів і регістру, без кінцевого літерного суфікса.
 """
 import argparse, glob, hashlib, json, os, re, subprocess, sys, time, zipfile
+import datetime as dt
 from concurrent.futures import ProcessPoolExecutor
 
 TUT = os.path.dirname(os.path.abspath(__file__))
@@ -50,6 +57,9 @@ VIDOMI_PROGALYNY = {
     '20260827': '404 на сайті ДСА (перевірено 13.12.2026)',
     '20261105': '404 на сайті ДСА (перевірено 13.12.2026)',
 }
+# 1.4: тимчасова недоступність джерела — коди curl мережі й тайм-ауту; для коду 22 — HTTP 429 і 5xx
+CURL_TYMCHASOVI = {5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92}
+TERPITY_DNIV = 5
 PROBILY_SQL = r'[\s\x{0B}\x{1C}-\x{1F}\x{85}\pZ\x{200B}\x{2060}\x{FEFF}]+'
 KEY_SQL = (f"regexp_replace(lower(regexp_replace(coalesce(case_number,''), '{PROBILY_SQL}', '', 'g')), "
            f"'-[^/0-9-]{{1,4}}$', '')")
@@ -74,11 +84,28 @@ def sha256(p):
     return h.hexdigest()
 
 
+def tymchasova(kod, stderr):
+    """1.4: чи збій curl — тимчасова недоступність джерела (обрив, тайм-аут, HTTP 429 чи 5xx), а не відсутній файл."""
+    if kod in CURL_TYMCHASOVI:
+        return True
+    if kod == 22:
+        m = re.search(r'error:\s*(\d{3})', stderr or '')
+        return bool(m) and (m.group(1) == '429' or m.group(1).startswith('5'))
+    return False
+
+
+def vik_dniv(day, sohodni=None):
+    """Скільки днів минуло від дня публікації РРРРММДД (1.4)."""
+    d = dt.date(int(day[:4]), int(day[4:6]), int(day[6:8]))
+    return ((sohodni or dt.date.today()) - d).days
+
+
 def obrobyty_den(args):
-    """Один день публікації: усі його архіви → den_РРРРММДД.parquet. → (день, протоколів, помилка)."""
+    """Один день публікації: усі його архіви → den_РРРРММДД.parquet.
+    → (день, протоколів, помилка, тимчасова: усі помилки — недоступність джерела)."""
     day, files, out = args
     duckdb = need('duckdb')
-    rows, errs = [], []
+    rows, errs, tymch = [], [], True
     for url, name, src in files:
         z = os.path.join(out, f'_{day}_{name}')
         for att in range(4):
@@ -88,6 +115,7 @@ def obrobyty_den(args):
             time.sleep(10 * (att + 1))
         else:
             errs.append(f'{name}: {rc.stderr[:120]}')
+            tymch = tymch and tymchasova(rc.returncode, rc.stderr)
             continue
         try:
             with zipfile.ZipFile(z) as zf:
@@ -97,11 +125,12 @@ def obrobyty_den(args):
                             rows.append(P.row(x, day, src))
         except Exception as e:
             errs.append(f'{name}: {repr(e)[:120]}')
+            tymch = False
         finally:
             if os.path.exists(z):
                 os.remove(z)
     if errs:
-        return day, None, '; '.join(errs)[:400]
+        return day, None, '; '.join(errs)[:400], tymch
     con = duckdb.connect()
     con.execute('CREATE TABLE t (' + ', '.join(f'"{c}" VARCHAR' for c in P.F) + ')')
     if rows:
@@ -110,7 +139,7 @@ def obrobyty_den(args):
     tmp = os.path.join(out, f'den_{day}.parquet.part')
     con.execute(f"COPY t TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)")
     os.replace(tmp, os.path.join(out, f'den_{day}.parquet'))
-    return day, len(rows), ''
+    return day, len(rows), '', False
 
 
 def cmd_dni(a):
@@ -126,13 +155,17 @@ def cmd_dni(a):
         days = [d for d in days if (d[4:6] <= '06') == (a.pivrik == 1)]
     todo = [d for d in days if sorted(u for u, _, _ in res[d]) != sorted(obr.get(d, []))]
     log(f'{a.rik}: днів у наборі {len(days)}, до обробки {len(todo)} (процесів {a.procesiv})')
-    t, done, fail, progalyny = time.time(), 0, [], []
+    t, done, fail, progalyny, vidkladeno = time.time(), 0, [], [], []
     with ProcessPoolExecutor(a.procesiv) as ex:
-        for day, n, err in ex.map(obrobyty_den, [(d, res[d], a.out) for d in todo]):
+        for day, n, err, tymch in ex.map(obrobyty_den, [(d, res[d], a.out) for d in todo]):
             if n is None:
                 if day in VIDOMI_PROGALYNY:        # 1.3: відома прогалина — не помилка запуску
                     progalyny.append(day)
                     log(f'  {day}: відома прогалина ({VIDOMI_PROGALYNY[day]}) — пропущено: {err[:160]}')
+                    continue
+                if tymch and a.terpity_dniv > 0 and vik_dniv(day) <= a.terpity_dniv:   # 1.4
+                    vidkladeno.append(day)
+                    log(f'  {day}: джерело тимчасово недоступне — повтор наступним запуском: {err}')
                     continue
                 fail.append(day)
                 log(f'  {day}: ПОМИЛКА {err}')
@@ -146,7 +179,12 @@ def cmd_dni(a):
     if a.obrobleno:
         json.dump(obr, open(a.obrobleno, 'w', encoding='utf-8'), ensure_ascii=False, indent=0, sort_keys=True)
     log(f'Готово: {done} днів за {time.time() - t:.0f} с; помилок {len(fail)}' + (f': {", ".join(fail[:10])}' if fail else '')
+        + (f'; відкладено (джерело недоступне): {", ".join(vidkladeno)}' if vidkladeno else '')
         + (f'; відомі прогалини пропущено: {", ".join(progalyny)}' if progalyny else ''))
+    if vidkladeno:                                 # 1.4: попередження в анотаціях GitHub, а не збій
+        print(f'::warning title=Джерело тимчасово недоступне::{a.rik}: дні {", ".join(vidkladeno)} не завантажено '
+              f'(HTTP 5xx/429, обрив чи тайм-аут); наступний запуск спробує знову. Помилкою стане день, старший за '
+              f'{a.terpity_dniv} дн.', flush=True)
     if fail:
         sys.exit(3)
 
@@ -316,6 +354,8 @@ def main():
     d.add_argument('--obrobleno'); d.add_argument('--procesiv', type=int, default=max(1, (os.cpu_count() or 2)))
     d.add_argument('--dni', help='лише ці дні, РРРРММДД через кому')
     d.add_argument('--pivrik', type=int, choices=[1, 2], help='лише січень–червень (1) або липень–грудень (2)')
+    d.add_argument('--terpity-dniv', type=int, default=TERPITY_DNIV,
+                   help='тимчасова недоступність джерела в днях, не старших за N, — попередження, а не помилка (1.4; 0 — завжди помилка)')
     r = sp.add_parser('rik'); r.add_argument('--rik', type=int, required=True); r.add_argument('--dni', required=True)
     r.add_argument('--out', required=True); r.add_argument('--ranishi', help='kliuchi_РРРР.parquet попередніх років через кому')
     r.add_argument('--memory', default='4GB')
