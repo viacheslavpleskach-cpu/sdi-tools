@@ -124,6 +124,36 @@ class PeredPush(unittest.TestCase):
         self.assertIn("x.py", r.stdout)
         self.assertIn("чужий коміт", r.stdout.split("Коміти main")[-1])
 
+    SKRYPT = '"""Скрипт.\nВерсія 1.0.0 (19.12.2026).\n"""\nVERSION = \'1.0.0\'\n\n\ndef f():\n    return 1\n'
+
+    def test_versiia_skryptu_dvoma_chatamy(self):
+        # 1.2: обидва чати піднімають версію того самого скрипта; A свідомо розв'язав конфлікт (своя версія новіша)
+        for d in (self.a, self.b):
+            g(d, "pull", "-q", "origin", "main")
+        self.zmina(self.a, {"z.py": self.SKRYPT}, "скрипт", msg="скрипт")
+        g(self.a, "push", "-q", "origin", "main")
+        run(self.a, sys.executable, "-I", "skil/pered_push.py", "pochatok")
+        g(self.b, "pull", "-q", "origin", "main")
+        run(self.b, sys.executable, "-I", "skil/pered_push.py", "pochatok")
+        b_t = self.SKRYPT.replace("Версія 1.0.0", "Версія 1.1.0 (19.12.2026): б.\nВерсія 1.0.0").replace("'1.0.0'", "'1.1.0'") \
+            + "\n\ndef g():\n    return 2\n"
+        self.zmina(self.b, {"z.py": b_t}, "чужий скрипт 1.1.0", msg="чужий скрипт")
+        g(self.b, "push", "-q", "origin", "main")
+        # A забрав main і поклав поверх свою версію: рядки main на місці, свій опис — окремим рядком, VERSION — свій
+        g(self.a, "pull", "-q", "--rebase", "origin", "main")
+        a_t = b_t.replace("Версія 1.1.0 (19.12.2026): б.", "Версія 1.2.0 (20.12.2026): а.\nВерсія 1.1.0 (19.12.2026): б.") \
+            .replace("'1.1.0'", "'1.2.0'").replace("    return 1\n", "    return 1\n\n\ndef h():\n    return 3\n")
+        self.zmina(self.a, {"z.py": a_t}, "свій скрипт 1.2.0")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # а копія без змін main (немає def g і рядка «б.») — і далі код 2, попри версії
+        g(self.a, "reset", "-q", "--hard", "origin/main")
+        stara = self.SKRYPT.replace("Версія 1.0.0", "Версія 1.2.0 (20.12.2026): а.\nВерсія 1.0.0").replace("'1.0.0'", "'1.2.0'")
+        self.zmina(self.a, {"z.py": stara}, "копія")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("z.py", r.stdout)
+
     def test_druhyi_push_toho_zh_chatu(self):
         # 1.1: другий коміт того самого чату змінює ті самі рядки, що й його попередній push, — не «чужі зміни»
         self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "перший")
