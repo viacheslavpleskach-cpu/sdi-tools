@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки ресурсу «Judex» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.9 (12.12.2026): поле «a» — дата додавання запису на вкладку (переноситься з --poperedni; новим записам — дата запуску), для порядку «Спершу останні додані». Версія 1.8 (08.12.2026): посилань на Google Диск у ua/dani.json немає; окремі думки — лише на hcj.gov.ua: звірені посилання з ua_okremi_dumky.csv, для інших записів — файли «…_od…» набору 16a4fb23; ua_dodatky.py бере ідентифікатори Диска з реєстру.
+Автор: В'ячеслав Плескач. Версія 1.10 (20.12.2026; відповідь на зовнішній аудит Judex 20.12.2026, знахідки 1–4, 6, 8, 11):
+реєстр виправлень ua_vypravlennia.csv (вилучити хибний запис чи змінити поле — з підставою і джерелом; Реєстр_рішень_ВРП.csv
+не правиться: його перебудовують з Диска); звірка записів ДП і ВРП з відкритими даними ВРП (04ccf0ad, 16a4fb23) — запис
+без посилання hcj.gov.ua, номера якого в наборах за охоплений ними період немає чи який має там іншу дату, не публікується
+(карантин, назва у виводі); стягнення рішень ДП — з офіційного набору 305877d5 (data.gov.ua, «Притягнення до дисциплінарної
+відповідальності»), текст рішення — запасне джерело; змішані рішення («про притягнення судді А та відмову у притягненні
+судді Б») — вид «притягнення» і позначка zm; вид і результат перераховуються, коли назву уточнено з тексту рішення.
+Версія 1.9 (12.12.2026): поле «a» — дата додавання запису на вкладку (переноситься з --poperedni; новим записам — дата запуску), для порядку «Спершу останні додані». Версія 1.8 (08.12.2026): посилань на Google Диск у ua/dani.json немає; окремі думки — лише на hcj.gov.ua: звірені посилання з ua_okremi_dumky.csv, для інших записів — файли «…_od…» набору 16a4fb23; ua_dodatky.py бере ідентифікатори Диска з реєстру.
 
 Джерела (лише загальнодоступні відомості):
   • Реєстр_рішень_ВРП.csv (цей репозиторій) — рішення Дисциплінарних палат по суті і рішення ВРП за скаргами на них;
@@ -178,9 +185,90 @@ def vyd(org, title):
         if "скасуванн" in t: return "скасовано"
         if "змін" in t: return "змінено"
         return "інше"
-    if "відмову" in t or "відмову у притягненні" in t: return "відмова у притягненні"
-    if "притягнення" in t: return "притягнення"
+    # змішане рішення («Про притягнення судді А … та відмову у притягненні судді Б») — притягнення (з 1.10; раніше —
+    # відмова, бо «відмову» перевірялася першою: 18 таких рішень мали стягнення в наборі 305877d5, але не на вкладці)
+    if "притягнен" in bez_vidmovy(t): return "притягнення"
+    if "відмов" in t: return "відмова у притягненні"
     return "інше"
+
+
+def bez_vidmovy(t):
+    """Назва без зворотів «відмову у (в) притягненні» — що лишилося «притягнення», те й є притягненням."""
+    return re.sub(r"відмов\w*\s+(?:у|в)\s+притягненн\w*", " ", t.lower())
+
+
+def zmishane(org, title):
+    """Рішення ДП і про притягнення одних суддів, і про відмову щодо інших."""
+    t = (title or "").lower()
+    return org in ("1дп", "2дп", "3дп") and "відмов" in t and "притягнен" in bez_vidmovy(t)
+
+
+VYPR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ua_vypravlennia.csv")
+VYPR_SPYSKY = ("stj", "kv", "rz", "tm")          # поля-списки: значення через «|»
+VYPR_ZABORONENI = ("id", "o", "n")
+
+
+def vypravlennia(p=VYPR):
+    """Реєстр виправлень → ({id: підстава} для вилучення, [(id, поле, значення)] для зміни).
+    Стовпці: id;dia;pole;znachennia;pidstava;dzherelo;data; dia — vyluchyty або zminyty. Підстава й джерело обов'язкові."""
+    vyl, zm = {}, []
+    if not p or not os.path.exists(p):
+        return vyl, zm
+    with open(p, encoding="utf-8-sig") as f:
+        riadky = list(csv.DictReader(f, delimiter=";"))
+    for k, x in enumerate(riadky, 2):
+        i, dia = (x.get("id") or "").strip(), (x.get("dia") or "").strip()
+        if not i:
+            continue
+        if not (x.get("pidstava") or "").strip() or not (x.get("dzherelo") or "").strip():
+            sys.exit(f"{os.path.basename(p)}, рядок {k}: немає підстави чи джерела для {i}")
+        if dia == "vyluchyty":
+            vyl[i] = x["pidstava"].strip()
+        elif dia == "zminyty" and (x.get("pole") or "").strip() and x["pole"].strip() not in VYPR_ZABORONENI:
+            pole = x["pole"].strip()
+            z = (x.get("znachennia") or "").strip()
+            zm.append((i, pole, [s.strip() for s in z.split("|") if s.strip()] if pole in VYPR_SPYSKY else z))
+        else:
+            sys.exit(f"{os.path.basename(p)}, рядок {k}: невідома дія «{dia}» чи заборонене поле для {i}")
+    return vyl, zm
+
+
+def zvirka_z_naboramy(rec, ofits, mezhi):
+    """Записи ДП і ВРП без посилання на hcj.gov.ua, які не підтверджуються відкритими даними ВРП → {id: причина}.
+    ofits — {номер (nnum): {дати ISO}} з переліків 04ccf0ad і набору 16a4fb23; mezhi — [(з, по)] періоди, які вони охоплюють.
+    Запис із датою поза цими періодами не перевіряється (набір ще не оновився); запис із посиланням hcj — теж (прогалини наборів)."""
+    out = {}
+    for i, r in rec.items():
+        if r["o"] not in ("1дп", "2дп", "3дп", "ВРП") or r.get("hcj") or r.get("hcjf"):
+            continue
+        d = r.get("d") or ""
+        if d and not any(a <= d <= b for a, b in mezhi):
+            continue
+        dd = ofits.get(nnum(r["n"]))
+        if not dd:
+            out[i] = "номера немає у відкритих даних ВРП"
+        elif d not in dd:
+            out[i] = "у відкритих даних ВРП цей номер має іншу дату (" + ", ".join(sorted(x for x in dd if x)) + ")"
+    return out
+
+
+def stiahnennia_naboru(onovyty=False):
+    """Набір 305877d5 → ({номер рішення ДП (nnum): [(дата ISO, вид)]}, дата оновлення ресурсу); недоступний — (None, "").
+    Вид — у словнику вкладки (ua_dodatky.klas): «попередження», «догана», «сувора догана», «подання про звільнення»…"""
+    import ua_dodatky as ud
+    try:
+        path, r = vod.resource("prytiahnennia", "JSON", onovyty)
+        d = json.load(open(path, encoding="utf-8-sig"))
+    except (Exception, SystemExit) as e:
+        print(f"! набір стягнень 305877d5 недоступний ({type(e).__name__}) — стягнення лише з текстів рішень")
+        return None, ""
+    out = {}
+    for x in d:
+        n = nnum(vod.pole(x, "Номер рішення"))
+        k = ud.klas(vod.pole(x, "Вид дисциплінарного стягнення"))
+        if n and k:
+            out.setdefault(n, []).append((iso(vod.pole(x, "Дата прийняття рішення")), k))
+    return out, (r.get("last_modified") or "")[:10]
 
 
 def merit(org, title):
@@ -250,10 +338,14 @@ def main():
     ap.add_argument("--bez-naboru", action="store_true", help="не додавати рішень, яких немає в реєстрі, з набору 16a4fb23")
     ap.add_argument("--out", required=True)
     ap.add_argument("--onovyty", action="store_true", help="наново завантажити набори data.gov.ua")
+    ap.add_argument("--vypravlennia", default=VYPR, help="реєстр виправлень (типово ua_vypravlennia.csv поруч зі скриптом)")
+    ap.add_argument("--bez-stiahnen-naboru", action="store_true", help="не брати стягнення з набору 305877d5")
     a = ap.parse_args()
     na = types.SimpleNamespace(onovyty=a.onovyty)
 
     reg = list(csv.DictReader(open(a.reiestr, encoding="utf-8-sig")))
+    vyl, zminy = vypravlennia(a.vypravlennia)
+    vyl_zastosovano = []
     # повні назви й посилання: переліки 2017–2024 і набір рішень з 23.11.2023
     xl = {}
     for x in vod.xlsx_lists(na, single=False):
@@ -336,6 +428,10 @@ def main():
             m = NUMRX.search(" ".join(titles))
             r["_dp"] = m[1] if m and "дп" in m[1] else ""
             r["s"] = sud_naz(sud_iz(anon(full)))
+        r["zm"] = 1 if zmishane(org, full) else ""
+        if r["id"] in vyl:         # реєстр виправлень: хибний запис (палата чи номер не ті) — не публікується
+            vyl_zastosovano.append(r["id"])
+            continue
         if r["id"] not in rec:     # дублікат номера в реєстрі — лишаємо перший запис
             rec[r["id"]] = r
     # рішення по суті з набору 16a4fb23, яких немає в реєстрі (нові після останнього поповнення або пропущені)
@@ -356,12 +452,30 @@ def main():
             r = {"id": f"{org}:{x['decisionNum']}", "o": org, "d": x["day"], "n": x["decisionNum"],
                  "t": anon(t0), "s": sud_naz(sud_iz(anon(t0))), "v": vyd(org, t0), "rz": [REZ.get(vyd(org, t0), "")] if REZ.get(vyd(org, t0)) else [],
                  "kv": [], "tm": [], "hcj": "", "hcjf": HCJF + fl[0] if fl else "",
-                 "od": [], "_full": t0}
+                 "od": [], "_full": t0, "zm": 1 if zmishane(org, t0) else ""}
             if org == "ВРП":
                 m = NUMRX.search(t0)
                 r["_dp"] = m[1] if m and "дп" in m[1] else ""
+            if r["id"] in vyl:
+                vyl_zastosovano.append(r["id"])
+                continue
             rec[r["id"]] = r
             z_naboru += 1
+
+    # звірка з відкритими даними ВРП: запис без посилання hcj.gov.ua, якого набори не підтверджують, — у карантин
+    ofits, xl_d, js_d = {}, [], []
+    for (n, d) in xl:
+        ofits.setdefault(n, set()).add(d)
+        if d:
+            xl_d.append(d)
+    for x in nabir:
+        ofits.setdefault(nnum(x["decisionNum"]), set()).add(x["day"])
+        if x["day"]:
+            js_d.append(x["day"])
+    mezhi = [(min(m), max(m)) for m in (xl_d, js_d) if m]
+    karantyn = zvirka_z_naboramy(rec, ofits, mezhi)
+    for i in karantyn:
+        del rec[i]
 
     # окремі думки — до основного рішення (за номером)
     by_num = {}
@@ -428,6 +542,9 @@ def main():
              "dv": x.get("dolia_vrp") or "", "tm": (x.get("topics") or "").split(), "kv": [],
              "edrsr": f"https://reyestr.court.gov.ua/Review/{x['edrsr']}" if x.get("edrsr") else "", "od": []}
         r["t"] = r["t"][:1].upper() + r["t"][1:]
+        if r["id"] in vyl:         # реєстр виправлень: дубль постанови (номер провадження як окрема справа тощо)
+            vyl_zastosovano.append(r["id"])
+            continue
         txt = teksty.get(x.get("edrsr") or "", "")
         if txt:
             head = re.sub(r"\s+", " ", txt[:20000])
@@ -458,6 +575,7 @@ def main():
                 rec[u["id"]][u["pole"]] = u["znachennia"]
 
     # доповнення: стягнення, позиції ВП ВС, короткий зміст
+    v_z_nazvy = 0
     if a.dodatky and os.path.exists(a.dodatky):
         for i, x in json.load(open(a.dodatky, encoding="utf-8")).items():
             if i in rec:
@@ -478,9 +596,37 @@ def main():
                     sd = sud_naz(sud_iz(x["t"]))
                     if sd:
                         rec[i]["s"] = sd
-        for r in rec.values():          # ВРП залишила рішення ДП без змін — те саме стягнення
-            if r["o"] == "ВРП" and not r.get("stj") and r.get("v") == "залишено без змін" and rec.get(r.get("dp") or "", {}).get("stj"):
-                r["stj"] = rec[r["dp"]]["stj"]
+                    nv = vyd(rec[i]["o"], x["t"])          # вид — за уточненою назвою (ВРП:2494/0/15-24 лишався «інше»)
+                    if nv != "інше" and nv != rec[i].get("v"):
+                        rec[i]["v"] = nv
+                        v_z_nazvy += 1
+                    rec[i]["zm"] = 1 if zmishane(rec[i]["o"], x["t"]) else ""
+
+    # стягнення рішень ДП — з офіційного набору 305877d5 (текст рішення — запасне джерело, якщо в наборі номера немає)
+    stj_nab, stj_nab_data = (None, "") if a.bez_stiahnen_naboru else stiahnennia_naboru(a.onovyty)
+    stj_z = {"zapovneno": 0, "zamineno": 0, "vyd": 0, "insha_data": 0}
+    if stj_nab:
+        for r in rec.values():
+            if r["o"] not in ("1дп", "2дп", "3дп"):
+                continue
+            zz = stj_nab.get(nnum(r["n"]))
+            if not zz:
+                continue
+            if r.get("d") and all(d and d != r["d"] for d, _ in zz):
+                stj_z["insha_data"] += 1
+                continue
+            ofs = list(dict.fromkeys(k for _, k in zz))
+            if set(ofs) != set(r.get("stj") or []):
+                stj_z["zamineno" if r.get("stj") else "zapovneno"] += 1
+                r["stj"] = ofs
+            if r.get("v") != "притягнення":       # набір фіксує стягнення — рішення про притягнення (хоча б щодо одного судді)
+                r["v"] = "притягнення"
+                stj_z["vyd"] += 1
+                if "відмов" in r.get("t", "").lower():
+                    r["zm"] = 1
+    for r in rec.values():          # ВРП залишила рішення ДП без змін — те саме стягнення
+        if r["o"] == "ВРП" and not r.get("stj") and r.get("v") == "залишено без змін" and rec.get(r.get("dp") or "", {}).get("stj"):
+            r["stj"] = rec[r["dp"]]["stj"]
 
     # ВРП без назви в тексті, назва обрізана — складаємо з рішення ДП за ланцюжком
     ROD = {"1дп": "Першої", "2дп": "Другої", "3дп": "Третьої"}
@@ -499,6 +645,13 @@ def main():
         r["t"] = (f"{dia} рішення {ROD[dp['o']]} Дисциплінарної палати Вищої ради правосуддя від {int(dd)} {MIS_R[int(m_)]} {y} року "
                   f"№ {dp['n']} п{dp['t'][1:]}")
         tit_dp += 1
+
+    # реєстр виправлень: зміна поля (після доповнень — остаточне значення)
+    zmineno = []
+    for i, pole, z in zminy:
+        if i in rec:
+            rec[i][pole] = z
+            zmineno.append(f"{i}.{pole}")
 
     for r in rec.values():
         r["rs"] = rezultat(r)
@@ -634,11 +787,22 @@ def main():
 
     meta = {"onovleno": dt.date.today().isoformat(), "temy": TEMY, "orhany": ORG, "kvalifikatsii": KV,
             "kilkist": {o: sum(1 for r in out if r["o"] == o) for o in ORG},
-            "dzherela": "Реєстр рішень ВРП; переліки актів ВРП 2017–2024 і рішення ВРП з 23.11.2023 (data.gov.ua); реєстр постанов ВП ВС; ЄДРСР",
+            "dzherela": "Реєстр рішень ВРП; переліки актів ВРП 2017–2024 і рішення ВРП з 23.11.2023 (data.gov.ua); "
+                        "стягнення — набір «Притягнення до дисциплінарної відповідальності» (data.gov.ua); реєстр постанов ВП ВС; ЄДРСР",
             "nabir": nabir_do}
+    if stj_nab_data:
+        meta["nabir_stiahnen"] = stj_nab_data
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump({"meta": meta, "rishennia": out}, f, ensure_ascii=False, separators=(",", ":"))
+    nevzhyti = sorted(set(vyl) - set(vyl_zastosovano))
+    print(f"реєстр виправлень: вилучено {len(set(vyl_zastosovano))} {sorted(set(vyl_zastosovano))}; змінено {zmineno}"
+          + (f"; записів для вилучення вже немає: {nevzhyti}" if nevzhyti else "")
+          + f"; змішаних рішень ДП: {sum(1 for r in out if r.get('zm'))}; вид за уточненою назвою: {v_z_nazvy}; "
+          + (f"стягнення з набору 305877d5 (оновлено {stj_nab_data}): заповнено {stj_z['zapovneno']}, замінено {stj_z['zamineno']}, "
+             f"вид «притягнення» за набором {stj_z['vyd']}, номер з іншою датою {stj_z['insha_data']}" if stj_nab else "стягнення з набору 305877d5 не взято"))
+    print(f"карантин (немає у відкритих даних ВРП і посилання hcj.gov.ua): {len(karantyn)}"
+          + "".join(f"; {i} — {p}" for i, p in sorted(karantyn.items())))
     print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; окремі думки з hcj.gov.ua: {od_hcj} рішень; "
           f"ланцюжки ДП→ВРП: {chains_dp}; ВРП→ВП ВС: {chains_vp}; ланцюжків ВП ВС з попереднього файлу: {z_poperednogo}; "
           f"з посиланням hcj.gov.ua: {sum(1 for r in out if r.get('hcj') or r.get('hcjf'))}; додано з набору 16a4fb23: {z_naboru}; "

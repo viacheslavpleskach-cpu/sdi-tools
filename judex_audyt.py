@@ -73,7 +73,8 @@ REPO = {
     "cjeu-cellar": ("viacheslavpleskach-cpu/cjeu-cellar", False,
                     ["README.md", ".github/workflows/zbirka.yml", "cellar/judex.py", "tests/test_judex.py"], [], []),
 }
-SDI_TOOLS = ["ua_dysc.py", "ua_dodatky.py", "ua_sait.py", "ua_rezyume.md", "vrp_vidkryti_dani.py", "ua_okremi_dumky.csv"]
+SDI_TOOLS = ["ua_dysc.py", "ua_dodatky.py", "ua_sait.py", "ua_rezyume.md", "vrp_vidkryti_dani.py", "ua_okremi_dumky.csv",
+             "ua_vypravlennia.csv"]
 ACTIONS = ["hub", "venice", "cjeu-cellar"]
 # файл даних хаба: (масив записів, назва вкладки, адреса)
 VKLADKY = [

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Крок «Сайт» завдання «Українська дисциплінарна практика і ВП ВС» двома командами замість 8–10 окремих.
 
-Автор: В'ячеслав Плескач. Версія 1.1 (19.12.2026; 1.0 — 17.12.2026). Пропозиція «Можливості покращення» запуску 17.12.2026:
+Автор: В'ячеслав Плескач. Версія 1.2 (20.12.2026): вилучення записів, названих у реєстрі виправлень ua_vypravlennia.csv
+(ua_dysc.py 1.10), — дозволені: не рахуються в межі «записів поменшало на понад 5» і не зупиняють С5 як «зникли записи ВП ВС»;
+у звіті — окремо «вилучено за реєстром виправлень»; стягнення в рядках звіту — з ua/dani.json (набір 305877d5), а не лише
+з ua/dodatky.json. Версія 1.1 (19.12.2026; 1.0 — 17.12.2026). Пропозиція «Можливості покращення» запуску 17.12.2026:
 підкроки С3 а–г, ґ, порівняння С4 і перевірки С5 промту завдання виконує скрипт; агент лише пише резюме (в2)
 і читає готовий підсумок. Логіка підкроків — у ua_dysc.py і ua_dodatky.py (цей скрипт їх запускає, не дублює).
 
@@ -327,9 +330,12 @@ def porivniannia_i_perevirka(a, zvit):
     dod_ids = [i for i in nr if i not in sr]
     zmin_ids = [i for i in nr if i in sr and nr[i] != sr[i]]
     vyl_ids = [i for i in sr if i not in nr]
+    import ua_dysc
+    dozv = set(ua_dysc.vypravlennia()[0])          # вилучення з реєстру виправлень — дозволені
+    vyl_dozv = [i for i in vyl_ids if i in dozv]
     novi_vp = [i for i in nd if i not in sd]
     rez_novi = [i for i, x in ndod.items() if x.get("rez") and not (sdod.get(i) or {}).get("rez")]
-    zvit.update({"zminy": True, "dodano": dod_ids, "zmineno": len(zmin_ids), "vylucheno": vyl_ids,
+    zvit.update({"zminy": True, "dodano": dod_ids, "zmineno": len(zmin_ids), "vylucheno": vyl_ids, "vylucheno_za_vypravlenniam": vyl_dozv,
                  "novi_postanovy_vpvs": len(novi_vp), "rez_usoho_novykh": len(rez_novi),
                  "nabir": nv["ua/dani.json"].get("meta", {}).get("nabir", "")})
 
@@ -343,9 +349,9 @@ def porivniannia_i_perevirka(a, zvit):
     vydal = sh(["git", "diff", "--cached", "--diff-filter=D", "--name-only"], cwd=hub).stdout.split()
     if vydal:
         problemy.append(f"видалено файли: {vydal}")
-    if len(sr) - len(nr) > 5:
-        problemy.append(f"ua/dani.json: записів поменшало на {len(sr) - len(nr)}")
-    vp_znyk = [i for i in vyl_ids if sr[i].get("o") == "ВП ВС"]
+    if len(sr) - len(nr) - len(vyl_dozv) > 5:
+        problemy.append(f"ua/dani.json: записів поменшало на {len(sr) - len(nr)} (за реєстром виправлень — {len(vyl_dozv)})")
+    vp_znyk = [i for i in vyl_ids if sr[i].get("o") == "ВП ВС" and i not in dozv]
     if vp_znyk:
         problemy.append(f"ua/dani.json: зникли записи ВП ВС {vp_znyk[:10]}")
     if len(nd) < len(sd):
@@ -394,7 +400,7 @@ def dopovid(zvit, a):
     for i in zvit.get("dodano", []):
         r = nr.get(i, {})
         if r.get("o") in DP + ("ВРП",):
-            stj = ", ".join((dod.get(i) or {}).get("stj") or []) or "—"
+            stj = ", ".join(r.get("stj") or (dod.get(i) or {}).get("stj") or []) or "—"
             riadky.append(f"{r.get('o')} № {r.get('n')} від {r.get('d')} — {r.get('v', '')}; стягнення: {stj}")
     zvit["dodani_dp_vrp"] = riadky
     bez = zvit.get("rez_bez_tekstu", [])
@@ -406,6 +412,7 @@ def dopovid(zvit, a):
     if zvit.get("zminy"):
         print(f"ЗВІТ: додано {len(zvit['dodano'])}, змінено {zvit['zmineno']}, вилучено {len(zvit['vylucheno'])}"
               + (f" {zvit['vylucheno'][:10]}" if zvit["vylucheno"] else "")
+              + (f" (з них за реєстром виправлень {len(zvit.get('vylucheno_za_vypravlenniam', []))})" if zvit.get("vylucheno_za_vypravlenniam") else "")
               + f"; нових постанов ВП ВС у дайджесті {zvit['novi_postanovy_vpvs']}; відкриті дані ВРП — до {zvit['nabir']}")
         for x in riadky:
             print("  · " + x)
