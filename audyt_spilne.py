@@ -17,6 +17,10 @@
         1.2 (20.12.2026; аудит ЄДРСР № 28, залишок — вкладені файли): XLSX знеособлюються так само (колонки учасників
         за заголовком, зокрема «Учасники», «Учасники справи», «Сторони»; дати народження в будь-якій комірці), а в
         перелік неперевірених потрапляють лише ті, яких не вдалося відкрити (і PDF, parquet, архіви).
+        1.3 (20.12.2026; аудит ЄДРСР № 28, залишок): vyluchyty_neperevireni — двійкові файли, які не знеособлюються,
+        у пакет не йдуть без перевірки: PDF — текст (pypdf) на учасників справ і дати народження, знайдено чи текст не
+        прочитано — файл вилучається з пакета; parquet, архіви, DOCX, XLS, RTF — вилучаються завжди (результати
+        запусків є в TSV); причина кожного вилучення — у переліку.
 """
 import csv
 import io
@@ -26,7 +30,7 @@ import pathlib
 import re
 import zipfile
 
-VERSIIA = "1.2"
+VERSIIA = "1.3"
 VLASNYK_NOREPLY = "viacheslavpleskach-cpu@users.noreply.github.com"
 POZNACHKA_ADRESY = "<noreply-адреса власника на GitHub>"
 DOZVOLENI_ADRESY = {VLASNYK_NOREPLY, "noreply@anthropic.com", "41898282+github-actions[bot]@users.noreply.github.com"}
@@ -170,6 +174,44 @@ def _xlsx(f):
     if n:
         wb.save(f)
     return n
+
+
+PDF_UCHASNYK = re.compile(r"(?i)\b(?:позивач\w*|відповідач\w*|скаржник\w*|заявник\w*|потерпіл\w*|обвинувачен\w*|"
+                          r"учасник\w*\s+справи|представник\w*)\s*:\s*(?!ОСОБА_|\[вилучено)[А-ЯІЇЄҐ][а-яіїєґʼ'’-]+\s+[А-ЯІЇЄҐ]")
+PDF_DATA_NAR = re.compile(r"\b\d{1,2}[./]\d{1,2}[./](?:19|20)\d{2}\s*(?:р\.\s?н\.|року\s+народження)")
+
+
+def _pdf_tekst(f):
+    try:
+        from pypdf import PdfReader
+        return "\n".join((p.extract_text() or "") for p in PdfReader(str(f)).pages)
+    except Exception:  # noqa: BLE001 — немає pypdf чи файл пошкоджено
+        return None
+
+
+def vyluchyty_neperevireni(T, dviikovi):
+    """1.3: двійкові файли з переліку zneosobyty — PDF перевірити за текстом, решту вилучити з пакета.
+    → (вилучені [(відносний шлях, причина)], перевірені PDF [відносні шляхи])."""
+    T = pathlib.Path(T)
+    vyl, perev = [], []
+    for rel in dviikovi:
+        f = T / rel
+        if not f.is_file():
+            continue
+        if f.suffix.lower() == ".pdf":
+            t = _pdf_tekst(f)
+            if t is None or (not t.strip() and f.stat().st_size > 2048):
+                prychyna = "PDF: текст не прочитано — не перевірено на учасників справ"
+            elif PDF_UCHASNYK.search(t) or PDF_DATA_NAR.search(t):
+                prychyna = "PDF: є учасники справи чи дата народження"
+            else:
+                perev.append(rel)
+                continue
+        else:
+            prychyna = f"{f.suffix.lower() or 'без розширення'}: вміст не знеособлюється — не передається"
+        f.unlink()
+        vyl.append((rel, prychyna))
+    return vyl, perev
 
 
 def zneosobyty(T):

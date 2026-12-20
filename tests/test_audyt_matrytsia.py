@@ -95,9 +95,10 @@ class Onovyty(unittest.TestCase):
         self.assertEqual(json.loads(self.tekst()), json.loads(self.vykhid))
 
     def test_vykonano_bez_testu_i_khybnyi_test(self):
-        nevykonana = next(n for n, z in json.loads(self.vykhid)["znakhidky"].items() if not z["testy"])
+        # з 20.12.2026 (шоста черга) записів без тестів у складі немає — «виконано» з порожнім списком тестів
+        nevykonana = next(iter(json.loads(self.vykhid)["znakhidky"]))
         with self.assertRaises(ValueError):
-            M.onovyty(self.p, nevykonana, {"stan": "виконано"}, self.repos)
+            M.onovyty(self.p, nevykonana, {"stan": "виконано", "testy": []}, self.repos)
         with self.assertRaises(ValueError):
             M.onovyty(self.p, nevykonana, {"testy": ["sdi-tools:tests/test_audyt_matrytsia.py:NemaieTakoho"]}, self.repos)
         with self.assertRaises(ValueError):

@@ -22,6 +22,11 @@ stroky_porivniannia.py), № 29 (bezpechne_rozpakuvannia.py), № 30 (ukhvaly_st
   проходять, на 1.4.0 — проходять.
 № 28 (залишок; audyt_spilne.py 1.2): вкладені XLSX результатів запусків знеособлюються (колонка «Учасники справи»,
   дата народження в комірці), а не лише перелічуються як неперевірені. На 1.1 не проходить, на 1.2 — проходить.
+№ 28 (залишок; audyt_spilne.py 1.3): PDF з учасником справи (не «ОСОБА_n») чи датою народження і нечитаний PDF
+  вилучаються з пакета, PDF знеособленого рішення лишається (контроль), parquet — вилучається; на 1.2 — помилка.
+№ 22 (stan_zvirka.py 1.0.0): відтворювана звірка дат стадій — зсув −1 окремо від 0 / +1 / +2…+10; подія без запису,
+  коли суду в даних днів вікна немає, — «не перевірено», а не «немає запису»; об'єднана справа знаходиться за загальним
+  номером з позначкою; кожна подія рахується один раз. Скрипта до 1.0.0 не було (помилка імпорту).
 № 32 — у tests/test_skily_audyt.py (клас TestKartaISekundy32).
 """
 import contextlib
@@ -354,6 +359,76 @@ class Zneosoblennia28Xlsx(unittest.TestCase):
             self.assertNotIn("Іваненко", vse)
             self.assertNotIn("1980", vse)
             self.assertIn("Вовк С.В.", vse)
+
+
+def _pdf(path, ryadky):
+    """Простий PDF з текстом (кирилиця — через вбудований шрифт reportlab, якщо є; інакше пропуск тесту)."""
+    from reportlab.pdfgen import canvas
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    import glob as g
+    shryft = next(iter(g.glob("/usr/share/fonts/**/DejaVuSans.ttf", recursive=True)), None)
+    if not shryft:
+        raise unittest.SkipTest("немає шрифту DejaVuSans")
+    pdfmetrics.registerFont(TTFont("DV", shryft))
+    c = canvas.Canvas(str(path)); c.setFont("DV", 11)
+    for i, r in enumerate(ryadky):
+        c.drawString(40, 800 - 16 * i, r)
+    c.save()
+
+
+class Zneosoblennia28Pdf(unittest.TestCase):
+    def test_pdf_i_parquet(self):
+        try:
+            import reportlab  # noqa: F401
+            import pypdf  # noqa: F401
+        except ImportError:
+            self.skipTest("немає reportlab чи pypdf")
+        import audyt_spilne as A
+        import pathlib
+        with tempfile.TemporaryDirectory() as d:
+            T = pathlib.Path(d)
+            _pdf(T / "K6_rishennia.pdf", ["Справа № 757/1/24", "позивач: ОСОБА_1, відповідач: ОСОБА_2",
+                                          "ухвалив: позов задовольнити"])                      # знеособлене — лишається
+            _pdf(T / "K7_vyvid.pdf", ["Справа № 757/1/24", "позивач: Іваненко Петро Іванович"])  # учасник — вилучити
+            _pdf(T / "K8_vyvid.pdf", ["свідок 01.02.1980 р.н."])                                 # дата народження
+            (T / "zlamanyi.pdf").write_bytes(b"%PDF-1.4 " + b"x" * 4000)                       # не читається
+            (T / "sprava_081.parquet").write_bytes(b"PAR1" + b"\0" * 64)
+            _, dviikovi = A.zneosobyty(T)
+            vyl, perev = A.vyluchyty_neperevireni(T, dviikovi)
+            self.assertEqual(perev, ["K6_rishennia.pdf"])
+            self.assertEqual(sorted(f for f, _ in vyl), ["K7_vyvid.pdf", "K8_vyvid.pdf", "sprava_081.parquet", "zlamanyi.pdf"])
+            self.assertEqual(sorted(x.name for x in T.iterdir()), ["K6_rishennia.pdf"])
+
+
+class Zvirka22(unittest.TestCase):
+    def test_zvirka(self):
+        import stan_zvirka as Z
+        O = "Окружний адміністративний суд міста Києва"
+        podii = [dict(id="E1", sprava="640/1/19", sud=O, vyd="відкриття", data="2019-03-21"),
+                 dict(id="E2", sprava="640/1/19", sud=O, vyd="відвід", data="2019-06-25"),
+                 dict(id="E3", sprava="640/2/19", sud=O, vyd="відкриття", data="2019-04-09", inshi_nomery="640/1/19"),
+                 dict(id="E4", sprava="640/1/19", sud=O, vyd="засідання", data="2022-01-24"),
+                 dict(id="E5", sprava="640/1/19", sud=O, vyd="засідання", data="2021-11-08")]
+        def z(sprava, data, stadiia):
+            return {"court_name": O, "case_number": sprava, "stage_date": data, "stage_name": stadiia,
+                    "_d": Z.d_(data), "_k": Z.ks.kliuch(sprava)}
+        zapysy = [z("640/1/19", "21.03.2019", "Відкрито провадження"), z("640/1/19", "24.06.2019", "Призначено склад суду"),
+                  z("640/1/19", "09.04.2019", "Відкрито провадження")]
+        dni = lambda d0: {(Z.d_(d0) + Z.dt.timedelta(days=k)).isoformat() for k in range(-1, 11)}
+        sud_dnia = {d: {O.lower(): 0} for d in dni("2022-01-24")}
+        sud_dnia.update({d: {O.lower(): 50} for d in dni("2021-11-08")})
+        r = {x["id"]: x for x in Z.zvirka(podii, zapysy, (), sud_dnia)}
+        self.assertEqual((r["E1"]["stan"], r["E1"]["zsuv"]), ("знайдено", 0))
+        self.assertEqual((r["E2"]["stan"], r["E2"]["zsuv"]), ("знайдено", -1))
+        self.assertEqual((r["E3"]["stan"], r["E3"]["zsuv"]), ("знайдено за іншим номером", 0))
+        self.assertEqual(r["E4"]["stan"], "не перевірено (суду немає в даних днів D…D+10)")
+        self.assertEqual(r["E5"]["stan"], "немає запису")
+        zv = Z.zvedennia(list(r.values()))
+        self.assertEqual(zv["відвід"]["−1"], 1)
+        self.assertEqual(zv["відкриття"]["0"], 2)
+        self.assertEqual((zv["засідання"]["не перевірено"], zv["засідання"]["немає запису"]), (1, 1))
+        self.assertEqual(sum(sum(c.values()) for c in zv.values()), 5)       # кожна подія — один раз
 
 
 if __name__ == "__main__":

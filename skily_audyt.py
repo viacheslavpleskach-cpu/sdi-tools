@@ -21,6 +21,9 @@ skily_audyt_instruktsiia_proektu.md. 1.3 (20.12.2026; № 218 реєстру п�
 {TESTY} у завданні, архів і версія одним файлом перескладаються зі звітом; ключ statusy — таблиця стану знахідок
 (audyt_praktyka_statusy.json) з фактичними «до» (контроль на пакеті попереднього раунду, --poperednii <zip>) і «після»
 (контроль на цьому пакеті) → {STATUSY} і 05_kontrolni_zapusky/statusy_1_36.*.
+1.6 (20.12.2026; аудит ЄДРСР № 28, залишок): двійкові результати запусків у пакет без перевірки не йдуть — PDF
+перевіряється за текстом на учасників справ і дати народження (знайдено чи не прочитано — вилучається), parquet,
+архіви, DOCX, XLS, RTF — вилучаються; перелік із причинами — у _ZNEOSOBLENNIA.txt і karta_shliakhiv.md.
 
 Запуск (з будь-якої теки, окрім теки скрипта; спершу — скіл «sdi-tools», get.sh):
   python3 -I <sdi-tools>/skily_audyt.py zibraty --tema edrsr|praktyka|vsi --out /home/claude/audyt \
@@ -71,8 +74,8 @@ import urllib.request
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
-from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty  # noqa: E402,F401
-VERSIIA = "1.5"
+from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
+VERSIIA = "1.6"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -657,16 +660,26 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
             print(f"  {z['id']}: код {kod}, {sek} с — {pid[:100]}")
             if kod and kod not in z.get("ochikuvani_kody", [0]):
                 nenul.append(f"контрольний запуск {z['id']} ({z['opys']}): код виходу {kod} — див. {z['id']}.log")
+        vyluch_28 = []
         if not a.z_uchasnykamy:
             zminy, dviikovi = zneosobyty(K)
+            vyluch_28, perev_pdf = vyluchyty_neperevireni(K, dviikovi)   # 1.6 (аудит № 28, залишок)
+            dviikovi = [f for f in dviikovi if f not in {v for v, _ in vyluch_28} and f not in perev_pdf]
             zvit = ["Знеособлення результатів контрольних запусків (skily_audyt.py " + VERSIIA + ", audyt_spilne.zneosobyty):",
                     "учасники справ і дати народження замінено позначками «[вилучено: …]»; значення не збережено.", ""]
             zvit += [f"- {f}: замін {n}" for f, n in zminy] or ["- текстових замін не було"]
+            if perev_pdf:
+                zvit += ["", "PDF перевірено за текстом — учасників справ і дат народження не знайдено:"]
+                zvit += [f"- {f}" for f in perev_pdf]
+            if vyluch_28:
+                zvit += ["", "Вилучено з пакета (не знеособлюються або містять дані учасників):"]
+                zvit += [f"- {f}: {p}" for f, p in vyluch_28]
             if dviikovi:
                 zvit += ["", "Двійкові файли, які скрипт не переглядав (перевірити вручну, якщо містять дані учасників):"]
                 zvit += [f"- {f}" for f in dviikovi]
             (K / "_ZNEOSOBLENNIA.txt").write_text("\n".join(zvit) + "\n", encoding="utf-8")
-            print(f"  знеособлено: файлів {len(zminy)}, замін {sum(n for _, n in zminy)}; двійкових не переглянуто {len(dviikovi)}")
+            print(f"  знеособлено: файлів {len(zminy)}, замін {sum(n for _, n in zminy)}; PDF перевірено {len(perev_pdf)}, "
+                  f"вилучено з пакета {len(vyluch_28)}; двійкових не переглянуто {len(dviikovi)}")
         else:
             nemaie.append("пакет зібрано з --z-uchasnykamy: учасників справ не знеособлено — не передавати назовні")
         maks = cfg["maks_rozmir_failu_mb"] * 1024 * 1024
@@ -683,6 +696,7 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
             if not any(d.iterdir()):
                 d.rmdir()
         prychyny = {v: "виключено з пакета (vykliuchyty конфігу)" for v in vykl}
+        prychyny.update({f: "вилучено з пакета — " + p for f, p in vyluch_28})
         karta = karta_shliakhiv(K, rezultaty, prychyny)
         print(f"  карта шляхів: розбіжностей {len(karta)} — 05_kontrolni_zapusky/karta_shliakhiv.md")
     # 4а. контроль відомих симптомів на коді пакета (без мережі; і з --bez-zapuskiv)
