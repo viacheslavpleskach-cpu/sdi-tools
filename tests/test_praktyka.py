@@ -349,6 +349,16 @@ class AudytEtap2(unittest.TestCase):
                                 folder="3дп", id="F1", title="a.docx")], {"F1": tekst}, ["навантажен", "--povnyi"])
         self.assertNotIn("скорочено: ще", out)
 
+    def test_03_prodovzhennia_punktu_vpvs(self):
+        """1.4.1: абзаци без номера після п. N у постанові ВП ВС — «N (продовження)» до заголовка, «Керуючись…»,
+        резолютивної частини й підписів (тексти ЄДРСР, де кожен абзац — окремий рядок)."""
+        t = "\n\n".join(["ВСТАНОВИЛА:", "1. Палата притягнула суддю за такі порушення:", "порушення норм процесу;",
+                          "немотивованість рішення.", "Позиція Великої Палати Верховного Суду", "Щось без номера.",
+                          "2. Велика Палата погоджується.", "Друга частина пункту 2.", "Керуючись статтями 243, 245 КАС,",
+                          "ПОСТАНОВИЛА:", "Скаргу залишити без задоволення.", "Головуючий В. С. Князєв"])
+        n = [x for x, _ in praktyka.paragraphs_vpvs(t)]
+        self.assertEqual(n, ["", "1", "1 (продовження)", "1 (продовження)", "", "", "2", "2 (продовження)", "", "", "", ""])
+
     # № 4: окремі лічильники і неповний перегляд
     def zapusk(self, rows, teksty, argv, nedostupni=()):
         import csv, io, tempfile, contextlib
@@ -505,7 +515,7 @@ class KontrolSymptomiv(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             (pathlib.Path(t) / "03_kod").mkdir()
             rez, l06 = kontrol.vykonaty(pathlib.Path(t))
-        self.assertEqual([x["n"] for x in rez], [3, 10, 11, 17, 18, 26, 27])
+        self.assertEqual([x["n"] for x in rez], [3, 10, 11, 17, 18, 26, 27, 1, "3б", 4, 5, "6б", 12, 13, 14])
         self.assertTrue(all(x["stan"] == "не перевірено" for x in rez))
         self.assertIsNone(l06)
 
