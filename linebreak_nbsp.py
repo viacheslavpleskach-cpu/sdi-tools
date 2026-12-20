@@ -21,8 +21,12 @@
 Верстка Word може трохи відрізнятися від LibreOffice, тому поодинокі розриви можливі.
 19.12.2026: пробіл ставиться лише у визначеному входженні фрази; якщо там уже нерозривний пробіл або
 входження не визначено — розрив лишається у звіті як невиправлений (раніше — пробіл в іншому входженні фрази).
+20.12.2026 (плагін 1.54.0): кожна заміна пишеться в журнал змін без рецензування `zhurnal_bez_reviziy.json` (той самий,
+що веде `pravky_tools.py build`): абзац, вид (`nbsp`, `podviinyi_probil`), було / стало, контекст, правило. Журнал — з
+`--zhurnal ФАЙЛ` або `zhurnal_bez_reviziy.json` у поточній теці, якщо він там уже є; `--bez-zhurnalu` — не писати.
+Тоді `pravky_tools.py check` звіряє ці нерозривні пробіли з журналом поабзацно, а не приймає їх гуртом (`--linebreak`).
 """
-import argparse, copy, io, os, re, shutil, subprocess, sys, tempfile, zipfile
+import argparse, copy, io, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 from lxml import etree as ET   # lxml зберігає оголошення просторів імен (mc:Ignorable)
 
 W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -220,7 +224,9 @@ def bad_breaks(lines):
 def norm(s):
     return re.sub(r'\s+', ' ', s.replace(' ', ' '))
 
-def apply(docx_in, docx_out, breaks, always=True):
+def apply(docx_in, docx_out, breaks, always=True, zhurnal=None):
+    """zhurnal — список, у який дописуються зміни (журнал змін без рецензування; None — не вести)."""
+    zh = zhurnal if zhurnal is not None else []
     with zipfile.ZipFile(docx_in) as z:
         xml = z.read('word/document.xml')
     root = ET.fromstring(xml)
@@ -229,11 +235,13 @@ def apply(docx_in, docx_out, breaks, always=True):
     nevyznacheno = []   # розриви, для яких входження в документі не визначено (не виправлено)
     # а) завжди: «а. с.» + номер, «т.» + номер тому
     if always:
-        for p, acc, text in paras:
+        for pi, (p, acc, text) in enumerate(paras):
             for m in re.finditer(r'а\. с\.( )(?=\d)|(?:(?<=\()|(?<=,\s)|(?<=;\s))т\.( )(?=\d)', text):
                 i = m.start(1) if m.group(1) else m.start(2)
                 if set_char(acc, i, ' '):
                     done += 1; log.append(('завжди: «а. с.» / «т.» + номер', text[max(0, i-12):i+6]))
+                    zh.append({'abz': pi, 'typ': 'nbsp', 'bulo': ' ', 'stalo': '\u00a0', 'kontekst': text[max(0, i-20):i+20],
+                               'pravylo': 'linebreak_nbsp: завжди «а. с.» / «т.» + номер'})
         paras = para_nodes(root)
     for why, tail, head, nth in breaks:
         key = norm(tail) + ' ' + norm(head)
@@ -266,7 +274,12 @@ def apply(docx_in, docx_out, breaks, always=True):
         if ' ' in run:                           # є звичайний пробіл, на якому рядок рветься
             for i in range(b0, a0, -1):          # зайві пробіли вилучити (подвійний пробіл — технічна описка)
                 set_char(acc, i, '')
+            if b0 > a0:
+                zh.append({'abz': pi, 'typ': 'podviinyi_probil', 'bulo': text[a0:b0 + 1], 'stalo': ' ',
+                           'kontekst': text[max(0, a0-20):b0+20], 'pravylo': f'linebreak_nbsp: {why}'})
             set_char(acc, a0, '\u00a0')
+            zh.append({'abz': pi, 'typ': 'nbsp', 'bulo': ' ', 'stalo': '\u00a0', 'kontekst': text[max(0, a0-20):b0+20],
+                       'pravylo': f'linebreak_nbsp: {why}'})
             done += 1; log.append((why, (tail + ' ° ' + head)))
         else:
             nevyznacheno.append((why, tail + ' / ' + head))
@@ -282,12 +295,27 @@ def apply(docx_in, docx_out, breaks, always=True):
         log.append(('не виправлено — входження фрази не визначено', frag))
     return done, log
 
+def dopysaty_zhurnal(shliakh, zminy):
+    """Дописати зміни в журнал змін без рецензування (формат pravky_tools.py: {'data', 'tochni', 'zminy'})."""
+    dani = {'data': None, 'tochni': [], 'zminy': []}
+    if os.path.exists(shliakh):
+        with open(shliakh, encoding='utf-8') as f:
+            dani = json.load(f)
+    dani.setdefault('zminy', []).extend(zminy)
+    with open(shliakh, 'w', encoding='utf-8') as f:
+        json.dump(dani, f, ensure_ascii=False, indent=1)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('src'); ap.add_argument('dst')
     ap.add_argument('--max-iter', type=int, default=6)
     ap.add_argument('--dry-run', action='store_true', help='лише показати невдалі розриви')
+    ap.add_argument('--zhurnal', help='журнал змін без рецензування (типово zhurnal_bez_reviziy.json у поточній теці, якщо він є)')
+    ap.add_argument('--bez-zhurnalu', action='store_true', help='не писати журнал')
     a = ap.parse_args()
+    zh_shliakh = None if a.bez_zhurnalu else (a.zhurnal or ('zhurnal_bez_reviziy.json' if os.path.exists('zhurnal_bez_reviziy.json') else None))
+    zhurnal = []
     if a.dry_run:
         for why, tail, head, _n in bad_breaks(render_lines(a.src)):
             print(f'{why}: …{tail} / {head}…')
@@ -299,7 +327,7 @@ def main():
         br = bad_breaks(render_lines(a.dst))
         if not br and not first:
             print(f'ітерація {it}: невдалих розривів немає'); break
-        n, log = apply(a.dst, a.dst, br, always=first)
+        n, log = apply(a.dst, a.dst, br, always=first, zhurnal=zhurnal)
         first = False
         total += n
         print(f'ітерація {it}: знайдено розривів {len(br)}, замінено пробілів {n}')
@@ -309,6 +337,9 @@ def main():
             break
     left = bad_breaks(render_lines(a.dst))
     print(f'усього нерозривних пробілів: {total}; невдалих розривів лишилося: {len(left)}')
+    if zh_shliakh:
+        dopysaty_zhurnal(zh_shliakh, zhurnal)
+        print(f'журнал змін без рецензування: {zh_shliakh} (+{len(zhurnal)})')
     for why, tail, head, _n in left:
         print(f'   не виправлено ({why}): …{tail} / {head}…')
 

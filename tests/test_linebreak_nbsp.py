@@ -74,5 +74,32 @@ class Vkhodzhennia(unittest.TestCase):
         self.assertTrue(any('не виправлено' in w for w, _ in log), log)
 
 
+
+@unittest.skipUnless(HAS_LXML, 'потрібен lxml')
+class Zhurnal(unittest.TestCase):
+    """20.12.2026: кожна заміна — у журнал змін без рецензування (формат pravky_tools.py), і check його приймає."""
+
+    def test_zapysy_zhurnalu(self):
+        import json, tempfile, zipfile
+        ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        par = lambda s: f'<w:p><w:r><w:t xml:space="preserve">{s}</w:t></w:r></w:p>'
+        body = par('Перший абзац без змін.') + par('Суд дослідив матеріали і  встановив обставини, а. с. 12.')
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, 'a.docx')
+            with zipfile.ZipFile(f, 'w') as z:
+                z.writestr('word/document.xml', f'<w:document {ns}><w:body>{body}</w:body></w:document>')
+            zh = []
+            n, log = lb.apply(f, f, [('1: однолітерне слово в кінці рядка', 'матеріали і', 'встановив обставини', 0)], always=True, zhurnal=zh)
+            x = zipfile.ZipFile(f).read('word/document.xml').decode()
+            shliakh = os.path.join(d, 'zhurnal_bez_reviziy.json')
+            lb.dopysaty_zhurnal(shliakh, zh)
+            dani = json.load(open(shliakh, encoding='utf-8'))
+        self.assertEqual(n, 2)
+        self.assertIn('і\u00a0встановив', x)
+        self.assertIn('а. с.\u00a012', x)
+        self.assertEqual(sorted((z['abz'], z['typ']) for z in dani['zminy']),
+                         [(1, 'nbsp'), (1, 'nbsp'), (1, 'podviinyi_probil')])
+
+
 if __name__ == '__main__':
     unittest.main()

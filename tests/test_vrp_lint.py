@@ -8,6 +8,8 @@ import os
 import sys
 import tempfile
 import unittest
+import json
+import pathlib
 import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -130,7 +132,8 @@ class TestStresTest(unittest.TestCase):
     def test_dopovidacha_i_rymski_tsyfry(self):
         h = self.ids('Розглянувши висновок доповідача – дисциплінарного інспектора Вищої ради правосуддя. Закон № 1402-УП.')[0]
         self.assertIn('V23', h)
-        self.assertIn('T27', h)
+        self.assertIn('T28', h)          # 1.4: «УП» — не двійник, звірка без розшифровки
+        self.assertNotIn('T27', h)
         self.assertNotIn('T27', self.ids('Закон України № 1402-VIII.')[0])
 
 
@@ -146,23 +149,28 @@ class TestKontrolnyiTekst26(TestStresTest):
         raise AssertionError(phrase)
 
     def test_poza_rozumnym_sumnivom(self):
+        # 1.4 (звід v5.10, Р-02): заміни «очевидно» немає взагалі — правило вимкнено зі збереженням номера
         lid = self.lid('поза розумним')
         self.assertNotIn(lid, self.ids('Представник порівняв стандарт доказування поза розумним сумнівом зі стандартом чітких доказів.')[0])
-        self.assertIn(lid, self.ids('Суддя поза розумним сумнівом знав про строк.')[0])
+        self.assertNotIn(lid, self.ids('Суддя поза розумним сумнівом знав про строк.')[0])
 
     def test_z_momentu(self):
+        # 1.4 (звід v5.10, Р-03): «з моменту» → «з дня» не пропонується
         lid = self.lid('з моменту')
         self.assertNotIn(lid, self.ids('Заборона діяла з моменту постановлення ухвали о 16:00, а дія відбулася о 09:00 того дня.')[0])
-        self.assertIn(lid, self.ids('Строк обчислюється з моменту постановлення ухвали.')[0])
+        self.assertNotIn(lid, self.ids('Строк обчислюється з моменту постановлення ухвали.')[0])
 
     def test_mety_i_zavdan(self):
         lid = self.lid('мети і завдань')
         self.assertNotIn(lid, self.ids('Комісія обговорила визначення мети і завдань перевірки. Перелік містив три завдання.')[0])
         self.assertIn(lid, self.ids('Комісія обговорила визначення мети і завдань перевірки.')[0])
+        opys = [r[3] for r in VL.R if r[0] == lid][0]
+        self.assertNotIn('→', opys)       # 1.4: без напрямку заміни, лише запит на перевірку числа
 
     def test_i_pered_i(self):
+        # 1.4 (звід v5.10, Р-16): у парному «як …, так і» сполучник не змінюється — ні «й», ні «та»
         h = self.ids('Суд заслухав як заявника, так і інших учасників.')[0]
-        self.assertIn('M09b', h)
+        self.assertNotIn('M09b', h)
         self.assertNotIn('M09', h)
         h = self.ids('Він перебуває і інше майно. Суд витребував документи і інформацію.')[0]
         self.assertIn('M09b', h)
@@ -170,15 +178,134 @@ class TestKontrolnyiTekst26(TestStresTest):
         self.assertIn('M09', self.ids('Шкода для здоров’я і майна.')[0])
 
     def test_rymski_tsyfry_bez_pidkazky_viii(self):
-        opys = [r[3] for r in VL.R if r[0] == 'T27'][0]
-        self.assertNotIn('VIII', opys)
-        self.assertIn('VII', opys)
+        # 1.4: жодної розшифровки «УП» в описах — ні VII, ні VIII
+        for rid in ('T27', 'T28'):
+            opys = [r[3] for r in VL.R if r[0] == rid][0]
+            self.assertNotIn('VIII', opys)
+            self.assertNotIn('VII»', opys)
+            self.assertNotIn('«УП» →', opys)
 
     def test_odnoridni_prysudky_pidkazka(self):
         lid = self.lid('(?:було|були|був|була|буде|будуть)')
         opys = [r[3] for r in VL.R if r[0] == lid][0]
         self.assertIn('і їх повернуто', opys)
         self.assertIn(lid, self.ids('Повістки не були вручені й повернулися до суду.')[0])
+
+
+
+class TestPovtornyiAudyt(TestStresTest):
+    """1.4 (20.12.2026): повторний зовнішній аудит — діагностика check_vrp.py (20 рядків), цитати, номери L…."""
+
+    PROBY = [
+        'Скаржник повідомив про можливе вчинення злочину.',
+        'Суд заслухав як заявника, так і інших учасників справи.',
+        'Суд, однак, не врахував висновку.',
+        'Закон України № 1402-УП.',
+        'Закон України № 2825-ІХ.',
+        'Порушення слід установити поза розумним сумнівом.',
+        'Строк обчислюють з моменту вручення повідомлення.',
+        'Комісія перейшла до визначення мети і завдань перевірки.',
+        'Перелік містить три завдання.',
+        'Суд процитував: «Так і інших».',
+        'У тексті зазначено: «З моменту».',
+        'Закон України № 1402-УШ.',
+        'Закон України № 1402-VІІІ.',
+        'Закон України № 1402-УІІІ.',
+        'Автор дослівно зазначив: «У цій справі',
+        'з моменту отримання заяви',
+        'повноваження припинилися».',
+        'Закон України № 1234-С.',
+        'У протоколі зафіксовано: «В подальшому».',
+        'В подальшому суд оголосив перерву.',
+    ]
+
+    def zvit(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, 'p.txt')
+            pathlib.Path(f).write_text('\n'.join(self.PROBY), encoding='utf-8')
+            paras, hits, inq, dch = VL.run(f)
+        po_riadkah = {}
+        for (rid, *_r), v in hits.items():
+            for loc, _f, _m in v:
+                po_riadkah.setdefault(int(loc.split()[1]) + 1, set()).add(rid)
+        return po_riadkah, dict(VL.run.korotki), dch
+
+    def test_diahnostyka_audytora(self):
+        r, kor, dch = self.zvit()
+        lid = lambda ph: next('L%03d' % k for k, (rx, _d, _s) in enumerate(VL.LEX, 1) if ph in rx)
+        self.assertEqual(r.get(1, set()), set())                         # можливе — без підказки
+        self.assertEqual(r.get(2, set()), set())                         # як …, так і
+        self.assertEqual(r.get(3, set()), set())                         # «Суд, однак,» — вставне слово
+        for n in (4, 12, 14, 18):
+            self.assertIn('T28', r.get(n, set()), n)
+            self.assertNotIn('T27', r.get(n, set()), n)
+        for n in (5, 13):
+            self.assertIn('T27', r.get(n, set()), n)
+        self.assertNotIn(lid('поза розумним'), r.get(6, set()))
+        self.assertNotIn(lid('з моменту'), r.get(7, set()))
+        for n in (10, 11, 15, 16, 17, 19):
+            self.assertEqual(r.get(n, set()) - {'T03'}, set(), n)
+        self.assertIn(lid('подальшому'), r.get(20, set()))             # позитивний контроль поза цитатою
+        self.assertIn('M05', r.get(20, set()))
+        self.assertTrue(any(k[0] == lid('подальшому') for k in kor))   # «В подальшому» в лапках — у розділі ручної перевірки
+        self.assertFalse([d for d in dch if d[0] == 'D14'])
+
+    def test_tsytata_na_kilka_abzatsiv(self):
+        sp, vidkr = VL.quote_spans('Автор зазначив: «У цій справі', [], 3)
+        self.assertTrue(vidkr)
+        sp, vidkr = VL.quote_spans('з моменту отримання заяви', [], 3, True)
+        self.assertEqual((sp, vidkr), ([(0, 25)], True))
+        sp, vidkr = VL.quote_spans('припинилися». В подальшому суд', [], 3, True)
+        self.assertEqual(sp, [(0, 12)])
+        self.assertFalse(vidkr)
+        self.assertFalse(VL.inq(sp, 15, 27))
+
+    def test_nezakryta_lapka(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, 'p.txt')
+            pathlib.Path(f).write_text('\n'.join(['Він написав: «Помилка без закриття'] + ['В подальшому суд вирішив.'] * 20), encoding='utf-8')
+            paras, hits, inq, dch = VL.run(f)
+        self.assertTrue([x for x in dch if x[0] == 'D14'])
+        # 1.4.1 (приймання аудитора): після D14 текст не вважається гарантовано авторським — ручна перевірка
+        self.assertFalse(any(k[0] == 'M05' for k in hits))
+        self.assertTrue(any(k[0] == 'M05' for k in VL.run.nevyzn))
+
+    def test_m06_za_zvukom_142(self):
+        """1.4.2: «вже / уже» — лише невідповідність звуку; «вже» після голосного (тест B, B07) не позначається."""
+        self.assertNotIn('M06', self.ids('Повідомлення надійшло вже після відправлення товару.')[0])
+        self.assertNotIn('M06', self.ids('Суд уже розглянув справу.')[0])
+        self.assertIn('M06', self.ids('Суд вже розглянув справу.')[0])
+        self.assertIn('M06', self.ids('Вже наступного дня скарга надійшла.')[0])
+        self.assertIn('M06', self.ids('Справу було уже розглянуто.')[0])
+
+    def test_l127_vkliuchno_v_duzhkakh_142(self):
+        lid = next('L%03d' % k for k, (rx, _d, _s) in enumerate(VL.LEX, 1) if rx == r'\bвключно\b')
+        self.assertNotIn(lid, self.ids('Акт діє з 12 лютого до 18 лютого (включно).')[0])
+        self.assertIn(lid, self.ids('Акт діє з 12 лютого до 18 лютого включно.')[0])
+
+    def test_nomery_L_stabilni(self):
+        znimok = json.loads(pathlib.Path(os.path.dirname(__file__), 'dani', 'vrp_lint_lex_1.3.json').read_text(encoding='utf-8'))['lex']
+        teper = {'L%03d' % k: rx for k, (rx, _d, _s) in enumerate(VL.LEX, 1)}
+        self.assertEqual(teper, znimok)                                  # жоден рядок LEX не зсунуто й не змінено
+        diiut = {r[0] for r in VL.R}
+        for k in VL.VYMKNENO:
+            self.assertNotIn('L%03d' % k, diiut)
+
+    def test_absoliutna_bilshist(self):
+        lid = next('L%03d' % k for k, (rx, _d, _s) in enumerate(VL.LEX, 1) if 'абсолютна більшість' in rx)
+        self.assertNotIn(lid, self.ids('Статут вимагав абсолютної більшості голосів. Потрібна абсолютна більшість від складу ради.')[0])
+        self.assertIn(lid, self.ids('Абсолютна більшість учасників погодилася.')[0])
+
+    def test_p03_funktsiia(self):
+        self.assertNotIn('P03', self.ids('Суд, однак, не врахував висновку.')[0])
+        self.assertIn('P03', self.ids('Скаржник просив надати документи, однак, відповіді не отримав.')[0])
+        opys = [r[3] for r in VL.R if r[0] == 'P03'][0]
+        self.assertIn('функц', opys)
+
+    def test_t27_ne_chipaie_vr_i_spravy(self):
+        h = self.ids('Конституція України № 254к/96-ВР. Закон № 80/94-ВР. Справа № 11-125сап20. Скарга № Ж-3399/3/7-26.')[0]
+        self.assertNotIn('T27', h)
+        self.assertNotIn('T28', h)
 
 
 class TestPdfAbzatsy(unittest.TestCase):
@@ -219,3 +346,46 @@ class TestPdfAbzatsy(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestPryimannia141(unittest.TestCase):
+    """1.4.1: контрольні випадки приймання аудитора (verify.py, 20.12.2026)."""
+
+    RIADKY = ['Номер справи № 123-ІХ/2024.', 'Вхідний № 123-ІХ-25.', 'Закон України № 123-ІХ.',
+              'Акт: «Він передав «лист', 'до архіву» вчора. В подальшому роботу продовжено».',
+              'У відповіді зазначено: "В подальшому не надходило".', 'В подальшому заяву повернули.',
+              'Додати або опис, або витяг.', 'Вхідний № 77-ІХ без назви акта.',
+              'Заява: “В подальшому прошу розглядати без мене”.', 'Він написав: "В подальшому не надходило.',
+              'Додати опис, або витяг.']
+
+    def setUp(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, 'p.txt')
+            pathlib.Path(f).write_text('\n'.join(self.RIADKY), encoding='utf-8')
+            _p, self.hits, self.inq, self.dch = VL.run(f)
+        self.nev = dict(VL.run.nevyzn)
+
+    def ye(self, rid, i, de=None):
+        de = self.hits if de is None else de
+        return any(k[0] == rid and any(x[0].split()[1] == str(i) for x in v) for k, v in de.items())
+
+    def test_t27_tsilyi_token_i_typ(self):
+        self.assertFalse(self.ye('T27', 0) or self.ye('T28', 0))
+        self.assertFalse(self.ye('T27', 1) or self.ye('T28', 1))
+        self.assertTrue(self.ye('T27', 2))
+        self.assertTrue(self.ye('T28', 8))     # двійники, але закону не видно — звірка, не заміна
+        self.assertFalse(self.ye('T27', 8))
+
+    def test_vkladeni_lapky_mizh_abzatsamy(self):
+        self.assertFalse(self.ye('L005', 4))
+
+    def test_priami_i_angliiski_lapky(self):
+        self.assertFalse(self.ye('L005', 5))
+        self.assertFalse(self.ye('L005', 9))
+        self.assertTrue(self.ye('L005', 6))    # позитивний контроль
+        self.assertTrue(self.ye('L005', 10, self.nev))   # неспарена пряма лапка — невизначена межа
+        self.assertFalse(self.ye('L005', 10))
+
+    def test_p06(self):
+        self.assertFalse(self.ye('P06', 7))
+        self.assertTrue(self.ye('P06', 11))

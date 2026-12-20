@@ -13,7 +13,7 @@ def norm(t):
 TOK = re.compile(r"[\w’'ʼ]+|\s+|.", re.U)
 
 def hits_for(t, ital):
-    qs = vl.quote_spans(t, ital, 8)
+    qs, _ = vl.quote_spans(t, ital, 8)   # з 1.4 — (межі, глибина відкритих лапок)
     out = []
     for rid, grp, sec, desc, rx, flt in vl.R:
         for m in rx.finditer(t):
