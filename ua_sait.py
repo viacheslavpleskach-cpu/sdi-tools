@@ -188,6 +188,14 @@ def cmd_zbir(a):
         return
     krok("в стягнення", [os.path.join(HERE, "ua_dodatky.py"), "stjahnennia"] + dod_args)
     krok("в1 кваліфікація", [os.path.join(HERE, "ua_dodatky.py"), "kvalifikatsii"] + dod_args)
+    # з 1.5 (раунд 5): результати за особами — лише для записів, нових у цьому запуску (не масово для старих: висновок
+    # раунду 4, § 4); стадії й osoby вже опублікованих записів — одноразово через ua_perekhid.py
+    stari = {r["id"] for r in jl(os.path.join(a.robota, "poperedni_dani.json"), {}).get("rishennia", [])}
+    dod0 = jl(os.path.join(H, "dodatky.json"), {})
+    novi = [r["id"] for r in jl(os.path.join(H, "dani.json"), {}).get("rishennia", [])
+            if r.get("o") in DP + ("ВРП",) and r["id"] not in stari and "osoby" not in (dod0.get(r["id"]) or {})]
+    if novi:
+        krok("в1а особи", [os.path.join(HERE, "ua_dodatky.py"), "osoby", "--id", ",".join(novi)] + dod_args)
 
     # в2: записи ДП і ВРП без rez — від новіших; тексти — тим самим шляхом, що й ua_dodatky.py tekst
     import ua_dodatky as ud
