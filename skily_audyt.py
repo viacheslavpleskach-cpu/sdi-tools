@@ -7,7 +7,9 @@
 відомих симптомів (ключ теми kontrol — audyt_kontrol_praktyky.py для praktyka) на коді пакета, таблиця — у завданні
 аудитору ({KONTROL}) і 05_kontrolni_zapusky/kontrol_symptomiv.*; «не перевірено» — у переліку NEMAIE. Склад пакетів — skily_audyt.json поруч зі скриптом,
 завдання аудитору — шаблони skily_audyt_edrsr.md і skily_audyt_praktyka.md, витяг з інструкції проєкту —
-skily_audyt_instruktsiia_proektu.md. Схожий скрипт для ресурсу «Judex» — judex_audyt.py.
+skily_audyt_instruktsiia_proektu.md. 1.3 (20.12.2026; № 218 реєстру пропозицій): повний командний рядок, тека, час і
+стан індексу скрипта (дата збирання, суми з meta.json кешу; опис — ключ indeksy конфігу) кожного контрольного запуску —
+у шапці <id>.log, у 05_kontrolni_zapusky/zapusky.json і в колонці «Індекс» таблиці (команда — без обрізання). Схожий скрипт для ресурсу «Judex» — judex_audyt.py.
 
 Запуск (з будь-якої теки, окрім теки скрипта; спершу — скіл «sdi-tools», get.sh):
   python3 -I <sdi-tools>/skily_audyt.py zibraty --tema edrsr|praktyka|vsi --out /home/claude/audyt \
@@ -49,6 +51,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -58,7 +61,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty  # noqa: E402,F401
-VERSIIA = "1.2"
+VERSIIA = "1.3"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -188,13 +191,52 @@ def pidsumok(log, rezultat):
     return (riadky[-1].strip() if riadky else "—")[:220]
 
 
+def _zchytaty_indeksy():
+    try:
+        return konfig().get("indeksy", {})
+    except (OSError, ValueError):
+        return {}
+
+
+def stan_indeksiv(skrypt, env, indeksy=None):
+    """Стан локальних індексів, з якими працює скрипт запуску (№ 218): дата збирання, версія, суми з meta.json кешу.
+    Опис — skily_audyt.json, ключ indeksy: {ім'я скрипта: [{nazva, env, typovo, fail}]}."""
+    indeksy = _zchytaty_indeksy() if indeksy is None else indeksy
+    rez = {}
+    for o in indeksy.get(pathlib.Path(str(skrypt)).name, []):
+        p = pathlib.Path(os.path.expanduser(env.get(o.get("env", ""), "") or o["typovo"])) / o["fail"]
+        try:
+            m = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            rez[o["nazva"]] = {"fail": str(p), "stan": "немає локального meta.json"}
+            continue
+        d = {k: v for k, v in m.items() if k in ("zibrano", "versiia_skrypta", "versiia", "max_createddate", "tag")
+             or k.startswith("sha256")}
+        rez[o["nazva"]] = dict(d, fail=str(p))
+    return rez
+
+
+def _indeks_korotko(indeksy):
+    chastyny = []
+    for nazva, d in (indeksy or {}).items():
+        z = str(d.get("zibrano") or "")
+        chastyny.append(f"{nazva} від {z[8:10]}.{z[5:7]}.{z[:4]}" if len(z) >= 10 else f"{nazva}: {d.get('stan', '?')}")
+    return "; ".join(chastyny)
+
+
 def vykonaty(z, K, slovnyk, env0):
+    """Контрольний запуск. З 1.3 (№ 218 реєстру пропозицій): повний командний рядок, тека, час (UTC) і стан індексу
+    скрипта після запуску — у шапці <id>.log і в 05_kontrolni_zapusky/zapusky.json, щоб число можна було відтворити.
+    Повертає (код, секунд, підсумок, z із полем _parametry)."""
     env = dict(env0, **z.get("env", {}))
     cmds = [z["cmd"]] + z.get("dali", [])
     log, kod, t0 = [], 0, time.time()
+    pochatok = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    komandy = []
     for c in cmds:
         c = [pidstavyty(x, slovnyk) for x in c]
         cmd = ([sys.executable, "-I"] + c) if c[0].endswith(".py") else c
+        komandy.append(shlex.join(cmd))
         log.append("### " + " ".join(cmd[2:] if c[0].endswith(".py") else cmd))
         try:
             r = zapusk(cmd, cwd=K, timeout=z.get("timeout", 1200), env=env)
@@ -204,21 +246,42 @@ def vykonaty(z, K, slovnyk, env0):
             log.append("ТАЙМ-АУТ")
             kod = kod or 124
     sek = round(time.time() - t0, 1)
-    tekst = "\n".join(x for x in log if x) + f"\nкод виходу: {kod} ; час: {sek} с\n"
+    indeksy = stan_indeksiv(pidstavyty(z["cmd"][0], slovnyk), env)
+    par = {"id": z["id"], "shablon": " ".join(z["cmd"]), "komanda": komandy[0], "dali": komandy[1:],
+           "teka": str(K), "env_zapusku": z.get("env", {}), "pochatok": pochatok, "sekund": sek, "kod": kod,
+           "indeksy": indeksy, "skily_audyt": VERSIIA}
+    shapka = [f"# запуск {z['id']} (skily_audyt.py {VERSIIA}): {pochatok} UTC",
+              "# тека запуску: " + str(K)]
+    shapka += [f"# команда: {k}" for k in komandy]
+    shapka += [f"# змінні середовища запуску: {json.dumps(z['env'], ensure_ascii=False)}"] if z.get("env") else []
+    for nazva, d in indeksy.items():
+        shapka.append(f"# індекс {nazva}: " + (f"зібрано {d.get('zibrano')}" if d.get("zibrano") else d.get("stan", "?"))
+                      + "".join(f", {k} {v}" for k, v in d.items() if k not in ("zibrano", "stan", "fail")))
+    tekst = "\n".join(shapka) + "\n\n" + "\n".join(x for x in log if x) + f"\nкод виходу: {kod} ; час: {sek} с\n"
     (K / f"{z['id']}.log").write_text(tekst, encoding="utf-8")
-    return kod, sek, pidsumok("\n".join(log[1:]), z.get("rezultat"))
+    zp = K / "zapusky.json"
+    try:
+        vsi = json.loads(zp.read_text(encoding="utf-8")) if zp.is_file() else {}
+    except ValueError:
+        vsi = {}
+    vsi[z["id"]] = par
+    zp.write_text(json.dumps(vsi, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return kod, sek, pidsumok("\n".join(log[1:]), z.get("rezultat")), dict(z, _parametry=par)
 
 
 def tablytsia(rezultaty):
-    r = ["| № | Що | Команда | Результат (код, час, підсумок) | Що варто перевірити |", "|---|---|---|---|---|"]
+    """Команда — повністю (до 1.3 обрізалася на 110 знаках), індекс — дата збирання локального індексу скрипта
+    після запуску; точні параметри — 05_kontrolni_zapusky/zapusky.json і шапка <id>.log (№ 218)."""
+    r = ["| № | Що | Команда | Індекс | Результат (код, час, підсумок) | Що варто перевірити |",
+         "|---|---|---|---|---|---|"]
     for z, kod, sek, pid in rezultaty:
         cmd = " ".join(z["cmd"][1:])
-        cmd = (cmd[:110] + "…") if len(cmd) > 110 else cmd
         dzherelo = pathlib.Path(z["cmd"][0].replace("{EDRSR}", "edrsr.py")).name
         if z.get("dali"):
-            cmd += " (далі: " + "; ".join(" ".join(c[1:3]) for c in z["dali"]) + ")"
+            cmd += " (далі: " + "; ".join(" ".join(c[1:]) for c in z["dali"]) + ")"
         res = "не запускалося" if kod is None else f"код {kod}, {sek} с; {pid}"
-        r.append(f"| {z['id']} | {z['opys']} | `{dzherelo} {cmd}` | {res.replace('|', '/')} | {z['pereviryty']} |")
+        ind = _indeks_korotko((z.get("_parametry") or {}).get("indeksy")) or "—"
+        r.append(f"| {z['id']} | {z['opys']} | `{dzherelo} {cmd}` | {ind} | {res.replace('|', '/')} | {z['pereviryty']} |")
     return "\n".join(r)
 
 
@@ -393,8 +456,8 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
         slovnyk = {"EDRSR": (edrsr / "scripts" / "edrsr.py") if edrsr else "edrsr.py", "T": TUT, "SKILY": TUT / "skills",
                    "LPD": lpd or "lpd", "DYSK": dysk, "K": K}
         for z in t["zapusky"]:
-            kod, sek, pid = vykonaty(z, K, slovnyk, os.environ.copy())
-            rezultaty.append((z, kod, sek, pid))
+            kod, sek, pid, z_par = vykonaty(z, K, slovnyk, os.environ.copy())
+            rezultaty.append((z_par, kod, sek, pid))
             print(f"  {z['id']}: код {kod}, {sek} с — {pid[:100]}")
             if kod and kod not in z.get("ochikuvani_kody", [0]):
                 nenul.append(f"контрольний запуск {z['id']} ({z['opys']}): код виходу {kod} — див. {z['id']}.log")

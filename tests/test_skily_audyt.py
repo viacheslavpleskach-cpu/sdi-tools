@@ -87,6 +87,54 @@ class TestZapusky(unittest.TestCase):
         self.assertIn("не запускалося", S.tablytsia([(z, None, None, None)]))
 
 
+class TestParametryZapuskiv(unittest.TestCase):
+    """№ 218 реєстру пропозицій (20.12.2026): число P02 не вдалося відтворити — у пакеті не було дати індексу, а команда
+    в таблиці обрізалася. Тепер кожен запуск має повний командний рядок, теку, час і стан індексу скрипта."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        T = pathlib.Path(self.t.name)
+        (T / "kesh" / "indeks").mkdir(parents=True)
+        (T / "kesh" / "indeks" / "meta.json").write_text(json.dumps(
+            {"zibrano": "2026-12-14T03:40:00Z", "versiia_skrypta": "0.6.0", "sha256_gz": "ab" * 32, "echr": 1}))
+        self.skrypt = T / "hudoc.py"
+        self.skrypt.write_text("import sys\nprint('Знайдено 56 рішень', sys.argv[1:])\n")
+        self.K = T / "K"
+        self.K.mkdir()
+        self.env = dict(os.environ, HUDOC_CACHE=str(T / "kesh"))
+        self.z = {"id": "P02", "opys": "ЄСПЛ", "pereviryty": "лічба", "rezultat": "^Знайдено",
+                  "cmd": ["{T}/hudoc.py", "meta", "--derzhava", "UKR", "--porushennia", "6-1", "--vid", "2025-12-01",
+                          "--vyvid", "P02_espl_meta.tsv"]}
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def vykonaty(self):
+        return S.vykonaty(self.z, self.K, {"T": self.skrypt.parent}, self.env)
+
+    def test_parametry_u_paketi(self):
+        self.vykonaty()
+        z = json.loads((self.K / "zapusky.json").read_text(encoding="utf-8"))
+        p = z["P02"]
+        self.assertIn("--vid 2025-12-01 --vyvid P02_espl_meta.tsv", p["komanda"])
+        self.assertEqual(p["shablon"], " ".join(self.z["cmd"]))
+        self.assertEqual(p["indeksy"]["HUDOC"]["zibrano"], "2026-12-14T03:40:00Z")
+        self.assertEqual(p["kod"], 0)
+        self.assertTrue(p["pochatok"].endswith("Z"))
+
+    def test_shapka_logu(self):
+        self.vykonaty()
+        log = (self.K / "P02.log").read_text(encoding="utf-8")
+        self.assertIn("# індекс HUDOC: зібрано 2026-12-14T03:40:00Z", log)
+        self.assertIn("# тека запуску:", log)
+
+    def test_tablytsia_povna_komanda_i_indeks(self):
+        rez = self.vykonaty()
+        t = S.tablytsia([(rez[3] if len(rez) > 3 else self.z, rez[0], rez[1], rez[2])])
+        self.assertIn("--vyvid P02_espl_meta.tsv`", t)
+        self.assertIn("HUDOC від 14.12.2026", t)
+
+
 class TestOdnymFailom(unittest.TestCase):
     def test_dublikaty_i_chastyny(self):
         with tempfile.TemporaryDirectory() as d:

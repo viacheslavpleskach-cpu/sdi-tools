@@ -25,6 +25,10 @@
 audyt_kontrol_praktyky.py 1.2.0 (p15 … p36b), тож тест і контроль на пакеті аудиту перевіряють те саме.
 № 26–27 (cellar/punkty.py, iuropa/punkty_iuropa.py) — у тестах cjeu-cellar і cjeu-indeks; усі сім разом —
 audyt_kontrol_praktyky.py на пакеті аудиту.
+
+Класи HudocZbirDubli і HudocPoznachkyPerekladiv (з 20.12.2026) — hudoc.py 0.8.0, «Можливості покращення» етапу 3
+(реєстр пропозицій № 217, 216). Тести hudoc.py (класи Hudoc…, Daty, AudytRaund1, AudytEtap3) запускає й процес
+«Тести hudoc.py» репозиторію espl-hudoc (tests/testy.sh) — на hudoc.py з push у джерело, до оновлення копії.
 """
 import argparse
 import importlib.util
@@ -522,6 +526,146 @@ class AudytEtap3(unittest.TestCase):
     def test_21_vykonannia(self): self.perevir(kontrol.p21d)
     def test_36_zlytyi_151(self): self.perevir(kontrol.p36a)
     def test_36_zipsovanyi_216(self): self.perevir(kontrol.p36b)
+
+
+class HudocZbirDubli(unittest.TestCase):
+    """Збирання частинами (з 20.12.2026, реєстр пропозицій № 217): лічильник dubli розкладено за причинами;
+    подвійний запис у самому HUDOC (той самий ID двічі за обох порядків і двічі за лічильником HUDOC за самим ID) —
+    пояснений, а не «непояснено»; повтор на межі сторінок з пропуском — запис добирається зворотним порядком;
+    документ, датований добою межі вікон (будь-яка година), — у двох вікнах (HUDOC виконує «<» з точністю до доби й
+    включно), mezha_vikon."""
+    CHASTYNY = [dict(zq="A", n=3, opys="W1, doctype=X", vikno="W1"), dict(zq="B", n=2, opys="W1, doctype=Y", vikno="W1"),
+                dict(zq="C", n=4, opys="W2", vikno="W2"), dict(zq="D", n=2, opys="W3", vikno="W3"),
+                dict(zq="E", n=1, opys="W4", vikno="W4", vid="2021-01-01T00:00:00.0Z")]
+    VYDACHA = {("A", 0): "abc", ("A", 1): "cba", ("B", 0): "cd", ("B", 1): "dc", ("C", 0): "effi", ("C", 1): "iffe",
+               ("D", 0): "gg", ("D", 1): "hg", ("E", 0): "i", ("E", 1): "i"}
+    # c — у двох частинах однієї доби за багатозначним полем; f — HUDOC має два записи з одним ID; D — за спадного
+    # порядку g повторився на межі сторінок, h пропущено; i датовано рівно межею W2/W4 — HUDOC віддає його в обох
+
+    @staticmethod
+    def lichba(zq, baza=None):   # HUDOC: 9 записів (f — двічі); за самим ID f — 2, за іншим ID — 1
+        return 2 if 'itemid:"f"' in zq else 1 if "itemid:" in zq else 10
+
+    def zibraty(self):
+        from unittest.mock import patch
+
+        def storinky(zq, polia, sort, limit, baza, filtr=None, stan=None):
+            return [{"itemid": x, "kpdate": "2021-01-01T10:31:49" if x == "i" else "2019-05-05T00:00:00"}
+                    for x in self.VYDACHA[(zq, int("Ascending" in sort))]]
+        with patch.object(hudoc, "MEZHA", 5), patch.object(hudoc, "lichba", self.lichba), \
+                patch.object(hudoc, "chastyny_za_datamy", lambda zq, baza: [dict(c) for c in self.CHASTYNY]), \
+                patch.object(hudoc, "_storinky", storinky), patch("sys.stderr"):
+            return hudoc.zbir_chastyn("Q", "itemid", "kpdate Descending", hudoc.ECHR)
+
+    def test_prychyny_dubliv(self):
+        rows, z = self.zibraty()
+        self.assertEqual(sorted(r["itemid"] for r in rows), list("abcdefghi"))
+        self.assertEqual(z["dubli"], 4)
+        self.assertEqual(z.get("dubli_prychyny"), {"mezha_vikon": 1, "perekryttia_za_polem": 1, "povtory_storinok": 2,
+                                                   "mizh_chastynamy_inshe": 0}, z)
+
+    def test_podviinyi_zapys_hudoc_poiasneno(self):
+        _, z = self.zibraty()
+        self.assertEqual(z.get("podviini_zapysy_hudoc"), 1, z)
+        self.assertEqual(z.get("podviini_pryklady"), ["f"], z)
+        self.assertEqual((z["unikalnykh"], z["nepoiasneno"], z["nepovni_chastyny"], z["povne"]), (9, 0, [], True), z)
+
+    def test_dobir_zvorotnym_poriadkom(self):
+        _, z = self.zibraty()
+        self.assertEqual(z.get("dobrano_zvorotnym"), 1, z)
+
+
+class HudocPoznachkyPerekladiv(unittest.TestCase):
+    """Позначки нумерації перекладів Мін'юсту (з 20.12.2026, реєстр пропозицій № 216): після збирання індексу —
+    таблиця «itemid → позначки» (дублі, відокремлені, виправлені номери, пропуски) у hudoc.sqlite і TSV релізу;
+    pereklad і punkt --pereklad показують позначки до цитування. HUDOC і реліз підмінено."""
+    MJ = "CASE OF X v. UKRAINE - [Ukrainian Translation] by the Ministry of Justice of Ukraine"
+    POCH = "<p>Delivers the following judgment, which was adopted on that date:</p>"
+    D = " The Court reiterates the general principles of its case-law, which are well established and apply here."
+
+    def setUp(self):
+        import sqlite3, tempfile
+        self.t = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.t.name, "hudoc.sqlite")
+        con = sqlite3.connect(self.db)
+        con.execute("CREATE TABLE echr (%s)" % ", ".join(f"{p} TEXT" for p in hudoc.POLIA_ECHR))
+        for i, nm in (("001-1", self.MJ), ("001-2", self.MJ), ("001-3", self.MJ), ("001-4", "X - [Ukrainian Translation] Summary"),
+                      ("001-5", self.MJ)):
+            r = dict.fromkeys(hudoc.POLIA_ECHR, "")
+            r.update(itemid=i, docname=nm, languageisocode="UKR", doctype="HJUDUKR", createddate="2020-01-01T00:00:00")
+            con.execute(f"INSERT INTO echr VALUES ({','.join('?' * len(hudoc.POLIA_ECHR))})", [r[p] for p in hudoc.POLIA_ECHR])
+        con.commit(); con.close()
+        h = lambda *abz: self.POCH + "".join(f"<p>{a}</p>" for a in abz)
+        self.html = {
+            "001-1": h(*[f"{k}." + self.D for k in range(1, 4)], "3." + self.D, "4." + self.D),          # дубль § 3
+            "001-2": h(*[f"{k}." + self.D for k in range(1, 6)] + ["6199." + self.D, "7." + self.D]),     # § 6 з «6199»
+            "001-3": h("Текст без нумерації пунктів, лише абзаци, як у частині перекладів Мін'юсту."),
+            "001-5": None}                                                                                 # HUDOC — помилка
+        self.zapyty = []
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def tekst_html(self, itemid):
+        self.zapyty.append(itemid)
+        if self.html.get(itemid) is None:
+            raise SystemExit("HUDOC: HTTP 500")
+        return hudoc.rozibraty(self.html[itemid])
+
+    def zibraty(self, poperedni=None):
+        from unittest.mock import patch
+        with patch.object(hudoc, "tekst", self.tekst_html), patch("sys.stderr"):
+            return hudoc.zibraty_poznachky(self.db, self.t.name, poperedni=poperedni)
+
+    def test_poznachky_dokumenta(self):
+        p = hudoc.rozibraty(self.html["001-2"])
+        z = hudoc.poznachky_dokumenta(p)
+        self.assertEqual((z["vypravleni"], z["dubli"], z["bez_nomeriv"]), ("6«6199»", "", 0), z)
+        self.assertEqual(hudoc.poznachky_dokumenta(hudoc.rozibraty(self.html["001-1"]))["dubli"], "3")
+
+    def test_tablytsia_v_indeksi_i_tsv(self):
+        import sqlite3
+        zv = self.zibraty()
+        self.assertEqual(sorted(self.zapyty), ["001-1", "001-2", "001-3", "001-5"])   # резюме 001-4 не береться
+        con = sqlite3.connect(self.db); con.row_factory = sqlite3.Row
+        r = {x["itemid"]: dict(x) for x in con.execute("SELECT * FROM pozn_perekladiv")}
+        self.assertEqual(r["001-1"]["dubli"], "3")
+        self.assertEqual(r["001-3"]["bez_nomeriv"], "1")
+        self.assertIn("HTTP 500", r["001-5"]["pomylka"])
+        self.assertTrue(os.path.exists(os.path.join(self.t.name, "pereklady_poznachky.tsv")))
+        self.assertEqual((zv["perekladiv"], zv["pereviryno"], zv["pomylok"], zv["z_poznachkamy"]), (4, 3, 1, 3), zv)
+
+    def test_poperedni_ne_perechytuiutsia(self):
+        self.zibraty()
+        poperedni = os.path.join(self.t.name, "pereklady_poznachky.tsv")
+        import shutil
+        shutil.copy(poperedni, poperedni + ".old")
+        self.zapyty.clear()
+        zv = self.zibraty(poperedni + ".old")
+        self.assertEqual(self.zapyty, ["001-5"])   # повторюється лише документ із помилкою
+        self.assertEqual(zv["z_poperednoho"], 3, zv)
+
+    def test_punkt_i_pereklad_pokazuiut(self):
+        import io, contextlib
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        self.zibraty()
+        u = hudoc.klasyfikuvaty_pereklad({"itemid": "001-2", "docname": self.MJ})
+        with patch.object(hudoc, "indeks_db", lambda: self.db), patch.object(hudoc, "tekst", self.tekst_html), \
+                patch.object(hudoc, "metadani_dok", lambda x: {"itemid": x}), patch.object(hudoc, "pereklady_aktu", lambda m: [u]), \
+                patch.object(hudoc, "vybraty_pereklad", lambda m, pp: (u, "", [u])), patch.object(hudoc, "nazva_ukr", lambda x: ""), \
+                patch.object(hudoc, "onovyty_indeks", lambda **k: self.db), patch("sys.stderr"):
+            self.html["001-9"] = self.html["001-2"]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                hudoc.cmd_punkt(SimpleNamespace(itemid="001-9", punkty="6", pereklad=True, dumka=False))
+            self.assertIn("Позначки нумерації перекладу", out.getvalue())
+            self.assertIn("§ 6 (у джерелі «6199»)", out.getvalue())
+            ryadky = []
+            with patch.object(hudoc, "ukr_pereklady", lambda **k: [dict(u)]), \
+                    patch.object(hudoc, "zapysaty", lambda r, *a, **k: ryadky.extend(r)):
+                hudoc.cmd_pereklad(SimpleNamespace(sprava="12345/10", vyvid=None, bez_nazv=True))
+            self.assertIn("§ 6 (у джерелі «6199»)", ryadky[0].get("poznachky", ""), ryadky)
 
 
 class KontrolSymptomiv(unittest.TestCase):

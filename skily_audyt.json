@@ -3,6 +3,13 @@
  "koreni_skiliv": ["/root/.claude/plugins/synced/*/{plahin}/skills/{skil}", "/root/.claude/skills/synced/*/{skil}", "/mnt/skills/*/{skil}"],
  "maks_rozmir_failu_mb": 20,
  "biudzhet_tokeniv_chastyny": 300000,
+ "indeksy": {
+  "_opys": "Локальні індекси скриптів контрольних запусків (skily_audyt.py 1.3, № 218): ім'я скрипта → meta.json у кеші; env — змінна, що змінює теку кешу, typovo — тека за замовчуванням.",
+  "hudoc.py": [{"nazva": "HUDOC", "env": "HUDOC_CACHE", "typovo": "~/.cache/hudoc", "fail": "indeks/meta.json"}],
+  "codices.py": [{"nazva": "CODICES", "env": "CODICES_CACHE", "typovo": "~/.cache/codices", "fail": "meta.json"}],
+  "cjeu.py": [{"nazva": "Суд ЄС (CELLAR)", "env": "CJEU_CACHE", "typovo": "~/.cache/cjeu", "fail": "meta.json"},
+              {"nazva": "Суд ЄС (повний)", "env": "CJEU_CACHE", "typovo": "~/.cache/cjeu", "fail": "povnyi/meta.json"}]
+ },
  "temy": {
   "edrsr": {
    "nazva": "Audyt_EDRSR",
