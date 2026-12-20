@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки ресурсу «Judex» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.12 (20.12.2026, гілка audyt-2-p1; аудит Judex, раунд 3): повтори id реєстру — без
+Автор: В'ячеслав Плескач. Версія 1.13 (20.12.2026, аудит Judex, раунд 5): повтори id — до згортання за ключем
+(--poperedni, реєстр постанов ВП ВС, ключі JSON у --dodatky і --poperedni; повтор номера в наборі 16a4fb23 — у звіт);
+у доповнюваних рядках реєстру відмінні непорожні зв'язки з ДП (_dp) — конфлікт, що потребує рішення, а відмінні непорожні
+назви — окрема позначка «назви відмінні — звірити джерела» (не вважаються помилкою без звірки); погодження skhvalyv —
+лише у форматі «власник: погоджено ДД.ММ.РРРР [(…)]», інше непорожнє значення — зупинка (неоднозначне).
+Версія 1.12 (20.12.2026, гілка audyt-2-p1; аудит Judex, раунд 3): повтори id реєстру — без
 залежності від порядку рядків, суперечливі — лише за погодженим ua_dubli.csv (інакше зупинка до запису файлів); kv — лише
 підтверджене відкриття (kvz, kvn, kvd, kvr окремо); rpd окремо від stjd; тип постанови ВП ВС — за текстом, перегляд ухвали
 ВРП — процесуальна; pred_org (ВРЮ), predu; списки зв'язків відсортовано; meta.ostannii_akt і meta.prohalyny; вид «Про
@@ -231,6 +236,40 @@ VYPR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ua_vypravlennia
 VYPR_SPYSKY = ("stj", "kv", "rz", "tm")          # поля-списки: значення через «|»
 VYPR_ZABORONENI = ("id", "o", "n")
 VYPR_DII = ("perenapravyty", "obiednaty", "zminyty")
+# з 1.13 (раунд 5): допустимий формат погодження власника; порожнє — не погоджено; інше — неоднозначне (зупинка)
+R_POHODZHENO = re.compile(r"^власник: погоджено (\d{2})\.(\d{2})\.(\d{4})(?: \([^()]+\))?$")
+
+
+def pohodzhennia(v, dzherelo=""):
+    """skhvalyv → True (погоджено) / False (порожньо). Будь-яке інше значення («ні», «так», «+», пробіли з текстом,
+    дата без «власник: погоджено») — зупинка: погодження має бути однозначним і перевірним."""
+    v = (v or "").strip()
+    if not v:
+        return False
+    m = R_POHODZHENO.match(v)
+    if m:
+        try:
+            dt.date(int(m[3]), int(m[2]), int(m[1]))
+            return True
+        except ValueError:
+            pass
+    sys.exit(f"{dzherelo}: неоднозначне погодження «{v[:60]}» — допустимо лише «власник: погоджено ДД.ММ.РРРР [(примітка)]» "
+             "або порожньо (не погоджено)")
+
+
+def json_bez_povtoriv(path):
+    """JSON-файл, у якому повтор ключа об'єкта — помилка (звичайний json.load мовчки лишає останній)."""
+    def hook(pary):
+        c = collections.Counter(k for k, _ in pary)
+        pv = [k for k, n in c.items() if n > 1]
+        if pv:
+            raise ValueError(f"повтор ключа {pv[:5]}")
+        return dict(pary)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f, object_pairs_hook=hook)
+    except ValueError as e:
+        sys.exit(f"{os.path.basename(path)}: {e} — файли не записано")
 
 
 def znach_khesh(v):
@@ -273,7 +312,7 @@ def vypravlennia(p=VYPR, nepohodzheni=False):
             sys.exit(f"{os.path.basename(p)}, рядок {k}: немає підстави чи джерела для {i}")
         if dia not in VYPR_DII:
             sys.exit(f"{os.path.basename(p)}, рядок {k}: невідома дія «{dia}» для {i}")
-        pohodzheno = bool(x.get("skhvalyv"))
+        pohodzheno = pohodzhennia(x.get("skhvalyv"), f"{os.path.basename(p)}, рядок {k}")
         if not pohodzheno and not nepohodzheni:
             prop.append((i, dia, "не погоджено"))
             continue
@@ -347,19 +386,26 @@ def kvaliv(r, x):
     """Кваліфікація за стадіями (з 20.12.2026, раунд 3 аудиту, Б) — окремі поля від витягу до сайту:
     kv  — підстава відкриття, підтверджена текстом (лише вона йде у фільтр «підстава відкриття»);
     kvz — пункти, згадані в мотивуванні (не означає «встановлено», потребує звірки);
-    kvn — пункти, щодо яких орган ознак не встановив чи справу не відкривав (заперечення);
+    kvnv — пункти, за якими у відкритті справи відмовлено; kvnr — пункти, щодо яких після розгляду ознак не встановлено;
+    kvnn — заперечення без визначеної стадії (з раунду 5 замість єдиного kvn; старі kvs без "etap" — усе в kvnn);
+    пункт може бути і в kv, і в kvnr (відкрито, а після розгляду ознак не встановлено);
     kvr — пункти з реєстру, стадія невідома (тексту не опрацьовано). kvd — звідки kv: «відкриття» або порожньо."""
     sfx = lambda xs: [p + " ч. 1 ст. 106" for p in xs or [] if p in KV]
+    r["kvnv"], r["kvnr"], r["kvnn"] = [], [], []
     if x.get("kvs"):
         st = x["kvs"]
-        r["kv"], r["kvz"], r["kvn"] = sfx(st.get("vidkryttia")), sfx(st.get("zgadano")), sfx(st.get("vidkhyleno"))
+        r["kv"], r["kvz"] = sfx(st.get("vidkryttia")), sfx(st.get("zgadano"))
+        etap = st.get("etap") or {}
+        for pnkt in st.get("vidkhyleno") or []:
+            pole = {"відмова у відкритті": "kvnv", "після розгляду": "kvnr"}.get(etap.get(pnkt), "kvnn")
+            r[pole] += sfx([pnkt])
     elif x.get("kvd") == "відкриття":
-        r["kv"], r["kvz"], r["kvn"] = sfx(x["kv"]), [], []
+        r["kv"], r["kvz"] = sfx(x["kv"]), []
     else:                            # старий запис: пункти з висновків органу без розбору заперечень
-        r["kv"], r["kvz"], r["kvn"] = [], sfx(x["kv"]), []
-    r.pop("kvr", None)
+        r["kv"], r["kvz"] = [], sfx(x["kv"])
+    r.pop("kvr", None); r.pop("kvn", None)
     r["kvd"] = "відкриття" if r["kv"] else ""
-    for k in ("kvz", "kvn"):
+    for k in ("kvz", "kvnv", "kvnr", "kvnn"):
         if not r[k]:
             r.pop(k)
 
@@ -392,6 +438,9 @@ def dubli_tablytsia(p):
             if x.get("id"):
                 if not x.get("pidpys") or not x.get("pidstava") or not x.get("dzherelo"):
                     sys.exit(f"{os.path.basename(p)}: для {x['id']} потрібні pidpys, pidstava і dzherelo")
+                if x["id"] in out:
+                    sys.exit(f"{os.path.basename(p)}: повтор id {x['id']} у таблиці рішень")
+                x["skhvalyv"] = "так" if pohodzhennia(x.get("skhvalyv"), f"{os.path.basename(p)}, {x['id']}") else ""
                 out[x["id"]] = x
     return out
 
@@ -400,9 +449,84 @@ def zapysaty_dubli(teka, dubli_id):
     os.makedirs(teka, exist_ok=True)
     with open(os.path.join(teka, "dubli_id.csv"), "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f, delimiter=";")
-        w.writerow(["id", "riadkiv", "stan", "vybrano", "kandydaty", "riznytsia", "pidstava"])
+        w.writerow(["id", "riadkiv", "stan", "vybrano", "kandydaty", "riznytsia", "pidstava", "nazvy_rizni", "dp_rizni"])
         for x in sorted(dubli_id, key=lambda x: x["id"]):
-            w.writerow([x["id"], x["riadkiv"], x["stan"], x["vybrano"], x.get("kandydaty", ""), x["riznytsia"], x["pidstava"]])
+            w.writerow([x["id"], x["riadkiv"], x["stan"], x["vybrano"], x.get("kandydaty", ""), x["riznytsia"], x["pidstava"],
+                        x.get("nazvy_rizni", ""), x.get("dp_rizni", "")])
+
+
+def rozviazaty_dubli(kandydaty, rishennia_dubliv, nepohodzheni=False, avtomatychno=False):
+    """Повтори id реєстру (з 1.13 — окрема функція для тестів) → (rec, dubli_id, nerozviazani). Однаковий зміст —
+    злиття тем; доповнення (у кожному з полів d, rz, kv, hcj, hcjf, _dp значення однакові або в одному з рядків порожні) —
+    той самий акт, відмінні непорожні назви позначаються окремо; інакше — лише за таблицею рішень ua_dubli.csv (погоджено)
+    або, у тестовому запуску, за детермінованим правилом."""
+    rec, dubli_id = {}, []
+    nerozviazani = []
+    for i, kk in kandydaty.items():
+        if len(kk) == 1:
+            rec[i] = kk[0]
+            continue
+        kk = sorted(kk, key=lambda r: r["_pidpys"])
+        odnakovi = len({(r["d"], r["_full"], tuple(r["rz"]), tuple(r["kv"])) for r in kk}) == 1
+        if odnakovi:
+            r = dict(kk[0]); r["tm"] = list(dict.fromkeys(t for q in kk for t in q["tm"]))
+            rec[i] = r
+            dubli_id.append({"id": i, "riadkiv": len(kk), "stan": "однаковий зміст — злито", "vybrano": r["_pidpys"],
+                             "riznytsia": "", "pidstava": "", "nazvy_rizni": "", "dp_rizni": ""})
+            continue
+        # доповнювані рядки: у кожному з полів d, rz, kv, hcj значення однакові або в одному з рядків порожні (копія акта
+        # в іншій теці без дати чи результату) — той самий акт; основа — рядок з датою (посиланням), порожні поля — з інших
+        # з 1.13 (раунд 5): відмінні непорожні зв'язки з ДП (_dp) — не доповнення, а конфлікт (потрібне рішення)
+        dop = all(len({str(q.get(pole)) for q in kk if q.get(pole)}) <= 1 for pole in ("d", "rz", "kv", "hcj", "hcjf", "_dp"))
+        nazvy_rizni = len({q["_full"] for q in kk if q.get("_full")}) > 1
+        if dop:
+            r = dict(sorted(kk, key=lambda q: (not q.get("d"), not q.get("hcj"), q["_pidpys"]))[0])
+            for q in kk:
+                for pole in ("d", "rz", "kv", "hcj", "hcjf", "s", "_dp"):
+                    if not r.get(pole) and q.get(pole):
+                        r[pole] = q[pole]
+            r["tm"] = list(dict.fromkeys(t for q in kk for t in q["tm"]))
+            rec[i] = r
+            dubli_id.append({"id": i, "riadkiv": len(kk),
+                             "stan": "доповнення — той самий акт, суперечливих значень немає"
+                                     + ("; назви відмінні — звірити джерела" if nazvy_rizni else ""),
+                             "vybrano": r["_pidpys"], "kandydaty": " ".join(q["_pidpys"] for q in kk),
+                             "nazvy_rizni": 1 if nazvy_rizni else "",
+                             "dp_rizni": "",
+                             "riznytsia": "; ".join(f"{pole}: " + " | ".join(str(q.get(pole) or "∅") for q in kk)
+                                                    for pole in ("d", "rz", "kv", "hcj", "_dp") if len({str(q.get(pole)) for q in kk}) > 1)
+                                          + ("; назва: " + " | ".join(hashlib.sha256(q["_full"].encode()).hexdigest()[:8] for q in kk)
+                                             if nazvy_rizni else ""),
+                             "pidstava": "основа — рядок з датою; порожні поля доповнено з іншого рядка; теми об'єднано"})
+            continue
+        riznytsia = "; ".join(f"{pole}: " + " | ".join(str(q.get(pole) or "∅") for q in kk)
+                              for pole in ("d", "rz", "kv", "hcj", "_dp") if len({str(q.get(pole)) for q in kk}) > 1)
+        riznytsia += ("; назва: " + " | ".join(hashlib.sha256(q["_full"].encode()).hexdigest()[:8] for q in kk)
+                      if len({q["_full"] for q in kk}) > 1 else "")
+        rozv = rishennia_dubliv.get(i)
+        if rozv and any(q["_pidpys"] == rozv["pidpys"] for q in kk):
+            r = next(q for q in kk if q["_pidpys"] == rozv["pidpys"])
+            stan = "за таблицею рішень" + ("" if rozv["skhvalyv"] else " (не погоджено)")
+            if not rozv["skhvalyv"] and not nepohodzheni:
+                if avtomatychno:
+                    r = sorted(kk, key=lambda q: (not q.get("hcj"), not q.get("d"), q["_pidpys"]))[0]
+                    stan = "автоматично (тестовий запуск; рішення в таблиці не погоджено)"
+                else:
+                    nerozviazani.append(i); stan = "рішення в таблиці не погоджено"
+        elif avtomatychno:
+            r = sorted(kk, key=lambda q: (not q.get("hcj"), not q.get("d"), q["_pidpys"]))[0]
+            stan = "автоматично (тестовий запуск)"
+        else:
+            r = None; stan = "не розв'язано"
+            nerozviazani.append(i)
+        if r:
+            rec[i] = r
+        dubli_id.append({"id": i, "riadkiv": len(kk), "stan": stan, "vybrano": r["_pidpys"] if r else "",
+                         "kandydaty": " ".join(q["_pidpys"] for q in kk), "riznytsia": riznytsia,
+                         "nazvy_rizni": 1 if nazvy_rizni else "",
+                         "dp_rizni": 1 if len({q.get("_dp") for q in kk if q.get("_dp")}) > 1 else "",
+                         "pidstava": (rozv or {}).get("pidstava", "")})
+    return rec, dubli_id, nerozviazani
 
 
 def zvirka_z_naboramy(rec, ofits, mezhi):
@@ -625,62 +749,8 @@ def main():
     # злиття тем; різний — лише за таблицею рішень ua_dubli.csv (id;pidpys;pidstava;dzherelo;skhvalyv) або, у тестовому
     # запуску з --dubli-avtomatychno, за детермінованим правилом (є посилання hcj → є дата → менший підпис).
     # Нерозв'язаний конфлікт — помилка до запису будь-якого файла.
-    rishennia_dubliv = dubli_tablytsia(a.dubli)
-    nerozviazani = []
-    for i, kk in kandydaty.items():
-        if len(kk) == 1:
-            rec[i] = kk[0]
-            continue
-        kk = sorted(kk, key=lambda r: r["_pidpys"])
-        odnakovi = len({(r["d"], r["_full"], tuple(r["rz"]), tuple(r["kv"])) for r in kk}) == 1
-        if odnakovi:
-            r = dict(kk[0]); r["tm"] = list(dict.fromkeys(t for q in kk for t in q["tm"]))
-            rec[i] = r
-            dubli_id.append({"id": i, "riadkiv": len(kk), "stan": "однаковий зміст — злито", "vybrano": r["_pidpys"],
-                             "riznytsia": "", "pidstava": ""})
-            continue
-        # доповнювані рядки: у кожному з полів d, rz, kv, hcj значення однакові або в одному з рядків порожні (копія акта
-        # в іншій теці без дати чи результату) — той самий акт; основа — рядок з датою (посиланням), порожні поля — з інших
-        dop = all(len({str(q.get(pole)) for q in kk if q.get(pole)}) <= 1 for pole in ("d", "rz", "kv", "hcj", "hcjf"))
-        if dop:
-            r = dict(sorted(kk, key=lambda q: (not q.get("d"), not q.get("hcj"), q["_pidpys"]))[0])
-            for q in kk:
-                for pole in ("d", "rz", "kv", "hcj", "hcjf", "s", "_dp"):
-                    if not r.get(pole) and q.get(pole):
-                        r[pole] = q[pole]
-            r["tm"] = list(dict.fromkeys(t for q in kk for t in q["tm"]))
-            rec[i] = r
-            dubli_id.append({"id": i, "riadkiv": len(kk), "stan": "доповнення — той самий акт, суперечливих значень немає",
-                             "vybrano": r["_pidpys"], "kandydaty": " ".join(q["_pidpys"] for q in kk),
-                             "riznytsia": "; ".join(f"{pole}: " + " | ".join(str(q.get(pole) or "∅") for q in kk)
-                                                    for pole in ("d", "rz", "kv", "hcj") if len({str(q.get(pole)) for q in kk}) > 1),
-                             "pidstava": "основа — рядок з датою; порожні поля доповнено з іншого рядка; теми об'єднано"})
-            continue
-        riznytsia = "; ".join(f"{pole}: " + " | ".join(str(q.get(pole) or "∅") for q in kk)
-                              for pole in ("d", "rz", "kv", "hcj") if len({str(q.get(pole)) for q in kk}) > 1)
-        riznytsia += ("; назва: " + " | ".join(hashlib.sha256(q["_full"].encode()).hexdigest()[:8] for q in kk)
-                      if len({q["_full"] for q in kk}) > 1 else "")
-        rozv = rishennia_dubliv.get(i)
-        if rozv and any(q["_pidpys"] == rozv["pidpys"] for q in kk):
-            r = next(q for q in kk if q["_pidpys"] == rozv["pidpys"])
-            stan = "за таблицею рішень" + ("" if rozv["skhvalyv"] else " (не погоджено)")
-            if not rozv["skhvalyv"] and not a.nepohodzheni:
-                if a.dubli_avtomatychno:
-                    r = sorted(kk, key=lambda q: (not q.get("hcj"), not q.get("d"), q["_pidpys"]))[0]
-                    stan = "автоматично (тестовий запуск; рішення в таблиці не погоджено)"
-                else:
-                    nerozviazani.append(i); stan = "рішення в таблиці не погоджено"
-        elif a.dubli_avtomatychno:
-            r = sorted(kk, key=lambda q: (not q.get("hcj"), not q.get("d"), q["_pidpys"]))[0]
-            stan = "автоматично (тестовий запуск)"
-        else:
-            r = None; stan = "не розв'язано"
-            nerozviazani.append(i)
-        if r:
-            rec[i] = r
-        dubli_id.append({"id": i, "riadkiv": len(kk), "stan": stan, "vybrano": r["_pidpys"] if r else "",
-                         "kandydaty": " ".join(q["_pidpys"] for q in kk), "riznytsia": riznytsia,
-                         "pidstava": (rozv or {}).get("pidstava", "")})
+    rec_d, dubli_id_d, nerozviazani = rozviazaty_dubli(kandydaty, dubli_tablytsia(a.dubli), a.nepohodzheni, a.dubli_avtomatychno)
+    rec.update(rec_d); dubli_id.extend(dubli_id_d)
     if nerozviazani:
         if a.zvit:
             zapysaty_dubli(a.zvit, dubli_id)
@@ -688,18 +758,24 @@ def main():
                  f"(рішення — у ua_dubli.csv; для тестового запуску --dubli-avtomatychno)")
     # рішення по суті з набору 16a4fb23, яких немає в реєстрі (нові після останнього поповнення або пропущені)
     z_naboru = 0
+    z_naboru_nomery, povtory_naboru = {}, []
     if not a.bez_naboru:
         v_reiestri = {nnum(r["n"]) for r in rec.values()} | {nnum(x["number"]) for x in reg}
         for x in nabir:
             t0 = re.sub(r"\s+", " ", x.get("title") or "").strip()
             org = (x.get("org") or "").lower() if x.get("org") != "ВРП" else "ВРП"
             n = nnum(x["decisionNum"])
-            if org not in ORG or org == "ВП ВС" or n in v_reiestri or not merit(org, t0):
+            if org not in ORG or org == "ВП ВС" or not merit(org, t0):
+                continue
+            if n in v_reiestri:
+                if n in z_naboru_nomery and z_naboru_nomery[n] != x["day"]:    # з 1.13: другий акт з тим самим номером у наборі
+                    povtory_naboru.append(f"{x['decisionNum']}: {z_naboru_nomery[n]} | {x['day']}")
                 continue
             if f"/{'0' if org == 'ВРП' else org}/" not in x["decisionNum"]:     # номер суперечить органу — помилка набору
                 skip["номер не відповідає органу"] = skip.get("номер не відповідає органу", 0) + 1
                 continue
             v_reiestri.add(n)
+            z_naboru_nomery[n] = x["day"]
             fl = [f for f in (x.get("texts") or []) if "_od" not in f]
             r = {"id": f"{org}:{x['decisionNum']}", "o": org, "d": x["day"], "n": x["decisionNum"],
                  "t": anon(t0), "s": sud_naz(sud_iz(anon(t0))), "v": vyd(org, t0), "rz": [REZ.get(vyd(org, t0), "")] if REZ.get(vyd(org, t0)) else [],
@@ -773,6 +849,10 @@ def main():
 
     # постанови ВП ВС
     vp = list(csv.DictReader(open(a.vpvs, encoding="utf-8-sig")))
+    # з 1.13: повтор id постанови в реєстрі ВП ВС — до згортання в rec (інакше rec[id] мовчки лишав би останній рядок)
+    pv = [i for i, n in collections.Counter(f"ВП ВС:{x['case']}:{iso(x['date'])}" for x in vp).items() if n > 1]
+    if pv:
+        sys.exit(f"реєстр постанов ВП ВС: повтор id {pv[:10]} — файли не записано")
     teksty = {}
     if a.vpvs_teksty:
         for p in glob.glob(os.path.join(a.vpvs_teksty, "*.txt")):
@@ -781,7 +861,11 @@ def main():
                 teksty[m[1]] = open(p, encoding="utf-8", errors="ignore").read()
     prev = {}
     if a.poperedni and os.path.exists(a.poperedni):
-        prev = {r["id"]: r for r in json.load(open(a.poperedni, encoding="utf-8")).get("rishennia", [])}
+        prev_l = json_bez_povtoriv(a.poperedni).get("rishennia", [])
+        pv = [i for i, n in collections.Counter(r.get("id") for r in prev_l).items() if n > 1 or not i]
+        if pv:      # з 1.13: повтор id у попередньому файлі — до згортання за ключем (інакше лишився б останній)
+            sys.exit(f"--poperedni: повтор id чи запис без id {pv[:10]} — файли не записано")
+        prev = {r["id"]: r for r in prev_l}
     z_poperednogo = 0
     vrp_by_num = {nnum(r["n"]): r for r in rec.values() if r["o"] == "ВРП"}
     dp_any = {nnum(r["n"]): r for r in rec.values() if r["o"] != "ВРП"}
@@ -851,7 +935,7 @@ def main():
 
     # доповнення: стягнення, позиції ВП ВС, короткий зміст
     v_z_nazvy = 0
-    dod_all = json.load(open(a.dodatky, encoding="utf-8")) if a.dodatky and os.path.exists(a.dodatky) else {}
+    dod_all = json_bez_povtoriv(a.dodatky) if a.dodatky and os.path.exists(a.dodatky) else {}
     if dod_all:
         for i, x in dod_all.items():
             if i in obied and x.get("poz"):          # позиції запису, що зливається, — до злиття
@@ -1262,6 +1346,8 @@ def main():
     print((f"записів для перенаправлення вже немає: {nevzhyti}; " if nevzhyti else "")
           + f"змішаних рішень ДП: {sum(1 for r in out if r.get('zm'))}; вид за уточненою назвою: {v_z_nazvy}; "
           + (f"набір стягнень 305877d5 оновлено {stj_nab_data}" if stj_nab else "стягнення з набору 305877d5 не взято"))
+    if povtory_naboru:
+        print(f"повтор номера акта в наборі 16a4fb23 з іншою датою (узято перший, решту не додано): {povtory_naboru}")
     print(f"карантин (немає у відкритих даних ВРП і посилання hcj.gov.ua): {len(karantyn)}"
           + "".join(f"; {i} — {p}" for i, p in sorted(karantyn.items())))
     print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; окремі думки з hcj.gov.ua: {od_hcj} рішень; "

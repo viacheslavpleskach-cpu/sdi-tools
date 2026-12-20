@@ -113,8 +113,8 @@ class Vypravlennia2(unittest.TestCase):
         return f.name
 
     def test_perenapravlennia_i_zlyttia(self):
-        p = self.csv("a;perenapravyty;;;;b;підстава;джерело;2026-12-20;власник\n"
-                     "c;obiednaty;;;;d;підстава;джерело;2026-12-20;власник\n")
+        p = self.csv("a;perenapravyty;;;;b;підстава;джерело;2026-12-20;власник: погоджено 20.12.2026\n"
+                     "c;obiednaty;;;;d;підстава;джерело;2026-12-20;власник: погоджено 20.12.2026\n")
         per, zm, prop = U.vypravlennia(p)
         self.assertEqual(per["a"]["do"], "b")
         self.assertEqual(per["c"]["dia"], "obiednaty")
@@ -129,11 +129,11 @@ class Vypravlennia2(unittest.TestCase):
 
     def test_bez_tsili_chy_bulo_pomylka(self):
         with self.assertRaises(SystemExit):
-            U.vypravlennia(self.csv("a;perenapravyty;;;;;підстава;джерело;2026-12-20;власник\n"))
+            U.vypravlennia(self.csv("a;perenapravyty;;;;;підстава;джерело;2026-12-20;власник: погоджено 20.12.2026\n"))
         with self.assertRaises(SystemExit):
-            U.vypravlennia(self.csv("a;zminyty;dv;;скасовано;;підстава;джерело;2026-12-20;власник\n"))
+            U.vypravlennia(self.csv("a;zminyty;dv;;скасовано;;підстава;джерело;2026-12-20;власник: погоджено 20.12.2026\n"))
         with self.assertRaises(SystemExit):
-            U.vypravlennia(self.csv("a;vyluchyty;;;;;підстава;джерело;2026-12-20;власник\n"))
+            U.vypravlennia(self.csv("a;vyluchyty;;;;;підстава;джерело;2026-12-20;власник: погоджено 20.12.2026\n"))
 
     def test_bulo(self):
         self.assertTrue(U.bulo_zbihaietsia("без змін", "без змін"))

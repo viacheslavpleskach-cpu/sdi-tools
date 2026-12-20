@@ -555,26 +555,46 @@ KV_NEG = re.compile(r"\bне\s+(?:встанови\w*|встановлен\w*|в
 KV_CLAUSE = re.compile(r",\s+(?:але|проте|однак|втім|натомість|а)\s+|;\s+|\s+водночас\s+|\.\s+")
 
 
-def kvalifikatsiia_stadii(t):
-    """Пункти ч. 1 ст. 106 за стадіями (взаємовиключні групи):
-    {"vidkryttia": [...], "zgadano": [...], "vidkhyleno": [...]}.
-    vidkryttia — лише з речень про відкриття справи без заперечення («не відкрила», «відмовила у відкритті» — не відкриття);
-    vidkhyleno — пункти в частині речення із запереченням («не встановила ознак …», «про відсутність у діях судді ознак …»);
-    zgadano — інші пункти в мотивуванні (не означає «встановлено»). Речення ділиться на частини («…, але …», «…; …»),
-    тож різні пункти з протилежними висновками в одному реченні потрапляють у різні групи. З 20.12.2026 (раунд 3):
-    пункт відкриття не дублюється серед згаданих; речення про відкриття в мотивуванні не перелічується вдруге."""
+# з 20.12.2026 (раунд 5): стадія заперечення — відмова відкрити справу чи відсутність ознак після розгляду
+KV_VIDMOVA_VIDKR = re.compile(r"відмов\w*\s+(?:у|в)\s+відкритт|\bне\s+відкри\w*|\bне\s+вбача\w*\s+(?:\S+\s+){0,3}?підстав\w*\s+для\s+відкритт",
+                              re.I)
+KV_ROZHLIAD = re.compile(r"за\s+результатами\s+(?:розгляду|дослідження)|розглянувши|дослідивши|під\s+час\s+розгляду|"
+                         r"у\s+ході\s+розгляду|відмов\w*\s+(?:у|в)\s+притягненн|закри\w*\s+(?:дисциплінарн\w+\s+)?(?:справ|провадж)", re.I)
+ETAPY = ("відмова у відкритті", "після розгляду", "невизначено")
+
+
+def _stadii(t):
     t = _bez_duzhok(re.sub(r"\s+", " ", t).replace('"', "«").replace("“", "«").replace("”", "»").replace("„", "«"))
     kv, dz = kvalifikatsiia(t)
     vidkr = set(kv) if dz == "відкриття" else set()
-    z, n = set(), set()
+    z, n, etap = set(), set(), {}
+
+    def ne(c, s, se_vidkr):
+        """Заперечення частини c: пункти → n з етапом. Пункти відкриття з того самого речення, де справу відкрито, не
+        дублюються як заперечення (одне речення «відкрила за п. 1, відмовивши у відкритті за п. 4» — п. 1 лише відкриття)."""
+        if se_vidkr:
+            s = s - vidkr
+        if KV_VIDMOVA_VIDKR.search(c):
+            e = ETAPY[0]
+        elif vidkr or KV_ROZHLIAD.search(c):
+            e = ETAPY[1]
+        else:
+            e = ETAPY[2]
+        for x in s:
+            etap[x] = e if etap.get(x, e) == e else ETAPY[2]      # суперечливі стадії одного пункту — невизначено
+        n.update(s)
+
     for se in KV_REC.split(t):
         if not re.search(KV_ZAK, se, re.I) or KV_CHUZH.search(se):
             continue
-        if KV_VIDKR.search(se) and not KV_NEG.search(se) and vidkr:
+        se_vidkr = any(not re.search(r"відмов\w*\s+(?:у|в)\s*$|\bне\s*$", se[max(0, m.start() - 25):m.start()])
+                       for m in KV_VIDKR.finditer(se))     # у реченні є відкриття без заперечення
+        if se_vidkr and not KV_NEG.search(se) and vidkr:
             continue                 # речення про відкриття — уже враховане у vidkryttia
         chastyny = [c for c in KV_CLAUSE.split(se) if c.strip()]
         if len(chastyny) == 1:
-            _kv_z(se, n if KV_NEG.search(se) else z)
+            s = set(); _kv_z(se, s)
+            ne(se, s, se_vidkr) if KV_NEG.search(se) else z.update(s)
             continue
         for c in chastyny:          # частини одного речення: закон названо в одній із них — стосується всіх
             dodaty = set()
@@ -582,13 +602,35 @@ def kvalifikatsiia_stadii(t):
                 _kv_z(c, dodaty)
             elif not re.search(r"статт\w*\s+(?!106\b)\d+", c):
                 _punkty(c, dodaty)
-            (n if KV_NEG.search(c) else z).update(dodaty)
+            ne(c, dodaty, se_vidkr) if KV_NEG.search(c) else z.update(dodaty)
     z -= vidkr | n
-    n -= vidkr
+    # з раунду 5: n -= vidkr прибрано — відкриття і пізніше відхилення того самого пункту зберігаються обидва
     if any(x.startswith("п. 1 «") for x in z):
         z.discard("п. 1")
     por = lambda xs: [x for x in KV_POR if x in xs]
-    return {"vidkryttia": por(vidkr), "zgadano": por(z), "vidkhyleno": por(n)}
+    return por(vidkr), por(z), por(n), {x: etap[x] for x in por(n)}
+
+
+def kvalifikatsiia_stadii(t):
+    """Пункти ч. 1 ст. 106 за стадіями: {"vidkryttia": [...], "zgadano": [...], "vidkhyleno": [...]}.
+    vidkryttia — лише з речень про відкриття справи без заперечення («не відкрила», «відмовила у відкритті» — не відкриття);
+    vidkhyleno — пункти в частині речення із запереченням («не встановила ознак …», «про відсутність у діях судді ознак …»);
+    zgadano — інші пункти в мотивуванні (не означає «встановлено»). Речення ділиться на частини («…, але …», «…; …»),
+    тож різні пункти з протилежними висновками в одному реченні потрапляють у різні групи. З 20.12.2026 (раунд 3):
+    пункт відкриття не дублюється серед згаданих; речення про відкриття в мотивуванні не перелічується вдруге.
+    З раунду 5: пункт може бути водночас у vidkryttia і vidkhyleno (відкрито, а після розгляду ознак не встановлено);
+    стадію заперечення дає kvalifikatsiia_stadii_povna."""
+    v, z, n, _ = _stadii(t)
+    return {"vidkryttia": v, "zgadano": z, "vidkhyleno": n}
+
+
+def kvalifikatsiia_stadii_povna(t):
+    """Як kvalifikatsiia_stadii + "etap": {пункт: «відмова у відкритті» | «після розгляду» | «невизначено»} для кожного
+    пункту з vidkhyleno (з 20.12.2026, раунд 5). «Після розгляду» — якщо справу за текстом відкрито або частина речення
+    говорить про розгляд (дослідивши, за результатами розгляду, відмовила у притягненні, закрила справу); «відмова у
+    відкритті» — «відмовила у відкритті», «не відкрила»; інакше — невизначено (показується як є, без здогадів)."""
+    v, z, n, e = _stadii(t)
+    return {"vidkryttia": v, "zgadano": z, "vidkhyleno": n, "etap": e}
 
 
 def _bez_duzhok(s):
@@ -653,7 +695,7 @@ def cmd_kvalifikatsii(a):
             bez_tekstu.append(r["id"]); continue
         kv, dz = kvalifikatsiia(t)
         d = dod.setdefault(r["id"], {})
-        d["kvs"] = kvalifikatsiia_stadii(t)       # з 20.12.2026: стадії зберігаються (раунд 3 аудиту, Б)
+        d["kvs"] = kvalifikatsiia_stadii_povna(t)  # стадії (раунд 3, Б) і етап заперечення (раунд 5)
         d["kv"] = kv
         if dz:
             d["kvd"] = dz; st[dz] += 1

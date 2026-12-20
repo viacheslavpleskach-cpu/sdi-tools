@@ -77,7 +77,7 @@ class TestVypravlennia(unittest.TestCase):
         self.assertIn(("ВП ВС:9901/251/19:2020-07-08", "dv", "скасовано"), [(z["id"], z["pole"], z["z"]) for z in zm])
 
     def test_spysok(self):
-        p = csv_tmp(["x;zminyty;stj;догана;догана | попередження;;підстава;джерело;2026-12-20;власник"])
+        p = csv_tmp(["x;zminyty;stj;догана;догана | попередження;;підстава;джерело;2026-12-20;власник: погоджено 20.12.2026"])
         try:
             self.assertEqual([(z["id"], z["pole"], z["z"]) for z in U.vypravlennia(p)[1]],
                              [("x", "stj", ["догана", "попередження"])])
@@ -85,7 +85,7 @@ class TestVypravlennia(unittest.TestCase):
             os.unlink(p)
 
     def test_bez_pidstavy(self):
-        p = csv_tmp(["x;perenapravyty;;;;y;;джерело;2026-12-20;власник"])
+        p = csv_tmp(["x;perenapravyty;;;;y;;джерело;2026-12-20;власник: погоджено 20.12.2026"])
         try:
             with self.assertRaises(SystemExit):
                 U.vypravlennia(p)
@@ -93,8 +93,8 @@ class TestVypravlennia(unittest.TestCase):
             os.unlink(p)
 
     def test_nevidoma_diia_i_zaboronene_pole(self):
-        for r in ("x;vydalyty;;;;;підстава;джерело;2026-12-20;власник",
-                  "x;zminyty;id;x;y;;підстава;джерело;2026-12-20;власник"):
+        for r in ("x;vydalyty;;;;;підстава;джерело;2026-12-20;власник: погоджено 20.12.2026",
+                  "x;zminyty;id;x;y;;підстава;джерело;2026-12-20;власник: погоджено 20.12.2026"):
             p = csv_tmp([r])
             try:
                 with self.assertRaises(SystemExit):

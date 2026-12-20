@@ -122,7 +122,8 @@ class Kvalifikatsiia(unittest.TestCase):
     def test_polia_saitu(self):
         r = {}
         U.kvaliv(r, {"kvs": {"vidkryttia": ["п. 1"], "zgadano": ["п. 3"], "vidkhyleno": ["п. 4"]}})
-        self.assertEqual((r["kv"], r["kvz"], r["kvn"], r["kvd"]),
+        # раунд 5: kvn поділено за стадією; kvs без "etap" (старий витяг) — kvnn (стадію не визначено)
+        self.assertEqual((r["kv"], r["kvz"], r["kvnn"], r["kvd"]),
                          (["п. 1 ч. 1 ст. 106"], ["п. 3 ч. 1 ст. 106"], ["п. 4 ч. 1 ст. 106"], "відкриття"))
         r = {}
         U.kvaliv(r, {"kv": ["п. 3"], "kvd": "висновки"})     # старий запис без стадій — у фільтр відкриття не йде
