@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.0.1 (19.12.2026): tokenizers<1 — версія 1.0 змінила API (немає encode,
+Автор: В'ячеслав Плескач. Версія 1.0.2 (20.12.2026): умова --kvalifikatsiia винесена у kvalif_zbih() — спільна з
+praktyka_poshuk.py (аудит практики, № 6; поведінка не змінилася). Версія 1.0.1 (19.12.2026): tokenizers<1 — версія 1.0 змінила API (немає encode,
 enable_truncation); стара версія пакета — зрозуміла підказка замість AttributeError. 1.0 (13.12.2026).
 
 Знаходить пункти рішень, у яких та сама позиція сформульована іншими словами, ніж запит («суддя не вжив заходів
@@ -36,7 +37,7 @@ enable_truncation); стара версія пакета — зрозуміла 
 import argparse, fcntl, gzip, hashlib, json, os, pickle, re, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.0.1'
+VERSIIA = '1.0.2'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 HF = 'https://huggingface.co/BAAI/bge-m3/resolve/main/onnx/'
 MODEL_FILES = ['model.onnx', 'model.onnx_data', 'Constant_7_attr__value', 'tokenizer.json']
@@ -52,6 +53,13 @@ ORG = {'ВП ВС': 'ВП ВС, постанова', 'ВРП': 'ВРП, ріше
 def norm(s):
     s = s.replace('`', '’').replace("'", '’').replace('ʼ', '’').replace('‑', '-')
     return re.sub(r'\s+', ' ', s).strip().lower()
+
+
+def kvalif_zbih(k, pole):
+    """Точний код ч. 1 ст. 106 («п. 1») або його підпункт («п. 1 «а»») у переліку через «;»; «п. 1» не охоплює
+    «п. 19». Та сама умова — у praktyka_poshuk.py (аудит практики, № 6; тест — tests/test_praktyka.py)."""
+    k = (k or '').strip()
+    return any(c.strip() == k or c.strip().startswith(k + ' ') for c in (pole or '').split(';'))
 
 
 def need(mod, pip=None):
@@ -190,9 +198,7 @@ class Indeks:
             lo, hi = a.vid or 0, a.do or 9999
             m &= np.array([f['rik'].isdigit() and lo <= int(f['rik']) <= hi for f in self.F])
         if a.kvalifikatsiia:
-            k = a.kvalifikatsiia.strip()
-            m &= np.array([any(c.strip() == k or c.strip().startswith(k + ' ') for c in f['kvalif'].split(';'))
-                           for f in self.F])
+            m &= np.array([kvalif_zbih(a.kvalifikatsiia, f['kvalif']) for f in self.F])
         if a.rezultat:
             r = a.rezultat.lower()
             m &= np.array([r in f['rezultat'].lower() for f in self.F])

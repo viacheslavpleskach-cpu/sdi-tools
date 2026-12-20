@@ -13,6 +13,10 @@
   «(a) …; and» давали пропуски номерів і хибні заголовки розділів.
 Звірка самих даних із HUDOC, EUR-Lex і тематичними добірками (потрібна мережа) — tests/zvirka_praktyky.py, вручну.
 
+Клас AudytEtap2 (з 20.12.2026) — етап 2 плану виправлень: praktyka_poshuk.py 1.4 (№ 1, 3–6), smysl_poshuk.py
+(№ 6), publichni_indeksy.py 1.3 (№ 7); копія lpd (№ 10–14) — тести в репозиторії-джерелі
+(tests/test_poshuk_audyt.py), тут — лише матриця № 11 і № 10 через audyt_kontrol_praktyky.py.
+
 Клас AudytRaund1 (з 20.12.2026) — штучні приклади зовнішнього аудиту «Судова практика у документах ВРП» (раунд 1,
 уточнення раунду 2) для копій у sdi-tools: № 3, 10, 11, 17, 18. Поки ваду не виправлено, тест позначено
 @unittest.expectedFailure; виправлення дає «unexpected success» — тоді позначку зняти в тому самому коміті.
@@ -22,6 +26,7 @@ audyt_kontrol_praktyky.py на пакеті аудиту.
 import argparse
 import importlib.util
 import os
+import re
 import sys
 import unittest
 
@@ -254,18 +259,15 @@ class Cjeu(unittest.TestCase):
 class AudytRaund1(unittest.TestCase):
     """Аудит практики, раунд 1–2 (20.12.2026). Очікування — за уточненнями аудитора в раунді 2."""
 
-    @unittest.expectedFailure   # № 3, етап 2: «2.1.» — підпункт, «3.Текст» — пункт 3
-    def test_03_nomery_punktiv(self):
+    def test_03_nomery_punktiv(self):   # № 3, виправлено на етапі 2 (praktyka_poshuk.py 1.4)
         p = praktyka.paragraphs("1. First\n2. Second\n2.1. Sub\n3.No space")
         self.assertTrue(all(n for n, _ in p), p)
 
-    @unittest.expectedFailure   # № 10, етап 2: за --sprava 200/02 у виводі — рішення B, а не перше рішення позиції
-    def test_10_druhe_rishennia_pozytsii(self):
+    def test_10_druhe_rishennia_pozytsii(self):   # № 10, виправлено на етапі 2 (lpd poshuk.py)
         symptom, vyvid = kontrol.p10(lpd)
         self.assertFalse(symptom, vyvid)
 
-    @unittest.expectedFailure   # № 11, етап 2: явний суфікс «-к» не збігається з «-ц»
-    def test_11_sufiks_spravy(self):
+    def test_11_sufiks_spravy(self):   # № 11, виправлено на етапі 2 (lpd poshuk.py)
         r = [lpd.case_match("111/22" + s, "111/22-ц") for s in ("-к", "-c", "", "-ц")]
         self.assertEqual(r, [False, True, True, True])
 
@@ -282,6 +284,211 @@ class AudytRaund1(unittest.TestCase):
     def test_18_dubl_nomera(self):
         p = hudoc.rozibraty("<p>1. First.</p><p>2. Quoted rule.</p><p>2. Court text.</p><p>3. Next.</p>")
         self.assertFalse(any("Quoted rule." in x["tekst"] and "Court text." in x["tekst"] for x in p), p)
+
+
+class AudytEtap2(unittest.TestCase):
+    """Аудит практики, етап 2 (20.12.2026): ВРП і ВП ВС у praktyka_poshuk.py, smysl_poshuk.py, publichni_indeksy.py."""
+
+    # № 1: один документ ЄДРСР — один акт; розбіжні номери блокують формулу цитування
+    def test_01_hrupuvannia_za_id(self):
+        r1 = dict(date="04.07.2024", case="11-201сап23", provadzhennia="11-201сап23", edrsr="120247503", title="a.docx",
+                  id="F1", _vpvs=1)
+        r2 = dict(date="04.07.2024", case="990SCGC/3/23", provadzhennia="11-201сап23", edrsr="120247503", title="b.docx",
+                  id="F2", _vpvs=1)
+        r3 = dict(date="05.07.2024", case="990SCGC/4/23", provadzhennia="11-1сап23", edrsr="1", title="c.docx", id="F3", _vpvs=1)
+        out = praktyka.zghrupuvaty_vpvs([r1, r2, r3])
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out[0].get("_konflikt"))
+        self.assertIn("КОНФЛІКТ РЕКВІЗИТІВ", praktyka.cite(out[0]))
+        self.assertNotIn("ВП ВС, постанова від", praktyka.cite(out[0]))
+        self.assertEqual(praktyka.cite(out[1]), "ВП ВС, постанова від 05.07.2024 у справі № 990SCGC/4/23 (провадження № 11-1сап23) [ЄДРСР 1]")
+
+    def test_01_ne_ob_iednuie_rizni_id(self):
+        r1 = dict(date="01.01.2024", case="990SCGC/1/24", edrsr="10", title="a", _vpvs=1)
+        r2 = dict(date="01.01.2024", case="990SCGC/1/24", edrsr="11", title="b", _vpvs=1)
+        self.assertEqual(len(praktyka.zghrupuvaty_vpvs([r1, r2])), 2)
+
+    def test_01_reiestr_vpvs_bez_konfliktiv(self):
+        """На знімку 19.12.2026 — 180 рядків і 178 ID; після виправлення реєстру конфліктів немає."""
+        p = os.path.join(KORIN, "..", "postanovi_vp-vs-monitoring", "indeks", "Реєстр_постанов_ВП_ВС.csv")
+        if not os.path.exists(p):
+            self.skipTest("немає клону postanovi_vp-vs-monitoring поруч")
+        import csv
+        rows = [dict(r, _vpvs=1) for r in csv.DictReader(open(p, encoding="utf-8"))]
+        out = praktyka.zghrupuvaty_vpvs(rows)
+        self.assertEqual(len(out), len(rows))
+        self.assertFalse([r for r in out if r.get("_konflikt")])
+
+    # № 3: дата, перелік, дубль — не підтверджені пункти; справжній дефіс на межі рядків DOCX
+    def test_03_data_i_perelik_ne_punkty(self):
+        p = praktyka.paragraphs("1. 25 грудня 2023 року скаржник звернувся\n\n12.03.2024 року\n\n2. Текст\n\n1. перелік\n\n3.Далі")
+        self.assertEqual([n for n, _ in p], ["1", "", "2", "", "3"])
+        self.assertIn("1. перелік", p[3][1])
+
+    def test_03_defis_na_mezhi_riadkiv(self):
+        import tempfile, zipfile
+        xml = ('<w:document><w:body><w:p><w:r><w:t>висновок судово-</w:t></w:r><w:r><w:t>медичної експертизи і '
+               'дисципл</w:t></w:r><w:r><w:t>інарної</w:t></w:r></w:p></w:body></w:document>')
+        with tempfile.TemporaryDirectory() as t:
+            f = os.path.join(t, "x.docx")
+            with zipfile.ZipFile(f, "w") as z:
+                z.writestr("word/document.xml", xml)
+            s = praktyka.convert(f)
+        self.assertIn("судово-медичної", s)
+        # межа рядка всередині слова без дефіса не відрізняється від кінця рядка — пробіл (обмеження, див. звіт етапу 2)
+        self.assertIn("дисципл інарної", s)
+
+    def test_03_skorochennia_i_prykhovani_zbihy(self):
+        dovhyi = "навантаження " * 200
+        tekst = "\n\n".join(f"{k}. {dovhyi}" for k in range(1, 6))
+        out = self.zapusk([dict(org="3дп", number="1/3дп/15-26", date="01.12.2026", about="x", result="r", qual_106="п. 2",
+                                folder="3дп", id="F1", title="a.docx")], {"F1": tekst}, ["навантажен"])
+        self.assertIn("скорочено: ще", out)
+        self.assertIn("ще 2 збіг(и)", out)
+        out = self.zapusk([dict(org="3дп", number="1/3дп/15-26", date="01.12.2026", about="x", result="r", qual_106="п. 2",
+                                folder="3дп", id="F1", title="a.docx")], {"F1": tekst}, ["навантажен", "--povnyi"])
+        self.assertNotIn("скорочено: ще", out)
+
+    # № 4: окремі лічильники і неповний перегляд
+    def zapusk(self, rows, teksty, argv, nedostupni=()):
+        import csv, io, tempfile, contextlib
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as t:
+            reg = os.path.join(t, "r.csv")
+            with open(reg, "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(rows[0]))
+                w.writeheader(); w.writerows(rows)
+
+            def text_of(r):
+                if r["id"] in nedostupni:
+                    praktyka.NEDOSTUPNI[r["id"]] = "штучно недоступний"
+                    return ""
+                return teksty.get(r["id"], "")
+            out = io.StringIO()
+            with patch.object(praktyka, "text_of", text_of), patch.object(praktyka, "CACHE", t), \
+                    contextlib.redirect_stdout(out):
+                self.rez = praktyka.main(argv + ["--reg", reg])
+        return out.getvalue()
+
+    def riadky(self, n, data=lambda k: f"{1 + k % 28:02d}.0{1 + k % 9}.2025"):
+        return [dict(org="3дп", number=f"{k}/3дп/15-25", date=data(k), about="x", result="r", qual_106="п. 2", folder="3дп",
+                     id=f"F{k:03d}", title="a.docx") for k in range(n)]
+
+    def test_04_lichylnyky(self):
+        rows = self.riadky(102)
+        teksty = {r["id"]: "1. навантаження судді" for r in rows}
+        out = self.zapusk(rows, teksty, ["навантаж", "--max", "8"], nedostupni={"F005"})
+        self.assertEqual(self.rez["pislia_filtriv"], 102)
+        self.assertEqual(self.rez["zi_zbihamy"], 8)
+        self.assertLess(self.rez["prochytano"], 102)
+        self.assertIn("ПЕРЕГЛЯД НЕПОВНИЙ", out)
+        self.assertNotIn("переглянуто до", out)
+        self.assertIn("не допускається", out)
+
+    def test_04_offset_stalyi_poriadok(self):
+        rows = self.riadky(30, data=lambda k: "01.01.2025")   # однакова дата — сторінки не гублять і не повторюють актів
+        teksty = {r["id"]: "1. навантаження" for r in rows}
+        bachyly = []
+        for off in (0, 10, 20):
+            out = self.zapusk(rows, teksty, ["навантаж", "--limit", "10", "--offset", str(off), "--max", "99"])
+            bachyly += re.findall(r"\(id (F\d+)\)", out)
+        self.assertEqual(sorted(bachyly), sorted(r["id"] for r in rows))
+
+    def test_04_povnyi_perehliad(self):
+        rows = self.riadky(5)
+        out = self.zapusk(rows, {r["id"]: "1. текст" for r in rows}, ["нічого"])
+        self.assertEqual((self.rez["prochytano"], self.rez["zi_zbihamy"]), (5, 0))
+        self.assertNotIn("ПЕРЕГЛЯД НЕПОВНИЙ", out)
+
+    # № 5: недоступний текст не кешується і не маскується під «немає збігу»
+    def test_05_html_zamist_faila(self):
+        self.assertTrue(self.zavantazhennia(b"<!DOCTYPE html><html>Google Drive - virus scan</html>", 0, ".docx")[1])
+
+    def test_05_kod_konvertera(self):
+        import tempfile, zipfile, io
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("word/document.xml", "<w:document/>")
+        tekst, prychyna, kesh = self.zavantazhennia(b.getvalue(), 1, ".docx", konverter_vyvid=b"chastkovyi tekst")
+        self.assertEqual((tekst, kesh), ("", False))
+        self.assertIn("pandoc: код 1", prychyna)
+
+    def test_05_staryi_porozhnii_kesh_i_vdalyi_zapys(self):
+        import io, zipfile
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("word/document.xml", "<w:document/>")
+        tekst, prychyna, kesh = self.zavantazhennia(b.getvalue(), 0, ".docx", konverter_vyvid=b"1. Text", staryi_kesh="  \n")
+        self.assertEqual((tekst, prychyna, kesh), ("1. Text", "", True))
+
+    def test_05_validnyi_kesh_ne_zaminiuietsia(self):
+        tekst, prychyna, kesh = self.zavantazhennia(b"<html></html>", 0, ".docx", staryi_kesh="1. Valid")
+        self.assertEqual(tekst, "1. Valid")
+
+    def zavantazhennia(self, vmist, kod_konvertera, ext, konverter_vyvid=b"", staryi_kesh=None):
+        import tempfile
+        from unittest.mock import patch
+        import subprocess as sp
+        with tempfile.TemporaryDirectory() as t:
+            if staryi_kesh is not None:
+                open(os.path.join(t, "F1.txt"), "w", encoding="utf-8").write(staryi_kesh)
+
+            def run(cmd, **kw):
+                if cmd[0] == "curl":
+                    open(cmd[cmd.index("-o") + 1], "wb").write(vmist)
+                    return sp.CompletedProcess(cmd, 0, "200", "")
+                return sp.CompletedProcess(cmd, kod_konvertera, konverter_vyvid, b"")
+            praktyka.NEDOSTUPNI.clear()
+            with patch.object(praktyka, "CACHE", t), patch.object(praktyka.subprocess, "run", run):
+                s = praktyka.text_of(dict(id="F1", title="a" + ext))
+            kesh = os.path.exists(os.path.join(t, "F1.txt")) and open(os.path.join(t, "F1.txt"), encoding="utf-8").read().strip() != ""
+            return s, praktyka.NEDOSTUPNI.get("F1", ""), kesh
+
+    def test_05_dochirni_vyklyky_z_I(self):
+        import inspect
+        self.assertIn("sys.executable, '-I'", inspect.getsource(praktyka.prefetch_edrsr))
+
+    # № 6: «п. 1» — точний код і підпункт, не «п. 19»; обидва пошуки однаково
+    def test_06_kvalifikatsiia_obydva_poshuky(self):
+        smysl = zavantazhyty("smysl_poshuk", "smysl_poshuk.py")
+        vypadky = [("п. 1", "п. 19", False), ("п. 1", "п. 10; п. 2", False), ("п. 1", "п. 1", True),
+                   ("п. 1", "п. 1 «а»; п. 4", True), ("п. 1 «а»", "п. 1 «а»", True), ("п. 1 «а»", "п. 1", False),
+                   ("п. 19", "п. 1; п. 19", True), ("п. 19", "п. 1 «а»", False)]
+        for k, pole, ochik in vypadky:
+            with self.subTest(k=k, pole=pole):
+                self.assertEqual(praktyka.kvalif_zbih(k, pole), ochik)
+                self.assertEqual(smysl.kvalif_zbih(k, pole), ochik)
+
+    def test_06_reiestr_vrp(self):
+        """Сирий CSV: старий фільтр підрядка мав на 149 рядків більше, після штатних виключень — на 145
+        (знімок 19.12.2026); перевіряється множина ID, а не лише кількість."""
+        import csv
+        rows = list(csv.DictReader(open(os.path.join(KORIN, "Реєстр_рішень_ВРП.csv"), encoding="utf-8")))
+        for etap in ("CSV", "після виключень"):
+            if etap != "CSV":
+                rows = [x for x in rows if not re.search("окремі|прокурор", x["folder"], re.I)]
+            novi = {x["id"] for x in rows if praktyka.kvalif_zbih("п. 1", x["qual_106"])}
+            nezalezhno = {x["id"] for x in rows if re.search(r"(^|;)\s*п\. 1(\s|;|$)", x["qual_106"])}
+            stari = {x["id"] for x in rows if "п. 1" in x["qual_106"]}
+            self.assertEqual(novi, nezalezhno, etap)
+            self.assertTrue(novi <= stari)
+            self.assertFalse([x for x in rows if x["id"] in novi and not any(
+                c.strip() == "п. 1" or c.strip().startswith("п. 1 ") for c in x["qual_106"].split(";"))])
+            if len(rows) in (2524, 2334):   # знімок 19.12.2026
+                self.assertEqual(len(stari) - len(novi), {2524: 149, 2334: 145}[len(rows)], etap)
+
+    # № 7: шапка публічних копій — межа охоплення з реєстру, а не день запуску
+    def test_07_shapka(self):
+        import datetime as dt, tempfile
+        pub = zavantazhyty("publichni_indeksy", "publichni_indeksy.py")
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "r.csv")
+            open(p, "w", encoding="utf-8").write("date,case,id\n19.11.2026,990SCGC/31/26,\n01.05.2020,11-1сап20,X\n")
+            s, n = pub.stan_reiestru(p, vpvs=True, sformovano=dt.date(2026, 12, 20))
+        self.assertIn("Сформовано 20.12.2026", s)
+        self.assertIn("найпізніший акт — 19.11.2026", s)
+        self.assertIn("постанов без файлу на Диску — 1", s)
+        self.assertEqual(n, 2)
 
 
 class KontrolSymptomiv(unittest.TestCase):

@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.3 (01.12.2026): підказка, якщо бракує edrsr_vybirka.py, — get.sh з дозволеним sha256. Версія 1.2 (16.11.2026): практика — у публічній теці Диска
+Автор: В'ячеслав Плескач. Версія 1.4 (20.12.2026; аудит практики, раунд 1, № 1, 3–6): постанови ВП ВС групуються
+за номером ЄДРСР, а розбіжні номери справи блокують формулу цитування (№ 1); номери пунктів — з перевіркою
+послідовності («2.1.» — підпункт, «3.Текст» — пункт; дата, елемент переліку чи номер не по черзі — «номер не
+розпізнано»), справжній дефіс на межі рядків DOCX зберігається, скорочення тексту й приховані збіги позначаються,
+--povnyi — цілий абзац, перед уривком — назва розділу акта (№ 3); підсумок окремими числами (після фільтрів, узято,
+прочитано, недоступно, зі збігами, показано), --offset і --do, стале сортування з ID (№ 4); перевірка HTTP-статусу,
+формату файла, коду конвертера й непорожнього тексту, атомарний запис кешу, порожній старий кеш не використовується,
+дочірні виклики Python з -I, перелік недоступних текстів (№ 5); --qual — точний код ч. 1 ст. 106 або його підпункт,
+а не підрядок («п. 1» не охоплює «п. 19»), та сама умова, що в smysl_poshuk.py (№ 6). Версія 1.3 (01.12.2026): підказка, якщо бракує edrsr_vybirka.py, — get.sh з дозволеним sha256. Версія 1.2 (16.11.2026): практика — у публічній теці Диска
 https://drive.google.com/drive/folders/1u3pg4mfNgqvmp7h_WagnwXUeZWomCBzG («Рішення ВРП в DOC», «постанови_ВП_ВС в DOCX»
 з підтеками «До 16.05.2026» і «Після 16.05.2026»); постанови ВП ВС з 05.2026 тепер теж мають файли на Диску;
 колонка edrsr реєстру ВП ВС — номер документа в ЄДРСР (для посилання reyestr.court.gov.ua/Review/<номер>).
@@ -11,7 +19,8 @@ https://drive.google.com/drive/folders/1u3pg4mfNgqvmp7h_WagnwXUeZWomCBzG («Рі
 
 Використання:
     python3 praktyka_poshuk.py "фраза або регулярний вираз" [--vpvs] [--folder 3дп|2дп|1дп|залишення|зміна|скасування]
-                                [--qual "п. 2"] [--from 2025] [--topic T02] [--max 15] [--context 1]
+                                [--qual "п. 2"] [--from 2025] [--do 2024] [--topic T02] [--max 15] [--context 1]
+                                [--povnyi] [--limit 120] [--offset 0]
 Приклади:
     python3 praktyka_poshuk.py "суддівськ\\w* помилк" --from 2024
     python3 praktyka_poshuk.py "навантаженн" --qual "п. 2" --folder залишення
@@ -21,6 +30,11 @@ https://drive.google.com/drive/folders/1u3pg4mfNgqvmp7h_WagnwXUeZWomCBzG («Рі
 «Реєстр_постанов_ВП_ВС.csv» з репозиторію postanovi_VP-VS-monitoring (тека indeks; його щодня оновлює дайджест).
 Скрипт завантажує лише ті тексти, які проходять фільтри, кешує їх у ./_cache і друкує
 нумеровані пункти, де трапляється фраза, з реквізитами для цитування.
+
+Межі виводу (з 1.4): переглядаються найсвіжіші --limit актів після фільтрів (зі зсувом --offset), пошук
+зупиняється після --max актів зі збігами; підсумок називає, скільки актів прочитано і скільки недоступно. Якщо
+прочитано не всі акти після фільтрів, висновок «практики немає» робити не можна — лише «у переглянутих не знайдено».
+Номер пункту — лише кандидат: перед цитуванням звірити з текстом акта; «п. —» означає лише «номер не розпізнано».
 """
 import argparse, csv, datetime as dt, html, os, re, subprocess, sys, zipfile
 import concurrent.futures as cf
@@ -47,7 +61,8 @@ def convert(path):
         for t in runs:
             if s:
                 if re.search(r'[А-ЯІЇЄҐа-яіїєґ]-$', s) and re.match(r'[а-яіїєґ]', t):
-                    s = s[:-1]                      # перенос слова
+                    pass                            # дефіс на межі рядків — справжній («судово-медичної», «суддю-доповідача»):
+                                                    # постанови ВП ВС не мають автоматичних переносів (з 1.4; до того дефіс вилучався)
                 elif re.search(L + r'$', s) and re.match(L, t):
                     s += ' '
                 elif re.search(r'[,.;:)»”]$', s) and re.match(L + r'|[«(“]', t):
@@ -64,111 +79,277 @@ def edrsr_id(row):
     return m.group(1) if m else (row.get('edrsr') or None)
 
 
+NEDOSTUPNI = {}   # id акта → причина, чому текст недоступний (№ 5)
+
+
+def zapysaty_atomarno(path, s):
+    tmp = path + '.tmp%d' % os.getpid()
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(s)
+    os.replace(tmp, path)
+
+
+def kesh(path):
+    """Текст із кешу або None: порожній чи пробільний кеш (старі версії записували його після збою) — як відсутній."""
+    if os.path.exists(path):
+        s = open(path, encoding='utf-8', errors='replace').read()
+        if s.strip():
+            return s
+    return None
+
+
 def prefetch_edrsr(rows):
     """Завантажує тексти постанов з ЄДРСР (за doc_id) одним запуском edrsr_vybirka.py; кешує _cache/edrsr_<id>.txt."""
     need = [r for r in rows if not r.get('id') and edrsr_id(r) and
-            not os.path.exists(os.path.join(CACHE, f'edrsr_{edrsr_id(r)}.txt'))]
+            kesh(os.path.join(CACHE, f'edrsr_{edrsr_id(r)}.txt')) is None]
     if not need:
         return
     ev = os.path.join(HERE, 'edrsr_vybirka.py')
     if not os.path.exists(ev):
         print('Немає edrsr_vybirka.py поруч — постанови з позначкою «ЄДРСР» пропущено (отримайте його окремою командою: bash get.sh <дозволений sha256 edrsr.py>; у проєкті «СДІ» — п. 3 інструкції).')
+        for r in need:
+            NEDOSTUPNI[edrsr_id(r)] = 'немає edrsr_vybirka.py'
         return
     years = sorted({int(r['date'][-4:]) for r in need})
     tmp = os.path.join(CACHE, '_edrsr')
     os.makedirs(tmp, exist_ok=True)
     ids = ','.join(edrsr_id(r) for r in need)
     tsv = os.path.join(tmp, 'docs.tsv')
-    subprocess.run([sys.executable, ev, 'doc', '--id', ids, '--years', f'{years[0]}-{min(years[-1] + 1, dt.date.today().year)}', '--out', tsv],
-                   check=True, stderr=subprocess.DEVNULL)
-    subprocess.run([sys.executable, ev, 'texts', '--in', tsv, '--dir', tmp], check=True, stderr=subprocess.DEVNULL)
+    for cmd in (['doc', '--id', ids, '--years', f'{years[0]}-{min(years[-1] + 1, dt.date.today().year)}', '--out', tsv],
+                ['texts', '--in', tsv, '--dir', tmp]):
+        k = subprocess.run([sys.executable, '-I', ev, *cmd], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if k.returncode:   # з 1.4: збій ЄДРСР — у перелік недоступних, а не мовчазний нуль збігів
+            prychyna = f"edrsr_vybirka.py {cmd[0]}: код {k.returncode}; " + (k.stderr.strip().splitlines() or [''])[-1][:200]
+            for r in need:
+                NEDOSTUPNI.setdefault(edrsr_id(r), prychyna)
+            if cmd[0] == 'doc':
+                return
     for r in need:
         i = edrsr_id(r)
         src = os.path.join(tmp, i + '.txt')
-        if os.path.exists(src):
-            lines = [re.sub(r'\s+', ' ', l).strip() for l in open(src, encoding='utf-8', errors='replace')]
-            open(os.path.join(CACHE, f'edrsr_{i}.txt'), 'w', encoding='utf-8').write('\n\n'.join(l for l in lines if l))
+        if not os.path.exists(src):
+            NEDOSTUPNI.setdefault(i, 'ЄДРСР не повернув текст')
+            continue
+        lines = [re.sub(r'\s+', ' ', l).strip() for l in open(src, encoding='utf-8', errors='replace')]
+        t = '\n\n'.join(l for l in lines if l)
+        if t.strip():
+            zapysaty_atomarno(os.path.join(CACHE, f'edrsr_{i}.txt'), t)
+        else:
+            NEDOSTUPNI.setdefault(i, 'порожній текст ЄДРСР')
+
+
+def format_faila(f, ext):
+    """Перевірка завантаженого файла (№ 5): HTML-сторінка Google (вірус-сканер, квота, доступ) зі статусом 200
+    чи обрізаний файл не мають іти в конвертер. Повертає причину або ''."""
+    try:
+        poch = open(f, 'rb').read(512)
+    except OSError as e:
+        return f'файл не прочитано ({e})'
+    if not poch:
+        return 'порожній файл'
+    if poch.lstrip()[:15].lower().startswith((b'<!doctype html', b'<html')):
+        return 'замість файла — HTML-сторінка'
+    if ext == '.docx' and not zipfile.is_zipfile(f):
+        return 'DOCX пошкоджений (не ZIP)'
+    if ext == '.pdf' and not poch.startswith(b'%PDF'):
+        return 'PDF пошкоджений (немає заголовка %PDF)'
+    if ext == '.doc' and not poch.startswith(b'\xd0\xcf\x11\xe0') and not zipfile.is_zipfile(f):
+        return 'DOC пошкоджений (невідомий формат)'
+    if ext == '.rtf' and not poch.startswith(b'{\\rtf'):
+        return 'RTF пошкоджений'
+    return ''
 
 
 def text_of(row):
+    """Текст акта або '' (тоді причина — у NEDOSTUPNI). Кеш — лише непорожній текст, запис атомарний (№ 5)."""
     os.makedirs(CACHE, exist_ok=True)
     if not row.get('id'):
         i = edrsr_id(row)
         p = os.path.join(CACHE, f'edrsr_{i}.txt') if i else ''
-        return open(p, encoding='utf-8').read() if p and os.path.exists(p) else ''
+        s = kesh(p) if p else None
+        if s is None:
+            NEDOSTUPNI.setdefault(i or row.get('case', '?'), 'текст ЄДРСР не отримано')
+        return s or ''
     t = os.path.join(CACHE, row['id'] + '.txt')
-    if os.path.exists(t):
-        return open(t, encoding='utf-8', errors='replace').read()
+    s = kesh(t)
+    if s is not None:
+        return s
     ext = os.path.splitext(row['title'])[1].lower()
-    f = os.path.join(CACHE, row['id'] + ext)
-    subprocess.run(['curl', '-sS', '-L', '-m', '120', '-o', f,
-                    f"https://drive.usercontent.google.com/download?id={row['id']}&export=download&confirm=t"], check=True)
+    f = os.path.join(CACHE, row['id'] + '.zavantazhennia' + ext)
+    k = subprocess.run(['curl', '-sS', '-f', '-L', '-m', '120', '-o', f, '-w', '%{http_code}',
+                        f"https://drive.usercontent.google.com/download?id={row['id']}&export=download&confirm=t"],
+                       capture_output=True, text=True)
+    if k.returncode:
+        NEDOSTUPNI[row['id']] = f"завантаження з Диска: curl {k.returncode}, HTTP {k.stdout.strip() or '?'}"
+        return ''
+    vada = format_faila(f, ext)
+    if vada:
+        NEDOSTUPNI[row['id']] = vada
+        return ''
     if row.get('_vpvs'):
-        s = convert(f)
+        try:
+            s = convert(f)
+        except (zipfile.BadZipFile, KeyError) as e:
+            NEDOSTUPNI[row['id']] = f'DOCX не розібрано ({e})'
+            return ''
     elif ext == '.docx':
-        s = subprocess.run(['pandoc', f, '-t', 'plain', '--wrap=none'], capture_output=True).stdout.decode('utf-8', 'replace')
+        k = subprocess.run(['pandoc', f, '-t', 'plain', '--wrap=none'], capture_output=True)
+        s = k.stdout.decode('utf-8', 'replace') if k.returncode == 0 else ''
+        if k.returncode:
+            NEDOSTUPNI[row['id']] = f'pandoc: код {k.returncode}'
     elif ext == '.pdf':
-        s = subprocess.run(['pdftotext', '-layout', f, '-'], capture_output=True).stdout.decode('utf-8', 'replace')
+        k = subprocess.run(['pdftotext', '-layout', f, '-'], capture_output=True)
+        s = k.stdout.decode('utf-8', 'replace') if k.returncode == 0 else ''
+        if k.returncode:
+            NEDOSTUPNI[row['id']] = f'pdftotext: код {k.returncode}'
     else:
-        subprocess.run(['soffice', '--headless', '--convert-to', 'txt:Text (encoded):UTF8', '--outdir', CACHE, f], capture_output=True)
-        p = os.path.splitext(f)[0] + '.txt'
-        s = open(p, encoding='utf-8', errors='replace').read() if os.path.exists(p) else ''
-    open(t, 'w', encoding='utf-8').write(s)
+        out = os.path.join(CACHE, '_soffice_' + row['id'])
+        k = subprocess.run(['soffice', '--headless', '--convert-to', 'txt:Text (encoded):UTF8', '--outdir', out, f],
+                           capture_output=True)
+        p = os.path.join(out, os.path.splitext(os.path.basename(f))[0] + '.txt')
+        s = open(p, encoding='utf-8', errors='replace').read() if k.returncode == 0 and os.path.exists(p) else ''
+        if not s:
+            NEDOSTUPNI[row['id']] = f'soffice: код {k.returncode}' + ('' if os.path.exists(p) else ', текст не створено')
+    if not s.strip():
+        NEDOSTUPNI.setdefault(row['id'], 'порожній текст після конвертації')
+        return ''
+    zapysaty_atomarno(t, s)
     return s
 
 
-def paragraphs(s):
-    """[(номер пункту або '', текст)] — пункти нумерованих списків pandoc: '12.  Текст'."""
-    out, cur, num = [], [], ''
-    for line in s.splitlines():
-        m = re.match(r'^\s{0,4}(\d{1,3})\.\s+(\S.*)$', line)
+# --- номери пунктів (№ 3) ---
+# «12. Текст», «3.Текст», «2.1. Текст»; не «12.03.2024» (після крапки — пробіл або літера, лапки, дужка)
+NOMER = re.compile(r'^\s{0,4}(\d{1,3})\.(?:(\d{1,3})\.?)?(?:\s+|(?=[«"“„(\'A-Za-zА-ЯІЇЄҐа-яіїєґ]))(?=\S)(.*)$', re.S)
+
+
+def rozmityty(bloky):
+    """[(номер, текст)] з блоків тексту. Номер приймається, лише якщо він продовжує нумерацію: наступний за
+    останнім (з пропуском — теж, бо інакше текст поглинув би попередній пункт), або підпункт «2.1.» поточного
+    пункту 2. Дата («12.03.2024»), елемент переліку чи повтор номера («1.», «2.» усередині п. 12) номером пункту
+    не стають: '' — «номер не розпізнано», маркер лишається в тексті."""
+    out, ost = [], 0
+    for b in bloky:
+        m = NOMER.match(b)
         if m:
+            n, pid, tekst = int(m.group(1)), m.group(2), m.group(3).strip()
+            if pid is None and n > ost and (n <= ost + 20 or ost == 0):
+                out.append((str(n), tekst)); ost = n; continue
+            if pid is not None and n == ost:
+                out.append((f'{n}.{int(pid)}', tekst)); continue
+        out.append(('', b.strip()))
+    return out
+
+
+def paragraphs(s):
+    """[(номер пункту або '', текст)] — пункти нумерованих списків pandoc: '12.  Текст' (з 1.4 — через rozmityty)."""
+    bloky, cur = [], []
+    for line in s.splitlines():
+        if NOMER.match(line) and not line.startswith('     '):
             if cur:
-                out.append((num, ' '.join(cur)))
-            num, cur = m.group(1), [m.group(2)]
+                bloky.append(' '.join(cur))
+            cur = [line.strip()]
         elif line.strip():
             if cur and line.startswith('    '):
                 cur.append(line.strip())
             else:
                 if cur:
-                    out.append((num, ' '.join(cur)))
-                num, cur = '', [line.strip()]
-        else:
-            if cur:
-                out.append((num, ' '.join(cur))); num, cur = '', []
+                    bloky.append(' '.join(cur))
+                cur = [line.strip()]
+        elif cur:
+            bloky.append(' '.join(cur)); cur = []
     if cur:
-        out.append((num, ' '.join(cur)))
-    return out
+        bloky.append(' '.join(cur))
+    return rozmityty(bloky)
 
 
 def paragraphs_vpvs(s):
-    out = []
-    for p in s.split('\n\n'):
-        m = re.match(r'^(\d{1,3})\.\s+(.*)', p, re.S)
-        out.append((m.group(1), m.group(2)) if m else ('', p))
+    return rozmityty([p for p in s.split('\n\n') if p.strip()])
+
+
+ROZDIL = re.compile(r'^(?:Короткий зміст|Доводи|Аргументи|Позиці|Оцінк|Мотив|Висновк|Обставин|Фактичні|Установлен|'
+                    r'Встановлен|Пояснення|Відзив|Релевантн|Застосовн|Нормативн|Джерела права|Рух справи|Щодо|Стосовно)'
+                    r'[^.;:]{0,140}$')
+
+
+def rozdil(ps, i):
+    """Назва розділу акта перед пунктом i — найближчий короткий абзац без номера й крапки, що починається з
+    типового слова заголовка («Доводи скаржника», «Позиція Великої Палати…», «Щодо доводів…»): підказка, чиї це
+    слова (№ 3), а не встановлений автор. '' — не визначено."""
+    for j in range(i - 1, -1, -1):
+        n, p = ps[j]
+        if not n and ROZDIL.match(p.strip()) and not p.strip().isupper() and not re.search(r'[№\d]', p):
+            return p.strip()
+    return ''
+
+
+# --- кваліфікація за ч. 1 ст. 106 (№ 6) ---
+def kvalif_zbih(k, pole):
+    """Точний код («п. 1») або його підпункт («п. 1 «а»») у переліку через «;». «п. 1» не охоплює «п. 19» чи
+    «п. 10». Та сама умова — у smysl_poshuk.py (Pokazhchyk.maska)."""
+    k = (k or '').strip()
+    return any(c.strip() == k or c.strip().startswith(k + ' ') for c in (pole or '').split(';'))
+
+
+# --- реквізити постанов ВП ВС: один документ ЄДРСР — один акт (№ 1) ---
+def zghrupuvaty_vpvs(rows):
+    """Рядки реєстру ВП ВС з тим самим номером ЄДРСР зводяться в один акт (рядки без номера не зводяться).
+    Альтернативні написання зберігаються в '_alt'; якщо номери справи чи провадження розходяться — '_konflikt'
+    (формула цитування тоді не друкується, доки розбіжність не розв'язано звіркою з шапкою постанови)."""
+    out, po_id = [], {}
+    for r in rows:
+        i = edrsr_id(r)
+        if not i:
+            out.append(r); continue
+        if i not in po_id:
+            po_id[i] = r; r['_alt'] = []; out.append(r); continue
+        g = po_id[i]
+        g['_alt'].append(r)
+        normy = lambda x: re.sub(r'\s+', '', (x or '').upper().replace('С', 'C').replace('G', 'G'))
+        if normy(r.get('case')) != normy(g.get('case')) or (
+                r.get('provadzhennia') and g.get('provadzhennia') and r['provadzhennia'] != g['provadzhennia']):
+            g['_konflikt'] = 1
+        if not g.get('id') and r.get('id'):
+            g['id'], g['title'] = r['id'], r['title']
     return out
 
 
 def cite(row):
     if row.get('_vpvs'):
-        pr = f" (провадження № {row['provadzhennia']})" if row.get('provadzhennia') else ''
         i = edrsr_id(row)
+        if row.get('_konflikt'):
+            vary = '; '.join(f"справа {x.get('case')}, провадження {x.get('provadzhennia') or '—'}"
+                             for x in [row] + row.get('_alt', []))
+            return (f"⚠ КОНФЛІКТ РЕКВІЗИТІВ: ЄДРСР {i} має в реєстрі кілька записів ({vary}) — формулу цитування "
+                    f"не наведено; звірити з шапкою постанови в ЄДРСР")
+        pr = f" (провадження № {row['provadzhennia']})" if row.get('provadzhennia') else ''
         return f"ВП ВС, постанова від {row['date']} у справі № {row['case']}{pr}" + (f' [ЄДРСР {i}]' if i else '')
     org = {'ВРП': 'ВРП, рішення', '1дп': '1ДП, рішення', '2дп': '2ДП, рішення', '3дп': '3ДП, рішення'}.get(row['org'], row['org'])
     return f"{org} від {row['date']} № {row.get('number', '')}".strip()
 
 
-def main():
+def kliuch_daty(r):
+    d = r['date']
+    return d[-4:] + d[3:5] + d[:2] if re.match(r'\d\d\.\d\d\.\d{4}$', d or '') else ''
+
+
+MEZHA = 1200
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('pattern'); ap.add_argument('--folder'); ap.add_argument('--qual')
     ap.add_argument('--from', dest='yfrom', type=int); ap.add_argument('--max', type=int, default=15)
-    ap.add_argument('--context', type=int, default=0)
+    ap.add_argument('--do', dest='ydo', type=int, help='рік акта до (включно) — для давнішої практики')
+    ap.add_argument('--context', type=int, default=0, help='скільки сусідніх абзаців друкувати з кожного боку')
+    ap.add_argument('--povnyi', action='store_true', help=f'друкувати абзаци повністю (типово — до {MEZHA} знаків)')
     ap.add_argument('--vpvs', action='store_true', help='шукати в постановах ВП ВС')
     ap.add_argument('--topic', help='код теми: T01…T14 (див. Індекс), фільтр за колонкою topics')
     ap.add_argument('--limit', type=int, default=120, help='скільки найсвіжіших рішень переглянути')
+    ap.add_argument('--offset', type=int, default=0, help='пропустити стільки найсвіжіших (наступна «сторінка»)')
     ap.add_argument('--reg', default=os.path.join(HERE, 'Реєстр_рішень_ВРП.csv'))
     ap.add_argument('--reg-vpvs', default=os.path.join(HERE, 'Реєстр_постанов_ВП_ВС.csv'))
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    NEDOSTUPNI.clear()
     if a.vpvs:
         if not os.path.exists(a.reg_vpvs):
             sys.exit(f'Немає {a.reg_vpvs}. Підключіть postanovi_VP-VS-monitoring і передайте --reg-vpvs <клон>/indeks/Реєстр_постанов_ВП_ВС.csv')
@@ -176,14 +357,22 @@ def main():
         for r in rows:
             r['_vpvs'] = 1; r.setdefault('folder', ''); r['qual_106'] = r.get('qual_106') or ''
             r['subject'] = r.get('subject', ''); r['title'] = r.get('title') or 'x.docx'
+        rows = zghrupuvaty_vpvs(rows)
+        konf = [r for r in rows if r.get('_konflikt')]
+        if konf:
+            print(f"⚠ У реєстрі ВП ВС {len(konf)} документ(и) ЄДРСР з розбіжними номерами справи: "
+                  + ', '.join(edrsr_id(r) for r in konf) + ' — формулу цитування для них не наведено.')
     else:
         rows = list(csv.DictReader(open(a.reg, encoding='utf-8')))
+    vsogo = len(rows)
     if a.folder:
         rows = [r for r in rows if a.folder in r['folder']]
     if a.qual:
-        rows = [r for r in rows if a.qual in r.get('qual_106', '')]
+        rows = [r for r in rows if kvalif_zbih(a.qual, r.get('qual_106', ''))]
     if a.yfrom:
         rows = [r for r in rows if r['date'][-4:].isdigit() and int(r['date'][-4:]) >= a.yfrom]
+    if a.ydo:
+        rows = [r for r in rows if r['date'][-4:].isdigit() and int(r['date'][-4:]) <= a.ydo]
     if a.topic:
         rows = [r for r in rows if a.topic in (r.get('topics') or '').split()]
     rows = [r for r in rows if 'окремі' not in r.get('folder', '').lower() and 'прокурор' not in r.get('folder', '').lower()]
@@ -192,28 +381,63 @@ def main():
         print(f"Пропущено {len(no_src)} рядків без джерела тексту: "
               + ', '.join(r.get('title') or r.get('case', '') for r in no_src[:5]) + (' …' if len(no_src) > 5 else ''))
     rows = [r for r in rows if r.get('id') or edrsr_id(r)]
-    rows.sort(key=lambda r: r['date'][-4:] + r['date'][3:5] + r['date'][:2], reverse=True)
-    rows = rows[:a.limit]
+    # стале сортування: дата, далі ID — щоб сторінки --offset не губили і не повторювали акти з однаковою датою (№ 4)
+    rows.sort(key=lambda r: (kliuch_daty(r), r.get('id') or edrsr_id(r) or ''), reverse=True)
+    pislia_filtriv = len(rows)
+    rows = rows[a.offset:a.offset + a.limit]
     os.makedirs(CACHE, exist_ok=True)
     prefetch_edrsr(rows)
     rx = re.compile(a.pattern, re.I)
-    hits = 0
+    hits = prochytano = pokazano = 0
+    nedostupni = []
     with cf.ThreadPoolExecutor(8) as ex:   # паралельне завантаження з Диска
         list(ex.map(text_of, [r for r in rows[:40] if r.get('id')]))
     for r in rows:
-        ps = paragraphs_vpvs(text_of(r)) if r.get('_vpvs') else paragraphs(text_of(r))
+        tekst = text_of(r)
+        if not tekst:
+            nedostupni.append(r); continue
+        prochytano += 1
+        ps = paragraphs_vpvs(tekst) if r.get('_vpvs') else paragraphs(tekst)
         found = [i for i, (_, p) in enumerate(ps) if rx.search(p)]
         if not found:
             continue
         print(f"\n=== {cite(r)} — {r.get('about') or r.get('subject', '')} [{r['result']}; {r.get('qual_106', '')}] (id {r.get('id') or edrsr_id(r)})")
+        for x in r.get('_alt', []):
+            print(f"  інший запис реєстру з тим самим ЄДРСР: справа {x.get('case')}, провадження {x.get('provadzhennia') or '—'}, файл {x.get('title')}")
         for i in found[:3]:
+            rz = rozdil(ps, i)
+            if rz:
+                print(f"  [розділ: «{rz[:120]}»]")
             for j in range(max(0, i - a.context), min(len(ps), i + a.context + 1)):
                 n, p = ps[j]
-                print(f"  п. {n or '—'}: {p[:1200]}")
+                vyvid = p if a.povnyi or len(p) <= MEZHA else p[:MEZHA] + f' […скорочено: ще {len(p) - MEZHA} знаків; --povnyi]'
+                print(f"  п. {n or '— (номер не розпізнано)'}: {vyvid}")
+            pokazano += 1
+        if len(found) > 3:
+            print(f"  … ще {len(found) - 3} збіг(и) в цьому акті не показано (звузьте вираз або відкрийте текст акта)")
         hits += 1
         if hits >= a.max:
             break
-    print(f'\nЗнайдено в {hits} рішеннях (переглянуто до {len(rows)}).')
+    nedostupni_id = [r.get('id') or edrsr_id(r) for r in nedostupni]
+    print(f"\nПідсумок: у реєстрі {vsogo}; після фільтрів {pislia_filtriv}; узято {len(rows)} "
+          f"(від найновіших, зсув {a.offset}, --limit {a.limit}); прочитано {prochytano}; недоступно {len(nedostupni)}; "
+          f"зі збігами {hits}; показано уривків {pokazano}.")
+    if nedostupni:
+        print('Недоступні тексти: ' + '; '.join(f"{i} — {NEDOSTUPNI.get(i, 'текст не отримано')}" for i in nedostupni_id[:20])
+              + (' …' if len(nedostupni) > 20 else ''))
+    if prochytano < pislia_filtriv:
+        prychyny = []
+        if hits >= a.max:
+            prychyny.append(f'зупинено після --max {a.max} актів зі збігами')
+        if a.offset or a.offset + a.limit < pislia_filtriv:
+            prychyny.append(f'взято акти {a.offset + 1}–{a.offset + len(rows)} з {pislia_filtriv}')
+        if nedostupni:
+            prychyny.append(f'{len(nedostupni)} текстів недоступні')
+        print('ПЕРЕГЛЯД НЕПОВНИЙ (' + '; '.join(prychyny) + f'): прочитано {prochytano} з {pislia_filtriv}. '
+              'Висновок «практики немає» не допускається — лише «у переглянутих актах не знайдено»; '
+              'решта — --offset, --do чи вужчі фільтри.')
+    return {'pislia_filtriv': pislia_filtriv, 'uziato': len(rows), 'prochytano': prochytano,
+            'nedostupno': len(nedostupni), 'zi_zbihamy': hits, 'pokazano': pokazano}
 
 
 if __name__ == '__main__':
