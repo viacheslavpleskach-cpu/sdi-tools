@@ -62,12 +62,15 @@ class Kliuch10(unittest.TestCase):
                                                                        "757/28368/24-К", "990SСGС/1/24"]
         for n in nomery[:12]:
             self.assertEqual(ks.kliuch(n), "123/1/24", n)
-        con = duckdb.connect()
         for n in nomery:
             self.assertEqual(ks.kliuch(n), E.case_key(n), n)
+        self.assertEqual(ks.KLIUCH_VERSIIA, E.KLIUCH_VERSIIA)
+        if duckdb is None:   # без duckdb — перевірено лише Python; рівність SQL = Python пропущено (з 20.12.2026, № 219)
+            self.skipTest("немає duckdb — рівність SQL і Python не перевірено")
+        con = duckdb.connect()
+        for n in nomery:
             self.assertEqual(con.execute(f"SELECT {ks.sql('?')}", [n]).fetchone()[0], ks.kliuch(n), n)
             self.assertEqual(con.execute(f"SELECT {E.case_key_sql('?')}", [n]).fetchone()[0], ks.kliuch(n), n)
-        self.assertEqual(ks.KLIUCH_VERSIIA, E.KLIUCH_VERSIIA)
 
     def test_sufiksy_i_dviinyky(self):
         import kliuch_spravy as ks
