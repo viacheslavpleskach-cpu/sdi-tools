@@ -2,8 +2,11 @@
 """Матриця «до / після» незалежного аудиту ЄДРСР для наступної рецензії: усі 32 знахідки раунду 1 — стан, скрипти
 з версіями й комітами, регресійні тести і їхній результат на коді до виправлень і на поточному коді.
 
-Автор: В'ячеслав Плескач. Версія 1.0.0 (20.12.2026; рецензія раунду 2, розд. 5, п. 4: «матриця всіх 32 номерів із
-версією, комітом, тестом та результатом; для № 1–6, 11, 14–16, 18 — порівнювані приклади до і після»).
+Автор: В'ячеслав Плескач. Версія 1.1.0 (20.12.2026; запис 221 реєстру пропозицій): підкоманда onovyty — оновлення
+запису знахідки в складі без ручного редагування JSON (формат інших записів не змінюється; стан, наявність файлів
+тестів і скриптів, класів і методів тестів перевіряються до запису). Версія 1.0.0 (20.12.2026; рецензія раунду 2,
+розд. 5, п. 4: «матриця всіх 32 номерів із версією, комітом, тестом та результатом; для № 1–6, 11, 14–16, 18 —
+порівнювані приклади до і після»).
 
 Склад — audyt_edrsr_matrytsia.json поруч (знахідки, стан, скрипти, тести, приклади, базові коміти «до»). Скрипт:
   1) для кожного скрипта — версія (VERSION / VERSIIA чи «Версія X.Y» у шапці) і останній коміт, що його змінив
@@ -16,11 +19,17 @@
 Запуск (з іншої теки, клони edrsr-tool і sdi-tools — повні, з історією):
   python3 -I /home/claude/sdi-tools/audyt_matrytsia.py --edrsr /home/claude/edrsr-tool --sdi /home/claude/sdi-tools --out matrytsia
   … --bez-do      лише «після» (швидше; базові коміти не потрібні)
+Оновлення складу після черги (1.1.0; клони потрібні лише для перевірки посилань — без --edrsr тести edrsr-tool не
+перевіряються, з попередженням):
+  python3 -I /home/claude/sdi-tools/audyt_matrytsia.py onovyty --nomer 4 --stan виконано --cherga четверта \
+      --skrypt edrsr-tool:edrsr.py --test edrsr-tool:tests/test_audyt_raund4.py:Publikatsii4 \
+      --pryklad "…" [--prymitka "…" | --prymitka ""] [--dodaty-test …] --edrsr /home/claude/edrsr-tool
+  (--test і --skrypt замінюють список, --dodaty-test додає; порожня --prymitka чи --pryklad прибирає поле)
 Залежності тестів — як у самих репозиторіях (duckdb, openpyxl, pypdf, striprtf).
 """
 import argparse, datetime, json, os, re, shutil, subprocess, sys, tempfile
 
-VERSIIA = '1.0.0'
+VERSIIA = '1.1.0'
 TUT = os.path.dirname(os.path.abspath(__file__))
 SKLAD = os.path.join(TUT, 'audyt_edrsr_matrytsia.json')
 
@@ -115,7 +124,132 @@ def pidsumok(stany):
     return n, ok
 
 
+STANY = ('виконано', 'частково', 'не виконано')
+PORIADOK_POLIV = ('seriozn', 'sut', 'stan', 'cherga', 'skrypty', 'testy', 'pryklad', 'prymitka')
+
+
+def format_zapysu(nomer, z):
+    """Запис знахідки у форматі складу: перший рядок — seriozn, sut, stan, cherga; далі skrypty і testy; далі
+    pryklad, prymitka та інші поля — кожне окремим рядком."""
+    j = lambda o: json.dumps(o, ensure_ascii=False)
+    r = f'  "{nomer}": {{' + ', '.join(f'"{k}": {j(z[k])}' for k in PORIADOK_POLIV[:4] if k in z)
+    rr = ', '.join(f'"{k}": {j(z[k])}' for k in ('skrypty', 'testy') if k in z)
+    if rr:
+        r += ',\n        ' + rr
+    for k in [k for k in PORIADOK_POLIV[6:] if k in z] + [k for k in z if k not in PORIADOK_POLIV]:
+        r += f',\n        "{k}": {j(z[k])}'
+    return r + '}'
+
+
+def perevir_posylannia(z, repos):
+    """→ (помилки, попередження) для testy і skrypty запису; repos — {назва: тека клону або None}."""
+    import ast
+    pomylky, poperedzh = [], []
+    for t in z.get('testy', []):
+        chastyny = t.split(':')
+        if len(chastyny) != 3 or chastyny[0] not in repos:
+            pomylky.append(f'тест «{t}»: формат «репозиторій:файл:Клас[.тест]», репозиторій edrsr-tool чи sdi-tools'); continue
+        repo, fail, klas = chastyny
+        if not repos[repo]:
+            poperedzh.append(f'тест «{t}» не перевірено: клон {repo} не задано'); continue
+        p = os.path.join(repos[repo], fail)
+        if not os.path.exists(p):
+            pomylky.append(f'тест «{t}»: файла {fail} у {repo} немає'); continue
+        with open(p, encoding='utf-8') as f:
+            derevo = ast.parse(f.read())
+        klasy = {k.name: {f_.name for f_ in k.body if isinstance(f_, ast.FunctionDef)}
+                 for k in derevo.body if isinstance(k, ast.ClassDef)}
+        k, _, metod = klas.partition('.')
+        if k not in klasy:
+            pomylky.append(f'тест «{t}»: класу {k} у {fail} немає')
+        elif metod and metod not in klasy[k]:
+            pomylky.append(f'тест «{t}»: методу {metod} у класі {k} немає')
+    for s_ in z.get('skrypty', []):
+        repo, _, fail = s_.partition(':')
+        if repo not in repos or not fail:
+            pomylky.append(f'скрипт «{s_}»: формат «репозиторій:файл»'); continue
+        if repos[repo] and not os.path.exists(os.path.join(repos[repo], fail)):
+            pomylky.append(f'скрипт «{s_}»: файла {fail} у {repo} немає')
+    if z.get('stan') not in STANY:
+        pomylky.append(f'стан «{z.get("stan")}» — допустимі: {", ".join(STANY)}')
+    if z.get('stan') == 'виконано' and not z.get('testy'):
+        pomylky.append('стан «виконано» без регресійного тесту')
+    return pomylky, poperedzh
+
+
+def onovyty(sklad_path, nomer, zminy, repos):
+    """Оновити запис знахідки nomer у складі. zminy — {поле: значення}; '' для pryklad / prymitka прибирає поле;
+    '+testy' — тести, що додаються. Формат інших записів не змінюється. → (новий запис, попередження)."""
+    with open(sklad_path, encoding='utf-8') as f:
+        tekst = f.read()
+    sklad = json.loads(tekst)
+    if nomer not in sklad['znakhidky']:
+        raise ValueError(f'знахідки № {nomer} у складі немає')
+    z = dict(sklad['znakhidky'][nomer])
+    for k, v in zminy.items():
+        if k == '+testy':
+            z['testy'] = list(dict.fromkeys(z.get('testy', []) + list(v)))
+        elif v == '' and k in ('pryklad', 'prymitka'):
+            z.pop(k, None)
+        else:
+            z[k] = v
+    pomylky, poperedzh = perevir_posylannia(z, repos)
+    if pomylky:
+        raise ValueError('; '.join(pomylky))
+    m = re.search(r'^  "%s": \{.*?(?=^  "\d+": \{|^ \}\s*\n\})' % re.escape(nomer), tekst, re.M | re.S)
+    if not m:
+        raise ValueError(f'запис № {nomer} у файлі складу не знайдено (змінено формат?)')
+    koma = ',' if m.group(0).rstrip().endswith(',') else ''
+    novyi = tekst[:m.start()] + format_zapysu(nomer, z) + koma + '\n' + tekst[m.end():]
+    sklad2 = json.loads(novyi)                         # файл лишається справним JSON
+    if sklad2['znakhidky'][nomer] != z or {k: v for k, v in sklad2['znakhidky'].items() if k != nomer} != \
+            {k: v for k, v in sklad['znakhidky'].items() if k != nomer} or \
+            {k: v for k, v in sklad2.items() if k != 'znakhidky'} != {k: v for k, v in sklad.items() if k != 'znakhidky'}:
+        raise ValueError('після заміни склад змінився не лише в записі № ' + nomer + ' — запис скасовано')
+    tmp = sklad_path + f'.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(novyi)
+    os.replace(tmp, sklad_path)
+    return z, poperedzh
+
+
+def main_onovyty(argv):
+    ap = argparse.ArgumentParser(prog='audyt_matrytsia.py onovyty', description='оновити запис знахідки в складі')
+    ap.add_argument('--nomer', required=True)
+    ap.add_argument('--stan', choices=STANY)
+    ap.add_argument('--cherga')
+    ap.add_argument('--seriozn')
+    ap.add_argument('--sut')
+    ap.add_argument('--skrypt', action='append', help='замінює список скриптів (repo:файл), можна кілька')
+    ap.add_argument('--test', action='append', help='замінює список тестів (repo:файл:Клас[.тест]), можна кілька')
+    ap.add_argument('--dodaty-test', action='append', help='додає тест до наявних')
+    ap.add_argument('--pryklad', help='приклад «до / після»; порожній рядок — прибрати')
+    ap.add_argument('--prymitka', help='примітка; порожній рядок — прибрати')
+    ap.add_argument('--sklad', default=SKLAD)
+    ap.add_argument('--edrsr', help='клон edrsr-tool для перевірки посилань на тести й скрипти')
+    ap.add_argument('--sdi', default=TUT, help='клон sdi-tools (типово — тека цього скрипта)')
+    a = ap.parse_args(argv)
+    zminy = {k: v for k, v in (('stan', a.stan), ('cherga', a.cherga), ('seriozn', a.seriozn), ('sut', a.sut),
+                               ('skrypty', a.skrypt), ('testy', a.test), ('pryklad', a.pryklad),
+                               ('prymitka', a.prymitka)) if v is not None}
+    if a.dodaty_test:
+        zminy['+testy'] = a.dodaty_test
+    if not zminy:
+        sys.exit('onovyty: не задано жодної зміни')
+    repos = {'edrsr-tool': os.path.abspath(a.edrsr) if a.edrsr else None, 'sdi-tools': os.path.abspath(a.sdi)}
+    try:
+        z, poperedzh = onovyty(a.sklad, a.nomer, zminy, repos)
+    except ValueError as e:
+        sys.exit(f'onovyty: {e}')
+    for p in poperedzh:
+        print(f'УВАГА: {p}', file=sys.stderr)
+    print(f'№ {a.nomer}: стан «{z["stan"]}», черга «{z["cherga"]}», тестів {len(z["testy"])} → {a.sklad}')
+    return 0
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == 'onovyty':
+        return main_onovyty(sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--edrsr', required=True, help='клон edrsr-tool (з історією)')
     ap.add_argument('--sdi', required=True, help='клон sdi-tools (з історією)')

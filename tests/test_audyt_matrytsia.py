@@ -2,7 +2,8 @@
 
 Автор: В'ячеслав Плескач. З 20.12.2026. Запуск: python3 -I -m unittest discover -s tests.
 Перевіряється: у складі — усі 32 знахідки аудиту з допустимим станом; знахідки «виконано» мають регресійні тести;
-посилання на тести sdi-tools вказують на наявні класи; відбір результатів тестів за посиланням; версія скрипта з шапки.
+посилання на тести sdi-tools вказують на наявні класи; відбір результатів тестів за посиланням; версія скрипта з шапки;
+1.1.0 (запис 221): onovyty — запис без зміни формату інших, перевірка стану, тестів і скриптів, прибирання поля.
 """
 import ast
 import json
@@ -60,6 +61,53 @@ class Funktsii(unittest.TestCase):
             with open(p, "w", encoding="utf-8") as f:
                 f.write("VERSIIA = '1.4.0'\n")
             self.assertEqual(M.versiia_skrypta(p), "1.4.0")
+
+
+class Onovyty(unittest.TestCase):
+    """onovyty (1.1.0, запис 221): на копії складу."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.p = os.path.join(self.t.name, "s.json")
+        with open(M.SKLAD, encoding="utf-8") as f:
+            self.vykhid = f.read()
+        with open(self.p, "w", encoding="utf-8") as f:
+            f.write(self.vykhid)
+        self.repos = {"edrsr-tool": None, "sdi-tools": KORIN}
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def tekst(self):
+        with open(self.p, encoding="utf-8") as f:
+            return f.read()
+
+    def test_inshi_zapysy_bez_zmin(self):
+        stari = json.loads(self.vykhid)["znakhidky"]
+        z, _ = M.onovyty(self.p, "32", {"prymitka": "перевірка", "cherga": "п'ята"}, self.repos)
+        novi = json.loads(self.tekst())["znakhidky"]
+        self.assertEqual(novi["32"]["prymitka"], "перевірка")
+        self.assertEqual({k: v for k, v in novi.items() if k != "32"}, {k: v for k, v in stari.items() if k != "32"})
+        # рядки інших записів — дослівно ті самі
+        pochatok = self.vykhid.index('  "32": {')
+        self.assertEqual(self.tekst()[:pochatok], self.vykhid[:pochatok])
+        M.onovyty(self.p, "32", {"prymitka": "", "cherga": stari["32"]["cherga"]}, self.repos)
+        self.assertEqual(json.loads(self.tekst()), json.loads(self.vykhid))
+
+    def test_vykonano_bez_testu_i_khybnyi_test(self):
+        nevykonana = next(n for n, z in json.loads(self.vykhid)["znakhidky"].items() if not z["testy"])
+        with self.assertRaises(ValueError):
+            M.onovyty(self.p, nevykonana, {"stan": "виконано"}, self.repos)
+        with self.assertRaises(ValueError):
+            M.onovyty(self.p, nevykonana, {"testy": ["sdi-tools:tests/test_audyt_matrytsia.py:NemaieTakoho"]}, self.repos)
+        with self.assertRaises(ValueError):
+            M.onovyty(self.p, nevykonana, {"skrypty": ["sdi-tools:nemaie_takoho.py"]}, self.repos)
+        self.assertEqual(self.tekst(), self.vykhid)            # за помилки файл не змінюється
+
+    def test_dodaty_test_i_poperedzhennia(self):
+        z, poper = M.onovyty(self.p, "4", {"+testy": ["sdi-tools:tests/test_audyt_matrytsia.py:Onovyty"]}, self.repos)
+        self.assertIn("sdi-tools:tests/test_audyt_matrytsia.py:Onovyty", z["testy"])
+        self.assertTrue(any("edrsr-tool" in p for p in poper))   # тести edrsr-tool без клону — попередження
 
 
 if __name__ == "__main__":
