@@ -9,7 +9,7 @@
    "zaholovok": "Аудит ЄДРСР і відкритих даних судів",
    "shablon": "skily_audyt_edrsr.md",
    "skily": [{"plahin": "edrsr-court-decisions", "skil": "edrsr-court-decisions", "kuda": "02_skil/edrsr-court-decisions"}],
-   "sdi_tools": ["protokoly_poshuk.py", "protokoly_portal.py", "protokoly_indeks.py", "stan_poshuk.py", "stan_indeks.py", "stan_backfill.py", "spisok_poshuk.py", "potochni_dani.py", "datagov.py", "stroky_porivniannia.py", "ukhvaly_stan_sprav.py", "praktyka_obshuk.py", "suddi_poshuk.py", "kartka.py", "bezpechne_rozpakuvannia.py", "stan_nbsp.csv", "get.sh", "README.md", "CHANGELOG.md", "tests/test_datagov.py", "tests/test_protokoly_indeks.py", "tests/test_spisok_poshuk.py", "tests/test_stroky_porivniannia.py"],
+   "sdi_tools": ["protokoly_poshuk.py", "protokoly_portal.py", "protokoly_indeks.py", "stan_poshuk.py", "stan_indeks.py", "stan_backfill.py", "spisok_poshuk.py", "potochni_dani.py", "datagov.py", "stroky_porivniannia.py", "ukhvaly_stan_sprav.py", "praktyka_obshuk.py", "suddi_poshuk.py", "kartka.py", "bezpechne_rozpakuvannia.py", "kesh_perevirka.py", "stan_nbsp.csv", "get.sh", "README.md", "CHANGELOG.md", "tests/test_datagov.py", "tests/test_protokoly_indeks.py", "tests/test_spisok_poshuk.py", "tests/test_stroky_porivniannia.py", "tests/test_audyt_edrsr_raund2.py", "tests/test_audyt_edrsr_raund3.py"],
    "repo": {
     "edrsr-tool": {"repo": "viacheslavpleskach-cpu/edrsr-tool", "pryvatnyi": false, "klonuvaty": true, "faily": ["README.md", "edrsr_indeks.py", "erdr_indeks.py", "skil/pered_push.py"], "teky": ["tests", ".github"]}
    },

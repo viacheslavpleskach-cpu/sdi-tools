@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.5.1 (20.12.2026).
+"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.5.2 (20.12.2026).
+
+Версія 1.5.2 (20.12.2026; аудит ЄДРСР № 28): крок «рух справи» — stan_poshuk.py sprava з --uchasnyky (з 1.12.0 учасники
+справи без цього ключа не друкуються; картка — робочий документ інспектора, учасники в ній потрібні для звірки зі скаргою).
 
 Версія 1.5.1 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, № 24): якщо крок дав понад 8 попереджень, у картці —
 рядок «… ще N повідомлень» замість мовчазного обрізання.
@@ -53,7 +56,7 @@
   ця скарга  vrp_vidkryti_dani.py rozpodil --nomer і poriadok --nomer — доповідач, розподіл, засідання палат (з --skarga)
   ЄДРСР      edrsr_vybirka.py meta  — документи у справі (з --edrsr)
 """
-VERSIIA = '1.5.1'
+VERSIIA = '1.5.2'
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, json, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -158,7 +161,7 @@ def main():
         vrp += [('ця скарга: розподіл', ['vrp_vidkryti_dani.py', 'rozpodil', '--nomer', a.skarga]),
                 ('ця скарга: засідання', ['vrp_vidkryti_dani.py', 'poriadok', '--nomer', a.skarga])]
     if a.sprava:
-        jobs += [('рух справи', ['stan_poshuk.py', 'sprava', a.sprava]),
+        jobs += [('рух справи', ['stan_poshuk.py', 'sprava', a.sprava, '--uchasnyky']),
                  ('розподіл', ['protokoly_poshuk.py', '--case', a.sprava, '--details'])]
     if a.edrsr and a.sprava:
         m = re.search(r'/(\d{2})(?:-\w+)?$', a.sprava.strip())

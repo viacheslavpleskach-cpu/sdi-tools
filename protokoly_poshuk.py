@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 2.1.0 (20.12.2026; незалежний аудит ЄДРСР, № 8): --uchasnyk розбирає поле складу
+Автор: В'ячеслав Плескач. Версія 2.2.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш і межі перевірки — через
+kesh_perevirka.py. Файл релізу покажчика: розмір і SHA-256 (digest, який повідомляє GitHub) звіряються після
+завантаження, формат parquet — на початку й у кінці; заміна — лише після перевірки тимчасового файла. Повторне
+використання — лише якщо запис версії поруч із файлом (тег, ID і digest файла релізу) збігається з поточним переліком
+файлів релізу; раніше досить було наявності файла. Кеш без запису версії: з digest — звіряється SHA-256 (збіг —
+приймається без завантаження), без digest — завантажується наново (рівний розмір не доводить тотожності). Перелік
+файлів релізу не отримано (gh, мережа) — кешований файл використовується з позначкою «версія невідома». Непридатний
+meta.json (і в PROTOKOLY_META) — окрема причина «опис непридатний», а не «покажчик недоступний»; перехід на Диск — з
+поясненням. Запасний покажчик Диска: gzip перевіряється повністю після завантаження; Диск версії не повідомляє, тож
+кеш — завжди «версія невідома» (покажчик заморожено 16.11.2023–08.02.2026). У кінці — блок «МЕЖІ ПЕРЕВІРКИ» (дні
+публікації покажчика, відомі прогалини, роки, стан файлів кешу), з --out — <out>.pidsumok.json (mezhi_perevirky).
+Версія 2.1.0 (20.12.2026; незалежний аудит ЄДРСР, № 8): --uchasnyk розбирає поле складу
 (judges_field) на пари «роль — особа» і зіставляє ВСІ компоненти запиту з ОДНІЄЮ особою: прізвище — однакове, ім'я й
 по батькові (чи ініціали) — без суперечності. Раніше довгі слова запиту об'єднувалися через «або», тож «Коваль Іван
 Петрович» знаходив будь-якого суддю з прізвищем Коваль (і навіть особу на ім'я Іван). Колонка uchasnyk_zbig: «точний»,
@@ -47,6 +58,14 @@ edrsr_vybirka.py meta --case-file <out.tsv> --court <код>). Версія 1.6 
 """
 import argparse, csv, datetime, fcntl, json, os, re, subprocess, sys, time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
+
+VERSIIA = '2.2.0'
+MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
+PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
+             'не віддає (404), на data.gov.ua їх немає')
+
 POKRYTTIA = ('Покажчик охоплює протоколи, опубліковані 16.11.2023–08.02.2026; ранніші (з 28.04.2021) і пізніші '
              '(ДСА дозавантажує період після 08.02.2026, зі звітом про розподіл) — protokoly_portal.py.')
 
@@ -68,29 +87,37 @@ def need(mod):
 
 
 def fetch(fid, path):
-    if os.path.exists(path):
+    """Файл запасного покажчика з Диска. 2.2.0: формат перевіряється (повністю — після завантаження), заміна — після
+    перевірки; Диск версії не повідомляє — кеш завжди «версія невідома» (покажчик заморожено)."""
+    prychyna_nev = 'Диск не повідомляє версії файла; запасний покажчик заморожено (16.11.2023–08.02.2026)'
+    stan, _, prob = kp.stan_keshu(path, 'gzip', None)
+    if stan not in ('немає', 'пошкоджений'):
+        MEZHI.fail(path, kp.NEVIDOMA, f'Диск {fid}', None, prychyna_nev)
         return path
     os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
     with open(path + '.lock', 'w') as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)        # інший процес уже завантажує цей файл — чекаємо на нього
         try:
-            if os.path.exists(path):          # завантажив процес, на який чекали
+            if kp.perevir_format(path, 'gzip', povno=False) is None:   # завантажив процес, на який чекали
+                MEZHI.fail(path, kp.NEVIDOMA, f'Диск {fid}', None, prychyna_nev)
                 return path
+            if stan == 'пошкоджений':
+                MEZHI.uvaga(f'{os.path.basename(path)} у кеші непридатний ({prob}) — завантажую наново')
             t = time.time()
             part = f'{path}.{os.getpid()}.part'   # власний тимчасовий файл кожного процесу
             rc = subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '1800', '-o', part,
                                  f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t']).returncode
-            ok = False
-            if not rc and os.path.exists(part):
-                with open(part, 'rb') as fh:     # Диск замість файла може віддати сторінку (HTTP 200)
-                    ok = fh.read(2) == b'\x1f\x8b'
-            if not ok:
+            try:
+                if rc:
+                    raise kp.PomylkaKeshu(f'curl з кодом {rc}')
+                kp.pryiniaty(part, path, 'gzip', dzherelo=f'Диск {fid}', skrypt=f'protokoly_poshuk.py {VERSIIA}')
+            except kp.PomylkaKeshu as e:
                 if os.path.exists(part):
                     os.remove(part)
-                sys.exit(f'Не вдалося завантажити {os.path.basename(path)} з Диска (id {fid}): мережа, закритий доступ за посиланням '
-                         'або ліміт завантажень.')
-            os.replace(part, path)
+                sys.exit(f'Не вдалося завантажити {os.path.basename(path)} з Диска (id {fid}): {e} — мережа, закритий '
+                         'доступ за посиланням або ліміт завантажень.')
             print(f'  завантажено {os.path.basename(path)} за {time.time() - t:.0f} с', file=sys.stderr)
+            MEZHI.fail(path, kp.NEVIDOMA, f'Диск {fid}', None, prychyna_nev)
         finally:
             fcntl.flock(lf, fcntl.LOCK_UN)
     return path
@@ -292,10 +319,16 @@ def poshuk_dysk(a):
         print('Протоколів не знайдено. ' + POKRYTTIA)
     elif not a.dto or a.dto > '2026-02-08':           # 1.3: і для --case без дат
         print('УВАГА: ' + POKRYTTIA + ' Протоколи, опубліковані після 08.02.2026, тут не перевірено.')
+    MEZHI.perevireno(f'запасний покажчик Диска: протоколи, опубліковані 16.11.2023–08.02.2026; роки файлів: '
+                     f'{", ".join(str(y) for y in years)}; знайдено: {len(rows)}')
+    MEZHI.ne('протоколи, опубліковані до 16.11.2023 і після 08.02.2026, — не перевірено (protokoly_portal.py); '
+             'звітів про розподіл і учасників у запасному покажчику немає')
+    print(MEZHI.tekst(), file=sys.stderr)
     if a.out:
         with open(a.out, 'w', encoding='utf-8', newline='') as f:
             wr = csv.writer(f, delimiter='\t', lineterminator='\n'); wr.writerow(cols); wr.writerows(rows)
         print(f'  → {a.out}', file=sys.stderr)
+        MEZHI.zapysaty(a.out, dzherelo='dysk', znaideno=len(rows))
     else:
         show = ['date_any', 'court_code', 'case_number', 'proc_number', 'doc_form', 'protocol_type', 'ground', 'reporting_judge', 'excluded_count', 'participating_count']
         if a.details: show += ['judges_field', 'excluded_judges']
@@ -333,42 +366,93 @@ def gh(*args):
 
 
 def ix_meta(a):
+    """meta.json покажчика. 2.2.0: непридатний опис — окрема причина (раніше — як «недоступний»)."""
     if os.environ.get('PROTOKOLY_META'):          # тести й робота без мережі: локальний meta.json, файли — у кеші
-        return json.load(open(os.environ['PROTOKOLY_META'], encoding='utf-8'))
-    try:
-        return json.loads(gh('api', f'repos/{REPO}/contents/meta.json', '-H', 'Accept: application/vnd.github.raw'))
-    except Exception as e:
-        raise RuntimeError(f'покажчик {REPO} недоступний ({str(e)[:160]}) — у чаті Claude підключіть його через add_repo '
-                           '(читання; інструкція проєкту, п. 3)')
+        try:
+            m = json.load(open(os.environ['PROTOKOLY_META'], encoding='utf-8'))
+        except (OSError, ValueError) as e:
+            raise RuntimeError(f'опис покажчика (PROTOKOLY_META) непридатний: {str(e)[:120]}')
+    else:
+        try:
+            syri = gh('api', f'repos/{REPO}/contents/meta.json', '-H', 'Accept: application/vnd.github.raw')
+        except Exception as e:
+            raise RuntimeError(f'покажчик {REPO} недоступний ({str(e)[:160]}) — у чаті Claude підключіть його через add_repo '
+                               '(читання; інструкція проєкту, п. 3)')
+        try:
+            m = json.loads(syri)
+        except ValueError as e:
+            raise RuntimeError(f'опис покажчика {REPO}/meta.json непридатний (JSON: {str(e)[:100]})')
+    brak = [k for k in ('roky', 'den_pershyi', 'den_ostannii') if k not in (m if isinstance(m, dict) else {})]
+    if brak or not isinstance(m.get('roky'), dict):
+        raise RuntimeError(f'опис покажчика непридатний: немає {", ".join(brak) or "переліку років"}')
+    return m
 
 
 _ASSETS = {}
 
 
+def _aktyvy(tag):
+    """Перелік файлів релізу: назва → {id, size, digest}. 2.2.0: None — перелік не отримано (gh, мережа, офлайн-режим)."""
+    if tag not in _ASSETS:
+        if os.environ.get('PROTOKOLY_META'):
+            _ASSETS[tag] = None
+        else:
+            try:                                   # лише REST: у сесіях Claude GraphQL (а з ним «gh release download») заблоковано
+                _ASSETS[tag] = {x['name']: {'id': x['id'], 'size': x.get('size'), 'digest': x.get('digest')}
+                                for x in json.loads(gh('api', f'repos/{REPO}/releases/tags/{tag}'))['assets']}
+            except Exception as e:
+                MEZHI.uvaga(f'перелік файлів релізу {tag} не отримано ({str(e)[:100]}) — версію кешу не звірено')
+                _ASSETS[tag] = None
+    return _ASSETS[tag]
+
+
 def ix_file(a, tag, name):
-    """Файл релізу покажчика → локальний шлях (кеш ~/.cache/protokoly/ix/<тег>/, блокування як у fetch)."""
+    """Файл релізу покажчика → локальний шлях (кеш ~/.cache/protokoly/ix/<тег>/, блокування як у fetch).
+    2.2.0: версія кешу = тег/ID/digest файла релізу; формат, розмір і SHA-256 — перед заміною."""
     d = os.path.join(a.cache, 'ix', tag)
     path = os.path.join(d, name)
-    if os.path.exists(path):
-        return path
     os.makedirs(d, exist_ok=True)
     with open(path + '.lock', 'w') as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)
         try:
-            if not os.path.exists(path):
-                # лише REST: у сесіях Claude GraphQL (а з ним «gh release download») заблоковано
-                if tag not in _ASSETS:
-                    _ASSETS[tag] = {x['name']: x['id'] for x in json.loads(gh('api', f'repos/{REPO}/releases/tags/{tag}'))['assets']}
-                if name not in _ASSETS[tag]:
-                    raise RuntimeError(f'у релізі {tag} немає файла {name}')
-                tmp = f'{path}.{os.getpid()}.part'
-                with open(tmp, 'wb') as fo:
-                    r = subprocess.run(['gh', 'api', f'repos/{REPO}/releases/assets/{_ASSETS[tag][name]}',
-                                        '-H', 'Accept: application/octet-stream'], stdout=fo, stderr=subprocess.PIPE)
-                if r.returncode:
-                    os.remove(tmp)
-                    raise RuntimeError(f'не вдалося завантажити {name}: ' + r.stderr.decode('utf-8', 'replace')[:200])
-                os.replace(tmp, path)
+            akt = _aktyvy(tag)
+            x = (akt or {}).get(name)
+            if akt is not None and x is None:
+                raise RuntimeError(f'у релізі {tag} немає файла {name}')
+            versiia = f'{tag}/{x["id"]}/{x.get("digest") or x.get("size")}' if x else None
+            stan, info, prob = kp.stan_keshu(path, 'parquet', versiia)
+            if stan == kp.ZBIGAIETSIA:
+                MEZHI.fail(path, stan, f'реліз {tag}', versiia)
+                return path
+            if akt is None:                        # перелік релізу недоступний: лише справний кеш, з позначкою
+                if stan in ('немає', 'пошкоджений'):
+                    raise RuntimeError(f'{name}: перелік файлів релізу {tag} не отримано, а справної копії в кеші немає'
+                                       + (f' ({prob})' if prob else ''))
+                MEZHI.fail(path, kp.NEVIDOMA, f'реліз {tag}', None,
+                           'перелік файлів релізу не отримано' + (' (PROTOKOLY_META — офлайн)' if os.environ.get('PROTOKOLY_META') else ''))
+                return path
+            dig = (x.get('digest') or '').split(':')[-1]
+            if stan == kp.NEVIDOMA and info is None and dig and kp.sha256(path) == dig:
+                kp._zapysaty_versiiu(path, {'versiia': versiia, 'dzherelo': f'реліз {tag}', 'sha256': dig,
+                                            'rozmir': os.path.getsize(path), 'zavantazheno': None, 'vyd': 'parquet',
+                                            'skrypt': 'protokoly_poshuk.py ≤ 2.1 (звірено за SHA-256)'})
+                MEZHI.fail(path, kp.ZBIGAIETSIA, f'реліз {tag}', versiia)
+                return path
+            if stan == 'пошкоджений':
+                MEZHI.uvaga(f'{name} у кеші непридатний ({prob}) — завантажую наново')
+            tmp = f'{path}.{os.getpid()}.part'
+            with open(tmp, 'wb') as fo:
+                r = subprocess.run(['gh', 'api', f'repos/{REPO}/releases/assets/{x["id"]}',
+                                    '-H', 'Accept: application/octet-stream'], stdout=fo, stderr=subprocess.PIPE)
+            if r.returncode:
+                os.remove(tmp)
+                raise RuntimeError(f'не вдалося завантажити {name}: ' + r.stderr.decode('utf-8', 'replace')[:200])
+            try:
+                kp.pryiniaty(tmp, path, 'parquet', versiia=versiia, dzherelo=f'реліз {tag}',
+                             sha256_ochik=x.get('digest'), rozmir=x.get('size'), skrypt=f'protokoly_poshuk.py {VERSIIA}')
+            except kp.PomylkaKeshu as e:
+                raise RuntimeError(f'{name} з релізу {tag} не прийнято: {e}')
+            MEZHI.fail(path, kp.ZAVANTAZHENO, f'реліз {tag}', versiia)
         finally:
             fcntl.flock(lf, fcntl.LOCK_UN)
     return path
@@ -454,14 +538,25 @@ def poshuk_indeks(a):
     cols, rows = dodaty_zbig(a, cols, rows)
     print(f'Знайдено {len(rows)} протоколів за {time.time() - t:.1f} с (покажчик {REPO}: '
           f'дні публікації {meta["den_pershyi"]}–{meta["den_ostannii"]}, оновлено {meta.get("onovleno", "—")})', file=sys.stderr)
-    print(f'Покажчик охоплює протоколи, опубліковані {meta["den_pershyi"][6:]}.{meta["den_pershyi"][4:6]}.{meta["den_pershyi"][:4]}–'
-          f'{meta["den_ostannii"][6:]}.{meta["den_ostannii"][4:6]}.{meta["den_ostannii"][:4]} (сайт ДСА); пізніші — protokoly_portal.py. '
+    dp, do = meta["den_pershyi"], meta["den_ostannii"]
+    print(f'Покажчик охоплює протоколи, опубліковані {dp[6:]}.{dp[4:6]}.{dp[:4]}–'
+          f'{do[6:]}.{do[4:6]}.{do[:4]} (сайт ДСА); пізніші — protokoly_portal.py. '
           'Немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
           'не віддає (404), на data.gov.ua їх немає.')
+    # 2.2.0 (аудит № 26; запис 188): межі перевірки
+    MEZHI.perevireno(f'покажчик {REPO}: дні публікації {dp[6:]}.{dp[4:6]}.{dp[:4]}–{do[6:]}.{do[4:6]}.{do[:4]}, '
+                     f'оновлено {meta.get("onovleno", "—")}; роки файлів: {", ".join(str(y) for y in roky)}; файлів прочитано: {len(fs)}')
+    MEZHI.perevireno(f'знайдено протоколів: {len(rows)}')
+    MEZHI.ne('відомі прогалини: ' + PROGALYNY)
+    do_iso = f'{do[:4]}-{do[4:6]}-{do[6:]}'
+    if not a.dto or a.dto > do_iso:
+        MEZHI.ne(f'протоколи, опубліковані після {do[6:]}.{do[4:6]}.{do[:4]}, — не перевірено (protokoly_portal.py)')
+    print(MEZHI.tekst(), file=sys.stderr)
     if a.out:
         with open(a.out, 'w', encoding='utf-8', newline='') as f:
             wr = csv.writer(f, delimiter='\t', lineterminator='\n'); wr.writerow(cols); wr.writerows(rows)
         print(f'  → {a.out}', file=sys.stderr)
+        MEZHI.zapysaty(a.out, dzherelo='indeks', znaideno=len(rows), den_pershyi=dp, den_ostannii=do)
         return
     show = ['date_any', 'court_code', 'case_number', 'proc_number', 'doc_form', 'protocol_type', 'ground', 'reporting_judge',
             'excluded_count', 'participating_count']
@@ -508,13 +603,17 @@ def main():
     os.makedirs(a.cache, exist_ok=True)
     a.dfrom = iso(a.dfrom, '--from') if a.dfrom else None
     a.dto = iso(a.dto, '--to') if a.dto else None
+    MEZHI.komanda = 'protokoly_poshuk.py'
+    MEZHI.zapyt(case=a.case, court=a.court, judge=a.judge, uchasnyk=a.uchasnyk, storona=bool(a.storona) or None,
+                type=a.type, vid=a.dfrom, do=a.dto, years=a.years, dzherelo=a.dzherelo)
     if a.dzherelo != 'dysk':
         try:
             return poshuk_indeks(a)
         except RuntimeError as e:
             if a.dzherelo == 'indeks':
                 sys.exit(str(e))
-            print(f'УВАГА: {e}. Пошук — у покажчику на Диску (16.11.2023–08.02.2026, без звітів про розподіл і учасників).')
+            MEZHI.uvaga(f'{e}. Пошук — у покажчику на Диску (16.11.2023–08.02.2026, без звітів про розподіл і учасників).')
+            MEZHI.ne(f'основний покажчик protokoly-indeks не використано: {str(e)[:160]}')
     if a.storona:
         sys.exit('--storona працює лише з покажчиком protokoly-indeks (на Диску учасників немає).')
     poshuk_dysk(a)

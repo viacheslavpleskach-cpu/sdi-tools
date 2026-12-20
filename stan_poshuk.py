@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """Пошук в індексі історії «Стан розгляду справ» (з 01.01.2023; кінець періоду — у stan_indeks_meta.json) для висновків.
 
+Версія 1.12.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш і межі перевірки — через kesh_perevirka.py. Якщо
+stan_indeks_meta.json не прочитано (немає в теці Диска, перелік теки не отримано, curl з помилкою, непридатний JSON),
+стан індексу — «версія невідома»: період індексу не підставляється мовчки (раніше — типове «до 30.10.2026» без
+попередження в двох із трьох випадків), кеш іде в окрему теку idx_nevidoma, а теки відомих збірок НЕ видаляються
+(раніше один збій читання опису стирав справний кеш). Шард у кеші перевіряється на PAR1 і на початку, і в кінці
+(раніше — лише ненульовий розмір: обрізаний файл ішов у запит), новий — у тимчасовий файл і на місце лише після
+перевірки; поруч — запис версії (<файл>.versiia.json, збірка індексу й SHA-256). Тижневі прирости — так само (xz із
+кінцевою позначкою). У кінці виводу кожної команди — блок «МЕЖІ ПЕРЕВІРКИ» (період індексу, приростів, архіву;
+стан файлів кешу; чого не підтверджено); --pidsumok <файл> (у sprava — також поруч із --tsv) пише його в
+<файл>.pidsumok.json (mezhi_perevirky). Учасники справи (participants) у виводі sprava — лише з --uchasnyky (аудит
+ЄДРСР № 28: персональні дані, зокрема дати народження, у журналах і пакетах аудиту); у --tsv поле лишається.
+
 Версія 1.11.0 (20.12.2026; незалежний аудит ЄДРСР, № 21): у підсумку `sprava` — один перелік дат записів стадії
 «Призначено до судового розгляду» (блок «Дати, що можуть відповідати проведеним засіданням» прибрано: він повторював
 ті самі дати як можливі засідання); для кожної віхи й судді — окремо дата стадії (як її записав суд) і день першого
@@ -92,6 +104,12 @@ https://drive.google.com/drive/folders/145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi (дос
 """
 import argparse, collections, concurrent.futures as cf, datetime as dt, hashlib, json, os, re, shutil, statistics, subprocess, sys, threading
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kesh_perevirka as kp  # noqa: E402  (1.12.0, аудит ЄДРСР № 26)
+
+VERSIIA = '1.12.0'
+MEZHI = kp.Mezhi('stan_poshuk.py', VERSIIA)
+
 FOLDER = '145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi'
 NSHARD = 32
 KNOWN = {}   # 1.8: ID зведень змінилися після заміни індексу 02.12.2026 — беруться лише з переліку теки
@@ -166,7 +184,8 @@ _meta_lock = threading.Lock()   # 1.9: метадані читаються од�
 _kesh_lock = threading.Lock()   # 1.9: прибирання старих тек кешу — один раз за запуск
 _kesh_prybrano = False
 def meta(a):
-    """Період індексу (1.8): stan_indeks_meta.json з теки індексу; без нього — індекс до 30.10.2026."""
+    """Період індексу (1.8): stan_indeks_meta.json з теки індексу. 1.12.0: якщо опис не прочитано — поле
+    «versiia_nevidoma» з причиною; період — типовий, але з явною позначкою в межах перевірки."""
     global _meta
     if _meta is not None:
         return _meta
@@ -174,6 +193,7 @@ def meta(a):
         if _meta is None:
             m = dict(DEFAULT_META)
             loc = os.path.join(a.dir, 'stan_indeks_meta.json') if a.dir else None
+            prychyna = ''
             try:
                 if loc and os.path.exists(loc):
                     m.update(json.load(open(loc, encoding='utf-8')))
@@ -182,16 +202,35 @@ def meta(a):
                     r = subprocess.run(['curl', '-sS', '-L', '-f', '-m', '120',
                                         f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t'],
                                        capture_output=True)
-                    if not r.returncode:
-                        m.update(json.loads(r.stdout.decode('utf-8')))
+                    if r.returncode:
+                        prychyna = f'curl з кодом {r.returncode} ({(r.stderr or b"").decode("utf-8", "replace").strip()[:80]})'
+                    else:
+                        d = json.loads(r.stdout.decode('utf-8'))
+                        if not isinstance(d, dict):
+                            raise ValueError('опис не є об\'єктом JSON')
+                        m.update(d)
+                else:
+                    prychyna = ('у теці Диска немає stan_indeks_meta.json' if _ids_found
+                                else 'перелік теки Диска не отримано')
             except (ValueError, OSError) as e:
-                print(f'УВАГА: stan_indeks_meta.json не прочитано ({e}) — вважаю, що індекс закінчується {m["do"]}.', file=sys.stderr)
+                prychyna = f'непридатний JSON ({str(e)[:80]})'
+            if not prychyna and not m.get('zibrano'):
+                prychyna = 'в описі немає поля zibrano (версії збірки)'
+            if prychyna:
+                m['versiia_nevidoma'] = prychyna
+                MEZHI.uvaga(f'stan_indeks_meta.json: {prychyna} — версія індексу невідома; кінець періоду '
+                            f'{m["do"]} — типовий, не підтверджений описом.')
+                MEZHI.ne(f'кінець періоду індексу ({m["do"]}) і відповідність кешу поточній збірці — не підтверджено '
+                         f'(stan_indeks_meta.json: {prychyna})')
             _meta = m
     return _meta
 
 
 def fdate(s):
     return f'{s[8:10]}.{s[5:7]}.{s[0:4]}' if s and len(s) >= 10 else s
+
+
+_ids_found = False
 
 
 def folder_ids():
@@ -203,46 +242,85 @@ def folder_ids():
             ids = dict(KNOWN)
             rc, found = list_folder(FOLDER)
             ids.update(found)
+            global _ids_found
+            _ids_found = bool(found) and not rc
             if rc or not found:
-                print(f'УВАГА: перелік теки Диска {FOLDER} не отримано (мережа або доступ за посиланням) — '
-                      'відомі лише файли показників суддів.', file=sys.stderr)
+                MEZHI.uvaga(f'перелік теки Диска {FOLDER} не отримано (мережа або доступ за посиланням) — '
+                    'відомі лише файли показників суддів.')
             _ids = ids
     return _ids
 
 
 def get(name, a):
+    """Файл індексу → локальний шлях. 1.12.0: перевірка формату (PAR1 на початку й у кінці) і для кешу, і для --dir;
+    нове — у тимчасовий файл і на місце лише після перевірки; невідома версія — окрема тека без прибирання інших."""
+    mt = meta(a)
+    zibrano = None if mt.get('versiia_nevidoma') else mt.get('zibrano')
     if a.dir and os.path.exists(os.path.join(a.dir, name)):
-        return os.path.join(a.dir, name)
+        p = os.path.join(a.dir, name)
+        prob = kp.perevir_format(p, 'parquet', povno=False)
+        if prob:
+            sys.exit(f'{name} у теці --dir непридатний: {prob}. Завантажте файл наново.')
+        MEZHI.fail(p, kp.LOKALNYI if zibrano else kp.NEVIDOMA, a.dir, zibrano,
+                   '' if zibrano else mt.get('versiia_nevidoma', ''))
+        return p
     fid = folder_ids().get(name)
     # 1.8: кеш — окрема тека для кожної збірки індексу (поле zibrano в stan_indeks_meta.json); синхронізація NAS
-    # оновлює файли Диска під тим самим ID, тож старий кеш інакше віддавав би попередню версію. Теки старих збірок видаляються.
-    tag = 'idx_' + (re.sub(r'\W', '', meta(a).get('zibrano') or '') or 'bez_meta')
+    # оновлює файли Диска під тим самим ID, тож старий кеш інакше віддавав би попередню версію. Теки старих збірок видаляються
+    # — 1.12.0: лише коли версію поточної збірки відомо.
+    tag = 'idx_' + re.sub(r'\W', '', zibrano) if zibrano else 'idx_nevidoma'
     kd = os.path.join(a.kesh, tag)
     global _kesh_prybrano
     with _kesh_lock:                                   # 1.9: один раз за запуск, не з кожного потоку
         os.makedirs(kd, exist_ok=True)
-        if not _kesh_prybrano:
+        if not _kesh_prybrano and zibrano:
             for old in os.listdir(a.kesh):
                 if old.startswith('idx_') and old != tag:
                     shutil.rmtree(os.path.join(a.kesh, old), ignore_errors=True)
             _kesh_prybrano = True
     p = os.path.join(kd, name)
-    if os.path.exists(p) and os.path.getsize(p) > 0:
+    if not zibrano and not os.path.exists(p):         # 1.12.0: версія невідома — остання справна копія іншої збірки
+        kand = []
+        for old in os.listdir(a.kesh):
+            q = os.path.join(a.kesh, old, name)
+            if old.startswith('idx_') and old != tag and kp.perevir_format(q, 'parquet', povno=False) is None:
+                kand.append((os.path.getmtime(q), q, old))
+        if kand:
+            _, q, old = max(kand)
+            MEZHI.fail(q, kp.NEVIDOMA, f'кеш збірки {old[4:]}', None,
+                       f'{mt["versiia_nevidoma"]}; використано останню справну копію збірки {old[4:]}')
+            return q
+    stan, info, prychyna = kp.stan_keshu(p, 'parquet', zibrano)
+    if stan == 'немає' or stan == 'пошкоджений' or (stan == 'інша версія'):
+        pass                                           # завантажити
+    elif zibrano and stan == kp.NEVIDOMA and info is None:
+        # кеш 1.8–1.11 без запису версії, але в теці цієї збірки: формат перевірено — допускаємо й дописуємо версію
+        kp._zapysaty_versiiu(p, {'versiia': zibrano, 'dzherelo': f'Диск {fid}', 'sha256': None,
+                                 'zavantazheno': None, 'vyd': 'parquet', 'skrypt': 'stan_poshuk.py ≤ 1.11 (тека збірки)'})
+        MEZHI.fail(p, kp.ZBIGAIETSIA, f'Диск {fid}', zibrano)
         return p
+    else:
+        MEZHI.fail(p, stan, f'Диск {fid}', zibrano, prychyna)
+        return p
+    if stan == 'пошкоджений':
+        MEZHI.uvaga(f'{name} у кеші непридатний ({prychyna}) — завантажую наново')
     if not fid:
         sys.exit(f'Не знайдено {name} у теці Диска {FOLDER}. Завантажте файл через конектор Google Drive '
                  f'(search_files → download_file_content) у теку й передайте --dir.')
-    rc = subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '900', '-o', p + '.part',
+    tmp = f'{p}.{os.getpid()}.{threading.get_ident()}.part'
+    rc = subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '900', '-o', tmp,
                          f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t']).returncode
     if rc:
+        if os.path.exists(tmp):
+            os.remove(tmp)
         sys.exit(f'Не вдалося завантажити {name} (id {fid}).')
-    with open(p + '.part', 'rb') as fh:                # Диск замість файла може віддати сторінку (HTTP 200)
-        ok = fh.read(4) == b'PAR1'
-    if not ok:
-        os.remove(p + '.part')
-        sys.exit(f'Замість {name} Диск повернув не parquet (закрито доступ за посиланням або вичерпано ліміт завантажень). '
-                 'Завантажте файл через конектор Google Drive і передайте --dir.')
-    os.replace(p + '.part', p)
+    try:
+        kp.pryiniaty(tmp, p, 'parquet', versiia=zibrano, dzherelo=f'Диск {fid}', skrypt=f'stan_poshuk.py {VERSIIA}')
+    except kp.PomylkaKeshu as e:                       # Диск замість файла може віддати сторінку (HTTP 200)
+        sys.exit(f'Замість {name} Диск повернув непридатний файл ({e}): закрито доступ за посиланням, вичерпано ліміт '
+                 'завантажень або обрив. Завантажте файл через конектор Google Drive і передайте --dir.')
+    MEZHI.fail(p, kp.ZAVANTAZHENO if zibrano else kp.NEVIDOMA, f'Диск {fid}', zibrano,
+               '' if zibrano else mt.get('versiia_nevidoma', ''))
     return p
 
 
@@ -281,6 +359,9 @@ def khvist_files(a):
     if not fold:
         return meta(a)['do'], []
     rc, found = list_folder(fold)
+    if rc or not found:                                # 1.12.0: недоступний каталог приростів — явно
+        MEZHI.uvaga(f'перелік теки тижневих приростів {fold} не отримано — прирости після {fdate(meta(a)["do"])} не враховано.')
+        MEZHI.ne(f'тижневі прирости після {fdate(meta(a)["do"])} — не перевірено (перелік теки Диска не отримано)')
     out = []; last = meta(a)['do']
     for name, fid in sorted(found.items()):
         m = re.fullmatch(r'stan_zminy_(\d{4}-\d\d-\d\d)_(\d{4}-\d\d-\d\d)\.tsv\.xz', name)
@@ -288,17 +369,26 @@ def khvist_files(a):
             continue
         os.makedirs(a.kesh, exist_ok=True)
         p = os.path.join(a.kesh, f'{fid}_{name}')
-        if not (os.path.exists(p) and os.path.getsize(p) > 0):
-            rc2 = subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '900', '-o', p + '.part',
-                                  f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t']).returncode
-            ok = False
-            if not rc2:
-                with open(p + '.part', 'rb') as fh:
-                    ok = fh.read(6) == b'\xfd7zXZ\x00'        # Диск замість файла може віддати сторінку
-            if not ok:
-                print(f'УВАГА: приріст {name} з Диска не завантажено — його дні не враховано.', file=sys.stderr)
-                continue
-            os.replace(p + '.part', p)
+        stan, _, prychyna = kp.stan_keshu(p, 'xz', name)   # 1.12.0: версія приросту — його назва (дні в ній)
+        if stan != kp.ZBIGAIETSIA:
+            if stan == kp.NEVIDOMA and kp.perevir_format(p, 'xz', povno=True) is None:
+                kp._zapysaty_versiiu(p, {'versiia': name, 'dzherelo': f'Диск {fid}', 'sha256': kp.sha256(p),
+                                         'zavantazheno': None, 'vyd': 'xz', 'skrypt': 'stan_poshuk.py ≤ 1.11'})
+            else:
+                tmp = f'{p}.{os.getpid()}.part'
+                rc2 = subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '900', '-o', tmp,
+                                      f'https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t']).returncode
+                try:
+                    if rc2:
+                        raise kp.PomylkaKeshu(f'curl з кодом {rc2}')
+                    kp.pryiniaty(tmp, p, 'xz', versiia=name, dzherelo=f'Диск {fid}', skrypt=f'stan_poshuk.py {VERSIIA}')
+                except kp.PomylkaKeshu as e:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                    MEZHI.uvaga(f'приріст {name} з Диска не завантажено ({e}) — його дні не враховано.')
+                    MEZHI.ne(f'дні приросту {m.group(1)}–{m.group(2)} — не перевірено (файл не отримано)')
+                    continue
+        MEZHI.fail(p, kp.ZBIGAIETSIA, f'Диск {fid}', name)
         out.append(p); last = max(last, m.group(2))
     return last, out
 
@@ -429,12 +519,14 @@ def cmd_sprava(a):
         rows += [dict(zip(COLS, r)) for r in con.execute(f"select {', '.join(COLS)} from read_parquet('{fr}') where k = ?", [kr]).fetchall()]
     do = meta(a)['do']
     kh_do, kh = khvist_files(a)
+    a._kh_do = kh_do
     if kh:
         rows += repo_rows(None, a.case, after=do, files=kh)
         print(f'Додано тижневі прирости після індексу: {len(kh)} файл(и), до {fdate(kh_do)}')
     find_repo(a)
     if a.repo:
         rows += repo_rows(a.repo, a.case, after=kh_do)
+        a._repo_vykorystano = True
     if a.sud:
         everywhere = sorted({r['court_name'] or '' for r in rows})
         rows = [r for r in rows if court_norm(a.sud) in court_norm(r['court_name'])]
@@ -470,7 +562,9 @@ def cmd_sprava(a):
         desc = next((r['description'] for r in rs if r['description']), '')
         print(f'Дата реєстрації: {", ".join(regs) or "—"}' + (f' | предмет: {desc[:150]}' if desc else ''))
         part = next((r['participants'] for r in reversed(rs) if r['participants']), '')
-        if part:
+        if part and not a.uchasnyky:                  # 1.12.0 (аудит № 28): без персональних даних у журналі
+            print('Учасники: є в даних — показати з --uchasnyky (або в --tsv)')
+        elif part:
             print(f'Учасники (останній запис): {part[:300]}')
         # події: стадія + дата стадії, найраніша поява
         ev = {}
@@ -590,14 +684,16 @@ def main():
     sp = ap.add_subparsers(dest='cmd', required=True)
     s = sp.add_parser('sprava'); s.add_argument('case'); s.add_argument('--sud'); s.add_argument('--repo'); s.add_argument('--tsv')
     s.add_argument('--bez-repo', action='store_true', dest='bez_repo')
+    s.add_argument('--uchasnyky', action='store_true', help='показати учасників справи (персональні дані) у виводі')
     s = sp.add_parser('suddia'); s.add_argument('suddia'); s.add_argument('--sud'); s.add_argument('--vyd')
     s = sp.add_parser('sud'); s.add_argument('sud')
     s = sp.add_parser('spysok')
     for o in ('--sud', '--suddia', '--etap', '--uchasnyk', '--vyd', '--vid', '--do', '--tsv'):
         s.add_argument(o)
     s.add_argument('--max', type=int, default=200)
+    ap.add_argument('--pidsumok', help='1.12.0: записати межі перевірки в <файл>.pidsumok.json')
     a, rest = ap.parse_known_args()
-    for o in ('dir', 'kesh'):  # дозволити --dir / --kesh після назви команди
+    for o in ('dir', 'kesh', 'pidsumok'):  # дозволити --dir / --kesh після назви команди
         if f'--{o}' in rest:
             i = rest.index(f'--{o}')
             if i + 1 >= len(rest):
@@ -605,7 +701,44 @@ def main():
             setattr(a, o, rest[i + 1]); del rest[i:i + 2]
     if rest:                   # до 1.3 зайві параметри мовчки ігнорувалися — фільтр з помилкою в назві не діяв
         ap.error(f'невідомі параметри для «{a.cmd}»: {" ".join(rest)} (див. --help)')
+    for k in ('uchasnyky', 'repo', 'bez_repo', 'tsv', 'case', 'sud', 'suddia', 'vyd', 'etap', 'uchasnyk', 'vid', 'do'):
+        if not hasattr(a, k):
+            setattr(a, k, None)
+    a._kh_do, a._repo_vykorystano = None, False
     {'sprava': cmd_sprava, 'suddia': cmd_suddia, 'sud': cmd_sud, 'spysok': cmd_spysok}[a.cmd](a)
+    mezhi_zapusku(a)
+
+
+def mezhi_zapusku(a):
+    """1.12.0 (аудит ЄДРСР № 26; запис 188): межі перевірки — у кінці виводу і в <файл>.pidsumok.json."""
+    mt = meta(a)
+    MEZHI.komanda = a.cmd
+    MEZHI.zapyt(komanda=a.cmd, sprava=a.case, sud=a.sud, suddia=a.suddia, vyd=a.vyd, etap=a.etap, vid=a.vid, do=a.do)
+    pr = ' (кінець — типовий, опис не прочитано)' if mt.get('versiia_nevidoma') else ''
+    if a.cmd in ('sprava', 'spysok'):
+        MEZHI.perevireno(f'індекс стану розгляду: зміни {fdate(mt["vid"])}–{fdate(mt["do"])}{pr}'
+                         + (f', збірка {mt["zibrano"]}' if mt.get('zibrano') and not pr else ''))
+        ostannii = mt['do']
+        if a.cmd == 'sprava' and a._kh_do and a._kh_do > mt['do']:
+            MEZHI.perevireno(f'тижневі прирости: до {fdate(a._kh_do)}')
+            ostannii = a._kh_do
+        if a._repo_vykorystano:
+            MEZHI.perevireno('архів stan-rozghliadu-arkhiv (--repo): день 01.12.2026')
+        else:
+            MEZHI.ne(f'зміни після {fdate(ostannii)} — не перевірено (оновлення індексу припинено; поточний стан — '
+                     'potochni_dani.py stan, день 01.12.2026 — --repo)')
+        if a.cmd == 'spysok' and mt.get('khvist_folder'):
+            MEZHI.ne(f'spysok читає лише шарди індексу: тижневі прирости після {fdate(mt["do"])} не враховано')
+        MEZHI.ne('пропущені дні й неповні вивантаження ДСА в періоді індексу (див. примітку): '
+                 + str(len(SKIPPED)) + ' днів не завантажено, червень–липень 2025 неповні, серпень–листопад 2023 — дні 0 КБ')
+    else:
+        MEZHI.perevireno(f'зведення суддів: місяці 01.2023–{mt["misiats_do"][5:7]}.{mt["misiats_do"][:4]}, '
+                         f'інтервали й тривалість — до {fdate(mt["intervaly_do"])}{pr}')
+        MEZHI.ne('показники — непрямі дані про рух справ, не офіційна статистика навантаження')
+    print(MEZHI.tekst())
+    out = a.pidsumok or (a.tsv if a.cmd in ('sprava', 'spysok') else None)
+    if out:
+        print('Межі перевірки:', MEZHI.zapysaty(out, indeks_do=mt['do'], prirosty_do=a._kh_do))
 
 
 if __name__ == '__main__':

@@ -3,7 +3,15 @@
 розгляду». Обидва набори щодня перезаписуються, тому скрипт щоразу бере свіжий файл (кешує його до наступного
 оновлення набору).
 
-Автор: В'ячеслав Плескач. Версія 1.4 (14.12.2026): spisok з data.gov.ua — найновіший ресурс набору за last_modified
+Автор: В'ячеслав Плескач. Версія 1.5.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш — через kesh_perevirka.py.
+Нова версія набору завантажується в тимчасовий файл і замінює стару лише після перевірки формату (ZIP з CSV чи TSV
+з потрібними стовпцями; сторінка HTML, обрізаний ZIP — відмова); до цього попередню копію видаляли ДО завантаження,
+тож збій лишав без даних. Джерело без дати оновлення (порожній Last-Modified) — «версія невідома»: раніше порожній
+рядок версії збігався з порожнім рядком кешу, і старий файл мовчки вважався поточним; тепер такий файл завантажується
+наново. Недоступні обидва джерела або збій завантаження — використовується остання справна копія з позначкою віку
+(«застаріла копія»), а не помилка без даних. Межі перевірки — у кінці виводу і в <out>.pidsumok.json
+(mezhi_perevirky: запит, джерело й версія набору, стан файла кешу, чого не підтверджено; також за 0 знайдених).
+Версія 1.4 (14.12.2026): spisok з data.gov.ua — найновіший ресурс набору за last_modified
 (datagov.ostannii_resurs), а не перший у переліку. Версія 1.3 (27.11.2026): --dzherelo auto — свіжіший із двох джерел: сайт ДСА або data.gov.ua, якщо
 в нього новіший знімок (stan) чи файл новіший більш ніж на 12 год (spisok). Версія 1.2 (27.11.2026): основне джерело — сайт ДСА (court.gov.ua/opendata, ті самі
 файли, оновлюються щодня; data.gov.ua після збою 19.11.2026 відповідає, але віддає знімки 15–16.11.2026):
@@ -23,6 +31,11 @@ stan — https://dsa.court.gov.ua/dsa/inshe/oddata/532/, spisok — …/oddata/5
 --from/--to (для stan — дата стадії, для spisok — дата засідання).
 """
 import argparse, csv, io, json, os, re, subprocess, sys, time, zipfile, datetime as dt
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kesh_perevirka as kp  # noqa: E402  (1.5.0, аудит ЄДРСР № 26)
+
+VERSIIA = '1.5.0'
 
 csv.field_size_limit(10 ** 9)
 PKG = {'stan': '7e659fca-90c7-4002-bd96-00f9dbbbd251', 'spisok': '42eaff6e-45da-4426-b4a1-f30989bfd36f'}
@@ -88,9 +101,34 @@ def _vers(kind, m):
     return (d.groups()[::-1] if (kind == 'stan' and d) else None), ts
 
 
-def fresh(kind, cache, src='auto'):
+STOVPTSI = {'stan': ['court_name', 'case_number'], 'spisok': ['court_name', 'case']}
+PREFIKS = {'stan': 'stan-rozglyadu', 'spisok': 'spisok'}
+OKHOPLENNIA = {'stan': 'поточний знімок: Верховний Суд — уся історія з 2018 р., місцеві й апеляційні суди — лише записи '
+                       'з рухом за останні тижні (відсутність справи не означає, що руху не було)',
+               'spisok': 'поточний список засідань на тижні вперед; минулі засідання й зняті з розгляду в ньому відсутні'}
+
+
+def _vyd(name):
+    return 'zip_csv' if name.endswith('.zip') else 'tsv'
+
+
+def _ostannia_spravna(kind, cache):
+    """1.5.0: остання справна копія набору в кеші (за часом зміни) або None."""
+    kand = []
+    for f in os.listdir(cache) if os.path.isdir(cache) else []:
+        p = os.path.join(cache, f)
+        if not f.startswith(PREFIKS[kind]) or f.endswith(('.part', '.stamp', kp.SUFIKS, '.lock')):
+            continue
+        if kp.perevir_format(p, _vyd(f), povno=False, stovptsi=STOVPTSI[kind]) is None:
+            kand.append((os.path.getmtime(p), p))
+    return max(kand)[1] if kand else None
+
+
+def fresh(kind, cache, src='auto', mezhi=None):
     """auto (1.3): свіжіший із двох — сайт ДСА (основне) або data.gov.ua, якщо в нього новіший знімок (stan) чи файл
-    новіший більш ніж на SVIZHIST_H год (spisok), або якщо ДСА не відповідає."""
+    новіший більш ніж на SVIZHIST_H год (spisok), або якщо ДСА не відповідає.
+    1.5.0: → (шлях, назва, позначка версії); стан файла кешу — у mezhi (kesh_perevirka.Mezhi)."""
+    mezhi = mezhi or kp.Mezhi('potochni_dani.py', VERSIIA)
     os.makedirs(cache, exist_ok=True)
     got = por = None
     if src in ('auto', 'dsa'):
@@ -98,15 +136,20 @@ def fresh(kind, cache, src='auto'):
             got = meta_dsa(kind)
         except Exception as e:
             if src == 'dsa':
-                sys.exit(f'Сайт ДСА не відповідає: {e}')
-            print('Сайт ДСА не відповідає — резервне джерело: data.gov.ua (може бути застарілим)', file=sys.stderr)
+                return _bez_dzherela(kind, cache, mezhi, f'сайт ДСА не відповідає ({str(e)[:80]})')
+            mezhi.uvaga('сайт ДСА не відповідає — резервне джерело: data.gov.ua (може бути застарілим)')
     if src == 'portal' or got is None:
-        got = meta_portal(kind)
+        try:
+            got = meta_portal(kind)
+        except Exception as e:
+            return _bez_dzherela(kind, cache, mezhi, f'data.gov.ua не відповідає ({str(e)[:80]})'
+                                 + ('' if src == 'portal' else '; сайт ДСА теж'))
     elif src == 'auto':
         try:
             por = meta_portal(kind)
         except Exception as e:
-            print(f'data.gov.ua не відповідає ({str(e)[:60]}) — звірку свіжості пропущено', file=sys.stderr)
+            mezhi.uvaga(f'data.gov.ua не відповідає ({str(e)[:60]}) — звірку свіжості пропущено')
+            mezhi.ne('чи не новіший набір на data.gov.ua — не перевірено (портал не відповів)')
         if por:
             (dd, dts), (pd, pts) = _vers(kind, got), _vers(kind, por)
             newer = (pd > dd) if (pd and dd and pd != dd) else bool(dts and pts and pts - dts > SVIZHIST_H * 3600)
@@ -115,19 +158,54 @@ def fresh(kind, cache, src='auto'):
                       f'{got[1]}, {got[4][:16]} UTC) — беру з порталу', file=sys.stderr)
                 got = por
     url, name, stamp_v, where = got[:4]
+    stamp_v = (stamp_v or '').strip() or None          # 1.5.0: порожня дата оновлення — версія невідома, а не ''
     path = os.path.join(cache, name)
-    stamp = path + '.stamp'
-    if not (os.path.exists(path) and os.path.exists(stamp) and open(stamp).read() == stamp_v):
-        for f in os.listdir(cache):
-            if f.startswith('stan-rozglyadu' if kind == 'stan' else 'spisok'):
-                os.remove(os.path.join(cache, f))
-        t = time.time()
-        subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '1800', '-o', path, url], check=True)
-        open(stamp, 'w').write(stamp_v)
-        print(f'[{kind}] завантажено {name} з {where} за {time.time() - t:.0f} с (набір оновлено {stamp_v[:16]})', file=sys.stderr)
-    else:
+    vyd = _vyd(name)
+    stan, info, prychyna = kp.stan_keshu(path, vyd, stamp_v, STOVPTSI[kind])
+    if stan == kp.ZBIGAIETSIA:
         print(f'[{kind}] кеш {name} з {where} (набір оновлено {stamp_v[:16]})', file=sys.stderr)
-    return path, name, stamp_v + (f' ({where})' if where != 'data.gov.ua' else '')
+        mezhi.fail(path, kp.ZBIGAIETSIA, where, stamp_v)
+    else:
+        if stan == 'пошкоджений':
+            mezhi.uvaga(f'кеш {name} непридатний ({prychyna}) — завантажую наново')
+        tmp = f'{path}.{os.getpid()}.part'
+        t = time.time()
+        try:
+            subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '1800', '-o', tmp, url], check=True)
+            kp.pryiniaty(tmp, path, vyd, versiia=stamp_v, dzherelo=f'{where}: {url}', stovptsi=STOVPTSI[kind],
+                         skrypt=f'potochni_dani.py {VERSIIA}')
+        except (subprocess.CalledProcessError, kp.PomylkaKeshu, OSError) as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return _bez_dzherela(kind, cache, mezhi, f'{name} з {where} не завантажено ({str(e)[:120]})')
+        for f in os.listdir(cache):                   # 1.5.0: старі копії — лише ПІСЛЯ успішної заміни
+            if f.startswith(PREFIKS[kind]) and not f.startswith(name) and not f.endswith('.part'):
+                try:
+                    os.remove(os.path.join(cache, f))
+                except OSError:
+                    pass
+        print(f'[{kind}] завантажено {name} з {where} за {time.time() - t:.0f} с '
+              f'(набір оновлено {stamp_v[:16] if stamp_v else "— дата невідома"})', file=sys.stderr)
+        if stamp_v:
+            mezhi.fail(path, kp.ZAVANTAZHENO, where, stamp_v)
+        else:
+            mezhi.fail(path, kp.NEVIDOMA, where, None, 'джерело не повідомило дати оновлення набору; файл завантажено щойно')
+    mezhi.perevireno(f'{name} з {where}, набір оновлено {stamp_v[:16] if stamp_v else "— невідомо"}')
+    return path, name, (stamp_v or 'дата невідома') + (f' ({where})' if where != 'data.gov.ua' else '')
+
+
+def _bez_dzherela(kind, cache, mezhi, prychyna):
+    """1.5.0: нову версію не отримано — остання справна копія з позначкою віку або зупинка."""
+    stara = _ostannia_spravna(kind, cache)
+    if not stara:
+        sys.exit(f'[{kind}] {prychyna}; справної копії в кеші {cache} немає — даних немає.')
+    info = kp.prochytaty_versiiu(stara) or {}
+    mezhi.uvaga(f'{prychyna}. Використано останню справну копію {os.path.basename(stara)} '
+                f'(набір оновлено {info.get("versiia") or "— невідомо"}; {kp.vik(stara)})')
+    mezhi.fail(stara, kp.ZASTARILA, info.get('dzherelo', ''), info.get('versiia'), prychyna)
+    return stara, os.path.basename(stara), f'{info.get("versiia") or "дата невідома"} (застаріла копія)'
 
 
 def rows(path):
@@ -165,7 +243,10 @@ def main():
     a = ap.parse_args()
     if not (a.case or a.court or a.judge):
         sys.exit('Задайте --case, --court або --judge.')
-    path, name, stamp = fresh(a.kind, a.cache, a.dzherelo)
+    mezhi = kp.Mezhi('potochni_dani.py', VERSIIA, a.kind)
+    mezhi.zapyt(nabir=a.kind, case=a.case, court=a.court, judge=a.judge, vid=a.dfrom, do=a.dto)
+    path, name, stamp = fresh(a.kind, a.cache, a.dzherelo, mezhi)
+    mezhi.ne(OKHOPLENNIA[a.kind])
     cases = set(a.case.split(',')) if a.case else None
     ck, jk, nk, dk = ('court_name', 'judge', 'case_number', 'stage_date') if a.kind == 'stan' else ('court_name', 'judges', 'case', 'date')
     out = []; t = time.time()
@@ -178,7 +259,11 @@ def main():
         if a.dto and d > a.dto: continue
         out.append(x)
     out.sort(key=lambda x: (iso(x.get(dk, '')), x.get(dk, '')))
-    print(f'Знайдено {len(out)} записів за {time.time() - t:.0f} с. Джерело: {name}, набір оновлено {stamp[:10]}{stamp[19:] if len(stamp) > 19 else ""}', file=sys.stderr)
+    print(f'Знайдено {len(out)} записів за {time.time() - t:.0f} с. Джерело: {name}, набір оновлено {stamp}', file=sys.stderr)
+    mezhi.perevireno(f'записів, що відповідають умовам: {len(out)}')
+    if a.out:                                          # 1.5.0: підсумок — і за 0 знайдених
+        mezhi.zapysaty(a.out, znaideno=len(out), dzherelo=name, nabir_onovleno=stamp)
+    print(mezhi.tekst(), file=sys.stderr)
     if not out:
         return
     cols = list(out[0].keys())
