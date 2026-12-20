@@ -121,7 +121,7 @@
    "statusy_nazva": "statusy_1_36_N1_N13",
    "vykliuchyty_testy": {"test_judex.": "виклики Judex (cjeu-cellar tests/test_judex.py) — рецензія раунду 3, § 5 п. 4; перевірка — у чаті «! Judex»", "Pokhodzhennia31": "вихід для Judex (№ 31) — рецензія раунду 3, § 5 п. 4; незалежне підтвердження — у чаті «! Judex»"},
    "kontrol_bez": {"31": "вихід для Judex (cjeu-cellar judex.py) — рецензія раунду 3, § 5 п. 4; перевірка — у чаті «! Judex»"},
-   "testy_audytora": {"arkhiv": "Praktyka_R3_fixes.zip", "sha256": "698c38f3b77d460c331e6c055e8fbaa41005d75731ec22ec0f7d9f13e21a45b0", "faily": ["Praktyka_R3_tests.py", "extra.py", "test_matrix.py"]},
+   "testy_audytora": {"arkhiv": "Praktyka_R3_fixes.zip", "sha256": "698c38f3b77d460c331e6c055e8fbaa41005d75731ec22ec0f7d9f13e21a45b0", "faily": ["Praktyka_R3_tests.py", "extra.py", "test_matrix.py"], "ochikuvani_vidminnosti": {"R3.test_N2_run": "межу run іншого формату склеюємо, лише якщо склеєне слово є в тексті документа (рішення R3-1 за звіркою 168 справжніх DOCX ВП ВС: варіант тесту склеював ≈ 50 тис. пар слів у 153 файлах); адаптований тест — AudytRaund3 у tests/test_praktyka.py sdi-tools, еталон — vpvs_docx_zvirka.py"}},
    "zvirka_kopii": true,
    "sdi_tools_dodatkovo": ["audyt_praktyka_statusy_r4.json", "vpvs_docx_zvirka.py"],
    "dokumenty_dodatkovo": ["Аудит_практики_раунд_3_рецензія", "Аудит_практики_раунд_3_рішення_і_план"],

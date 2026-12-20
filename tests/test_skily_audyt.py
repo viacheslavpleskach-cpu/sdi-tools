@@ -445,6 +445,23 @@ class TestRaund4(unittest.TestCase):
         self.assertEqual(S.rozibraty_unittest(vyvid),
                          {"R3.test_a": "OK", "R3.test_b": "FAIL", "R3.test_c": "ERROR", "R3.test_d": "пропущено"})
 
+    def test_ochikuvani_vidminnosti(self):
+        # 1.8.1 (реєстр пропозицій № 249): відома за задумом невдача тесту аудитора — не нестача пакета й не код 1;
+        # нова невдача іншого тесту і «очікувана» відмінність, що зникла, — видно в «чого бракує»
+        och = {"R3.test_N2_run": "межа run іншого формату — лише якщо слово є в тексті; AudytRaund3"}
+        rez = S.otsinka_audytora({"R3.test_N1_date": "OK", "R3.test_N2_run": "FAIL"}, 1, och)
+        self.assertEqual(rez["nespodivani"], [])
+        self.assertEqual(rez["za_zadumom"], ["R3.test_N2_run"])
+        rez = S.otsinka_audytora({"R3.test_N1_date": "FAIL", "R3.test_N2_run": "FAIL"}, 1, och)
+        self.assertEqual(rez["nespodivani"], ["R3.test_N1_date"])
+        rez = S.otsinka_audytora({"R3.test_N1_date": "OK", "R3.test_N2_run": "OK"}, 0, och)
+        self.assertEqual(rez["znykly"], ["R3.test_N2_run"])
+        rez = S.otsinka_audytora({}, 1, och)                 # процес упав, тестів не розібрано
+        self.assertTrue(rez["nespodivani"])
+        t = S.tema_konfig(self.cfg, "praktyka_r4")
+        self.assertIn("R3.test_N2_run", t["testy_audytora"]["ochikuvani_vidminnosti"])
+        self.assertIn("AudytRaund3", t["testy_audytora"]["ochikuvani_vidminnosti"]["R3.test_N2_run"])
+
     def test_protokol_peredachi(self):
         with tempfile.TemporaryDirectory() as d:
             z = pathlib.Path(d) / "Audyt_X_2026-12-20.zip"

@@ -36,6 +36,9 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 самим фільтром проти цього; zvirka_kopii — копії скриптів у 02_skily/*/scripts проти джерел у 03_kod (SHA-256, версії)
 → {ZVIRKA_KOPII}, 05_kontrolni_zapusky/zvirka_kopii.*; протокол передачі поза архівом: <архів>.sha256 і
 <назва>_<дата>_protokol_peredachi.md (SHA-256 кінцевого ZIP, кількість файлів, входи й підсумки перевірок).
+1.8.1 (20.12.2026; реєстр пропозицій № 249): testy_audytora.ochikuvani_vidminnosti — {тест: причина} відомих за задумом
+невдач тестів аудитора: у таблиці — «відмінність за задумом» з причиною, у «чого бракує» й коді виходу не враховуються;
+нова невдача, падіння процесу без розібраних тестів і «очікувана» відмінність, що зникла (тест пройшов), — видно.
 
 Запуск (з будь-якої теки, окрім теки скрипта; спершу — скіл «sdi-tools», get.sh):
   python3 -I <sdi-tools>/skily_audyt.py zibraty --tema edrsr|praktyka|vsi --out /home/claude/audyt \
@@ -88,7 +91,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.8"
+VERSIIA = "1.8.1"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -688,6 +691,18 @@ def rozibraty_unittest(vyvid):
     return rez
 
 
+def otsinka_audytora(testy, kod, ochikuvani):
+    """1.8.1: результат файла тестів аудитора на цьому пакеті → {nespodivani, za_zadumom, znykly}.
+    ochikuvani — {тест: причина}: відома за задумом невдача (не нестача пакета)."""
+    ochikuvani = ochikuvani or {}
+    if not testy:
+        return {"nespodivani": [f"процес: код {kod}, тестів не розібрано"] if kod else [], "za_zadumom": [], "znykly": []}
+    ne_ok = [n for n, st in testy.items() if st not in ("OK", "пропущено")]
+    return {"nespodivani": [n for n in ne_ok if n not in ochikuvani],
+            "za_zadumom": [n for n in ne_ok if n in ochikuvani],
+            "znykly": [n for n in ochikuvani if testy.get(n) == "OK"]}
+
+
 def testy_audytora(opys, dodatok, do_zip, P, K, nenul):
     """1.8: тести з додатка аудитора (ZIP; SHA-256 звіряється з конфігом) на пакеті попереднього раунду («до») і на цьому
     («після»); кожен файл: python3 -B -E -s <файл> <корінь пакета>, мережу закрито, HOME і кеші тимчасові, корінь — копія.
@@ -704,6 +719,7 @@ def testy_audytora(opys, dodatok, do_zip, P, K, nenul):
     zh = K / "testy_audytora"
     zh.mkdir(exist_ok=True)
     rez = {"dodatok": pathlib.Path(dodatok).name, "sha256": h, "faily": {}}
+    rozibrano = {}
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
         dod = t / "dodatok"
@@ -738,25 +754,37 @@ def testy_audytora(opys, dodatok, do_zip, P, K, nenul):
                 vyvid = ((r.stdout or "") + (r.stderr or "")).replace(str(t), "<тимч>")
                 (zh / f"{pathlib.Path(f).stem}_{'do' if etap == 'до' else 'pislia'}.txt").write_text(vyvid, encoding="utf-8")
                 testy = rozibraty_unittest(vyvid)
+                if etap == "після":
+                    rozibrano[f] = bool(testy) or r.returncode == 0
                 if not testy:     # не unittest (test_matrix.py): за кодом виходу й останнім рядком
                     ost = [x for x in vyvid.strip().splitlines() if x.strip()][-1:] or [""]
                     testy = {f: "OK" if r.returncode == 0 else f"код {r.returncode}: {ost[0][:120]}"}
                 rez["faily"][f][etap] = {"kod": r.returncode, "testy": testy}
-    (K / "testy_audytora.json").write_text(json.dumps(rez, ensure_ascii=False, indent=1), encoding="utf-8")
     ryadky = ["| Файл | Тест | До (попередній пакет) | Після (цей пакет) |", "|---|---|---|---|"]
     pidsumok = []
     for f, etapy in rez["faily"].items():
         imena = list(dict.fromkeys(list(etapy.get("до", {}).get("testy", {})) + list(etapy.get("після", {}).get("testy", {}))))
+        och = opys.get("ochikuvani_vidminnosti", {})
         for n in imena:
-            ryadky.append(f"| `{f}` | {n} | {etapy.get('до', {}).get('testy', {}).get(n, '—')} | "
-                          f"{etapy.get('після', {}).get('testy', {}).get(n, '—')} |")
+            pis_st = etapy.get('після', {}).get('testy', {}).get(n, '—')
+            if n in och and pis_st not in ("OK", "—"):
+                pis_st = f"{pis_st} — відмінність за задумом: {och[n]}"
+            ryadky.append(f"| `{f}` | {n} | {etapy.get('до', {}).get('testy', {}).get(n, '—')} | {pis_st} |")
         for etap in ("до", "після"):
             if etap in etapy:
                 tt = list(etapy[etap]["testy"].values())
                 pidsumok.append(f"`{f}`, {etap}: OK {tt.count('OK')} з {len(tt)} (код {etapy[etap]['kod']})")
         pis = etapy.get("після", {})
-        if pis and pis.get("kod"):
-            nenul.append(f"тести аудитора `{f}` на цьому пакеті: код {pis['kod']} — див. testy_audytora.md")
+        if pis:
+            o = otsinka_audytora(pis.get("testy", {}) if rozibrano.get(f) else {}, pis.get("kod"), opys.get("ochikuvani_vidminnosti"))
+            pis["otsinka"] = o
+            if o["nespodivani"]:
+                nenul.append(f"тести аудитора `{f}` на цьому пакеті: не пройшли {', '.join(o['nespodivani'])} — див. testy_audytora.md")
+            if o["znykly"]:
+                nenul.append(f"тести аудитора `{f}`: очікувана відмінність не підтвердилася (тест пройшов) — {', '.join(o['znykly'])}")
+            if o["za_zadumom"]:
+                pidsumok.append(f"`{f}`, після: відмінність за задумом — {', '.join(o['za_zadumom'])}")
+    (K / "testy_audytora.json").write_text(json.dumps(rez, ensure_ascii=False, indent=1), encoding="utf-8")
     print("  тести аудитора: " + "; ".join(pidsumok))
     return (f"Додаток аудитора `{rez['dodatok']}` (SHA-256 `{h}`), файли: {', '.join('`' + f + '`' for f in opys['faily'])}. "
             "Кожен файл — окремим процесом на копії пакета, без мережі; журнали — `05_kontrolni_zapusky/testy_audytora/`.\n\n"
@@ -1101,6 +1129,18 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
                 pidsumky[klych] = ", ".join(f"{k} {v}" for k, v in st.items())
             else:
                 pidsumky[klych] = ", ".join(f"{k} {v}" for k, v in d.get("usogo", {}).items()) + f"; dobre = {d.get('dobre')}"
+    ta = K / "testy_audytora.json"
+    if ta.is_file():
+        for f, etapy in json.loads(ta.read_text(encoding="utf-8")).get("faily", {}).items():
+            chastyny = []
+            for etap in ("до", "після"):
+                if etap in etapy:
+                    tt = list(etapy[etap]["testy"].values())
+                    chastyny.append(f"{etap} OK {tt.count('OK')} з {len(tt)}")
+            zz = etapy.get("після", {}).get("otsinka", {}).get("za_zadumom")
+            if zz:
+                chastyny.append("за задумом: " + ", ".join(zz))
+            pidsumky[f"тести аудитора {f}"] = "; ".join(chastyny)
     if pidsumky:
         dani["підсумки"] = pidsumky
     if vse_nemaie:
