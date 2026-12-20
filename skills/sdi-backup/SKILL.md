@@ -5,7 +5,7 @@ description: "Резервна копія проєкту СДІ і віднов�
 
 # Резервна копія проєкту «СДІ» (sdi-backup)
 
-Версія плагіна sdi-tools: 1.52.2 (20.12.2026).
+Версія плагіна sdi-tools: 1.53.0 (20.12.2026).
 
 Автор: В'ячеслав Плескач. Скрипти — `scripts/sdi_backup.py` (знімок, маніфест GitHub, bundle, перевірка, відновлення скіла й завдання), `scripts/nas_dzerkalo.py` (дзеркало на NAS), `scripts/nas_zvit.py` (щоденний звіт NAS у sdi-backup) і `scripts/dzerkalo_tsykl.sh` (їхній щоденний цикл у контейнері NAS), лише стандартна бібліотека Python, git і gh. Теку скіла названо в рядку «Base directory for this skill» — підставляй її замість `<тека скіла>`. Запуск — з `/home/claude`, через `python3 -I`, окремими командами. Формат проміжної теки — `python3 -I <тека скіла>/scripts/sdi_backup.py opys`.
 
@@ -42,17 +42,17 @@ B="<тека скіла>/scripts/sdi_backup.py"
 3. **Пам'ять.** `memory_list` (усі сторінки, без прев'ю) → `$S/pamiat_perelik.json`: `[{"path", "size", "updated"}]`.
 4. **Завдання.** `list_triggers` (усі сторінки, `include_completed` не ставити) → `$S/zavdannia.json`: кожен об'єкт як є, але без `derived_state.prompt`, з полем `"prompt_file": "zavdannia_prompty/<id>.txt"`.
 5. **План:** `python3 -I $B plan --znimok /home/claude/sdi-backup --pamiat-perelik $S/pamiat_perelik.json --zavdannia-perelik $S/zavdannia.json` — які файли пам'яті й промти завдань змінилися. Лише для них: `memory_read` (кілька шляхів одним викликом) → `$S/pamiat/<path без першого />`; промт з `list_triggers` → `$S/zavdannia_prompty/<id>.txt`. Решту скрипт візьме з попереднього знімка.
-6. **Переліки:** ListSkills → `$S/skily_perelik.json`, ListPlugins → `$S/plahiny_perelik.json`, ListConnectors → `$S/konektory.json`, `list_repos` (limit 200) → `$S/repozytorii.json`.
+6. **Переліки:** ListSkills → `$S/skily_perelik.json`, ListPlugins → `$S/plahiny_perelik.json`, ListConnectors → `$S/konektory.json`, `list_repos` (limit 200) → `$S/repozytorii.json`. Якщо `list_repos` у сесії немає (так у запланованому завданні) — `repozytorii.json` не створювати і рядка в `nedostupno.txt` не писати: перелік складе `github` зі звіту NAS (крок 3).
 7. Чого не вдалося отримати (інструмента немає в сесії, помилка) — рядком у `$S/nedostupno.txt`. Не обходити.
 
 Скіли користувача й плагін discovery скрипт бере сам із `~/.claude/skills/synced` і `~/.claude/plugins/synced` (скіли Anthropic і плагіни з репозиторіїв не копіює).
 
 ### Крок 3. Маніфест GitHub і знімок
 ```bash
-python3 -I $B github --out /home/claude/gh_manifest --repozytorii $S/repozytorii.json
+python3 -I $B github --out /home/claude/gh_manifest --repozytorii $S/repozytorii.json --nas-stan /home/claude/sdi-backup/nas/stan.json --poperednii /home/claude/sdi-backup
 python3 -I $B zibraty --znimok /home/claude/sdi-backup --staging $S --dokumenty /mnt/project --github /home/claude/gh_manifest
 ```
-`github` з кодом 1 — частина репозиторіїв без доступу до API: `zibraty` лишає для них маніфест попереднього знімка (рядок «неповно»), у звіті — їх перелік. Результат `zibraty`: кількості, `ZMINY.md` (що змінилося), рядки «неповно».
+`github` (sdi_backup.py 1.1.0+) бере перелік з `list_repos` (якщо файл є) і зі звіту NAS `nas/stan.json` — дзеркало щодня отримує через API власників усі репозиторії, зокрема не підключені до сесії; якщо обох немає — перелік попереднього знімка (рядок «увага»). Результат — `github/repozytorii.json` знімка з полем `dzherela`. Репозиторій, який є в NAS, але не підключений до сесії, дає «немає доступу» — його треба підключити до завдання (перестворенням завдання в чаті проєкту). `github` з кодом 1 — частина репозиторіїв без доступу до API: `zibraty` лишає для них маніфест попереднього знімка (рядок «неповно»), у звіті — їх перелік. Результат `zibraty`: кількості, `ZMINY.md` (що змінилося), рядки «неповно».
 
 ### Крок 4. Коміт, zip, Диск
 ```bash

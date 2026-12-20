@@ -179,6 +179,50 @@ class TestZnimok(Seredovyshche):
         self.assertEqual(sb.bezpechnyi_shliakh("/profile.md").as_posix(), "profile.md")
 
 
+class TestPerelikRepozytoriiv(unittest.TestCase):
+    """github: перелік без list_repos — зі звіту NAS; попередній знімок — лише якщо живих джерел немає (20.12.2026)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = pathlib.Path(self.tmp.name)
+        zapysaty(self.t / "sdi-backup" / "nas" / "stan.json", json.dumps({"chas": "2099-01-01T00:00:00+00:00", "dzerkalo": {
+            "head": {"o/A-Repo": "abc", "o/b": "def"}, "z_pomylkoiu": ["o/c"]}}))
+        zapysaty(self.t / "sdi-backup" / "github" / "repozytorii.json", json.dumps({"repos": [
+            {"full_name": "o/a-repo", "visibility": "private"}, {"full_name": "o/staryi", "visibility": "public"}]}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def arg(self, **kw):
+        import argparse
+        d = {"repozytorii": None, "repos": None, "nas_stan": None, "poperednii": None}
+        d.update(kw)
+        return argparse.Namespace(**d)
+
+    def test_bez_list_repos_z_nas(self):
+        perelik, uvaha = sb.zibraty_perelik(self.arg(repozytorii=str(self.t / "nema.json"),
+                                                     nas_stan=str(self.t / "sdi-backup" / "nas" / "stan.json"),
+                                                     poperednii=str(self.t / "sdi-backup")))
+        self.assertEqual(sorted(z["imia"] for z in perelik.values()), ["o/A-Repo", "o/b", "o/c"])
+        self.assertEqual(perelik["o/a-repo"]["visibility"], "private")  # видимість — з попереднього знімка
+        self.assertTrue(any("o/staryi" in u for u in uvaha))  # зниклий з живого переліку — попередження, не джерело
+
+    def test_list_repos_i_nas_bez_dubliv(self):
+        zapysaty(self.t / "lr.json", json.dumps({"repos": [{"full_name": "o/a-repo", "visibility": "private"},
+                                                           {"full_name": "o/novyi", "visibility": "private"}]}))
+        perelik, _ = sb.zibraty_perelik(self.arg(repozytorii=str(self.t / "lr.json"),
+                                                 nas_stan=str(self.t / "sdi-backup" / "nas" / "stan.json")))
+        self.assertEqual(len(perelik), 4)
+        self.assertEqual(perelik["o/a-repo"]["imia"], "o/A-Repo")  # написання власника — з NAS
+        self.assertEqual(perelik["o/a-repo"]["dzherela"], ["NAS", "list_repos"])
+
+    def test_lyshe_poperednii(self):
+        perelik, uvaha = sb.zibraty_perelik(self.arg(nas_stan=str(self.t / "nema" / "stan.json"),
+                                                     poperednii=str(self.t / "sdi-backup")))
+        self.assertEqual(sorted(perelik), ["o/a-repo", "o/staryi"])
+        self.assertTrue(any("попереднього знімка" in u for u in uvaha))
+
+
 class TestPozaZnimkom(Seredovyshche):
     def test_ruchne_i_nas_ne_v_sumakh(self):
         self.zibraty()

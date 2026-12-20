@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.0.2 (15.12.2026): SHA256SUMS і ZMINY — лише розділи знімка (без ruchne/ і nas/). Лише стандартна бібліотека Python, git і gh.
+Автор: В'ячеслав Плескач. Версія 1.1.0 (20.12.2026): `github` складає перелік репозиторіїв і без list_repos — зі звіту NAS
+(nas/stan.json — дзеркало бачить усі репозиторії власників) і, якщо інших джерел немає, з попереднього знімка.
+1.0.2 (15.12.2026): SHA256SUMS і ZMINY — лише розділи знімка (без ruchne/ і nas/). Лише стандартна бібліотека Python, git і gh.
 
 Що робить. Частину проєкту видно лише через інструменти Claude: інструкцію й документи проєкту,
 пам'ять, заплановані завдання, перелік скілів і плагінів. Claude складає їх у «проміжну теку»
@@ -15,7 +17,9 @@ README_ВІДНОВЛЕННЯ.md, MANIFEST.json, SHA256SUMS.txt і ZMINY.md (щ�
   plan                      які файли пам'яті й промти завдань треба вивантажити (решта — з попереднього знімка)
   rozibraty DUMP… --kudy D  дамп «=== шлях ===» (кілька файлів пам'яті чи промтів одним Write) → окремі файли
   github  --out DIR         маніфест репозиторіїв через gh api (видимість, HEAD, workflow і їх стан, назви
-                            секретів і змінних, Pages, rulesets, релізи з активами); копії .github/workflows
+                            секретів і змінних, Pages, rulesets, релізи з активами); копії .github/workflows;
+                            перелік — list_repos (--repozytorii) ∪ --repos ∪ звіт NAS (--nas-stan), а якщо всі
+                            порожні — попередній знімок (--poperednii); результат — <out>/repozytorii.json
   zibraty --znimok DIR      оновити знімок із проміжної теки, кешу скілів і маніфесту GitHub
   bundli  --out DIR         git bundle репозиторіїв не більших за --limit-mb (решта — рецепт відновлення)
   vydannia                  опублікувати bundle як реліз bundli-РРРР-ММ у sdi-backup і лишити останні N
@@ -41,7 +45,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSIIA = "1.0.2"
+VERSIIA = "1.1.0"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -127,7 +131,8 @@ zavdannia_prompty/<id>.txt  промт завдання дослівно (derive
 skily_perelik.json     вивід ListSkills (необов'язково)
 plahiny_perelik.json   вивід ListPlugins (необов'язково)
 konektory.json         вивід ListConnectors (необов'язково)
-repozytorii.json       вивід list_repos: {"repos": [{"full_name", "visibility", "pushed_at", …}]}
+repozytorii.json       вивід list_repos: {"repos": [{"full_name", "visibility", "pushed_at", …}]} — необов'язково:
+                       без нього `github --nas-stan …` бере перелік дзеркала NAS (рядок у nedostupno.txt не потрібен)
 nedostupno.txt         рядки «що не вдалося вивантажити — причина» (напр. «пам'ять — інструментів немає в сесії»)
 """
 
@@ -301,29 +306,105 @@ def manifest_repo(povna_nazva, out):
     return m
 
 
+def repozytorii_z_nas(shliakh):
+    """Імена репозиторіїв зі звіту NAS (sdi-backup nas/stan.json): дзеркало щодня бере перелік через API власників,
+    тож бачить і репозиторії, не підключені до сесії. Повертає (імена, час звіту) або ([], None)."""
+    s = chytaty_json(shliakh, {}) or {}
+    dz = s.get("dzerkalo") or {}
+    imena = set(dz.get("spysok") or []) | set((dz.get("head") or {}).keys()) | set(dz.get("z_pomylkoiu") or [])
+    return sorted(i for i in imena if "/" in i), s.get("chas")
+
+
+def imena_z_pereliku(dani):
+    spysok = dani.get("repos") if isinstance(dani, dict) else dani
+    return [(r["full_name"], r.get("visibility")) for r in (spysok or []) if isinstance(r, dict) and r.get("full_name")]
+
+
+def zibraty_perelik(a):
+    """Перелік репозиторіїв для маніфесту: {ім'я: {"dzherela": […], "visibility": …}} (без урахування регістру).
+    Порядок важить лише для написання імені: NAS і попередній знімок мають канонічне написання власника."""
+    perelik, poperedzhennia = {}, []
+
+    def dodaty(imia, dzherelo, vydymist=None):
+        kliuch = imia.lower()
+        zapys = perelik.setdefault(kliuch, {"imia": imia, "dzherela": [], "visibility": None})
+        if dzherelo not in zapys["dzherela"]:
+            zapys["dzherela"].append(dzherelo)
+        zapys["visibility"] = zapys["visibility"] or vydymist
+
+    if a.nas_stan:
+        if pathlib.Path(a.nas_stan).exists():
+            imena, chas = repozytorii_z_nas(a.nas_stan)
+            for i in imena:
+                dodaty(i, "NAS")
+            if not imena:
+                poperedzhennia.append(f"у {a.nas_stan} немає переліку дзеркала")
+            elif chas:
+                try:
+                    vik = (datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(chas.replace("Z", "+00:00"))).days
+                except ValueError:
+                    vik = None
+                if vik is not None and vik > 3:
+                    poperedzhennia.append(f"звіт NAS давній ({chas[:10]}, {vik} дн.) — нові репозиторії могли не потрапити")
+        else:
+            poperedzhennia.append(f"немає {a.nas_stan} — звіту NAS у знімку ще немає")
+    if a.repozytorii:
+        if pathlib.Path(a.repozytorii).exists():
+            for i, v in imena_z_pereliku(chytaty_json(a.repozytorii, {})):
+                dodaty(i, "list_repos", v)
+        else:
+            print(f"Немає {a.repozytorii} (list_repos у сесії немає) — перелік з інших джерел")
+    for i in [r.strip() for r in (a.repos or "").split(",") if r.strip()]:
+        dodaty(i, "--repos")
+    poperednii = []
+    if a.poperednii:
+        poperednii = imena_z_pereliku(chytaty_json(pathlib.Path(a.poperednii) / "github" / "repozytorii.json", {}))
+    if perelik:
+        vidomi = {z["imia"].lower() for z in perelik.values()}
+        for i, v in poperednii:  # лише видимість; імена з попереднього знімка — не джерело, коли є живі
+            if i.lower() in perelik:
+                perelik[i.lower()]["visibility"] = perelik[i.lower()]["visibility"] or v
+        znykli = sorted(i for i, _ in poperednii if i.lower() not in vidomi)
+        if znykli and any("NAS" in z["dzherela"] for z in perelik.values()):
+            poperedzhennia.append("є в попередньому знімку, але немає в живому переліку: " + ", ".join(znykli))
+    else:
+        for i, v in poperednii:
+            dodaty(i, "попередній знімок", v)
+        if poperednii:
+            poperedzhennia.append("живого переліку немає (ні list_repos, ні звіту NAS) — узято перелік попереднього знімка")
+    return perelik, poperedzhennia
+
+
 def cmd_github(a):
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    repos = []
-    if a.repozytorii:
-        dani = chytaty_json(a.repozytorii, {})
-        repos = [r["full_name"] for r in (dani.get("repos") if isinstance(dani, dict) else dani)]
-    if a.repos:
-        repos += [r.strip() for r in a.repos.split(",") if r.strip()]
-    repos = sorted(set(repos))
-    if not repos:
-        pomylka("не задано репозиторіїв (--repozytorii staging/repozytorii.json або --repos owner/repo,…)")
-    zvit = {"zibrano": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "repozytorii": {}}
-    bez_dostupu = []
-    for r in repos:
+    perelik, poperedzhennia = zibraty_perelik(a)
+    if not perelik:
+        pomylka("не задано репозиторіїв (--repozytorii staging/repozytorii.json, --nas-stan sdi-backup/nas/stan.json, "
+                "--poperednii <знімок> або --repos owner/repo,…)")
+    dzherela = {}
+    for z in perelik.values():
+        for d in z["dzherela"]:
+            dzherela[d] = dzherela.get(d, 0) + 1
+    print(f"Перелік: {len(perelik)} репозиторіїв (" + ", ".join(f"{d} — {n}" for d, n in sorted(dzherela.items())) + ")")
+    for p in poperedzhennia:
+        print("  увага: " + p)
+    zvit = {"zibrano": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "repozytorii": {},
+            "perelik": {"dzherela": dzherela, "poperedzhennia": poperedzhennia}}
+    bez_dostupu, spysok = [], []
+    for z in sorted(perelik.values(), key=lambda z: z["imia"].lower()):
+        r = z["imia"]
         m = manifest_repo(r, out)
         if "info" not in m:
             bez_dostupu.append(r)
         pysaty_json(out / r.replace("/", "__") / "manifest.json", m)
         zvit["repozytorii"][r] = {"dostup": "info" in m, "pomylky": sorted((m.get("pomylky") or {}).keys()),
-                                  "nedostupno_v_sesii": m.get("nedostupno_v_sesii", [])}
+                                  "nedostupno_v_sesii": m.get("nedostupno_v_sesii", []), "dzherela": z["dzherela"]}
+        info = m.get("info") or {}
+        spysok.append({"full_name": r, "visibility": info.get("visibility") or z["visibility"], "dzherela": z["dzherela"]})
         print(f"{r}: {'гаразд' if 'info' in m and not m.get('pomylky') else ('частково: ' + ', '.join(m['pomylky']) if 'info' in m else 'немає доступу')}")
     pysaty_json(out / "_zvit.json", zvit)
+    pysaty_json(out / "repozytorii.json", {"repos": spysok})
     if bez_dostupu:
         print("Без доступу (не підключено до сесії з правом запису — gh api відповідає 403):", ", ".join(bez_dostupu))
     return 1 if bez_dostupu else 0
@@ -520,7 +601,8 @@ def zibraty_infrastrukturu(znimok, staging, nedostupno):
         if (staging / nazva).exists():
             (znimok / "konektory").mkdir(parents=True, exist_ok=True)
             shutil.copyfile(staging / nazva, znimok / "konektory" / nazva)
-    if (staging / "repozytorii.json").exists():
+    # перелік, складений `github` (list_repos ∪ звіт NAS), вже лежить у github/; проміжний — лише без маніфесту
+    if (staging / "repozytorii.json").exists() and not (znimok / "github" / "repozytorii.json").exists():
         (znimok / "github").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(staging / "repozytorii.json", znimok / "github" / "repozytorii.json")
     # згадки тек і файлів Google Диска в усіх текстах знімка — щоб знати, які ресурси Диска потрібні
@@ -987,8 +1069,10 @@ def main(argv=None):
     x.add_argument("--sufiks", default="", help="додати до назви (напр. .txt для промтів)")
     x = sp.add_parser("github")
     x.add_argument("--out", required=True)
-    x.add_argument("--repozytorii", help="staging/repozytorii.json (вивід list_repos)")
+    x.add_argument("--repozytorii", help="staging/repozytorii.json (вивід list_repos); якщо файлу немає — не помилка")
     x.add_argument("--repos", help="owner/repo,owner/repo")
+    x.add_argument("--nas-stan", help="sdi-backup/nas/stan.json — перелік дзеркала NAS (усі репозиторії власників)")
+    x.add_argument("--poperednii", help="тека попереднього знімка: перелік, якщо інших джерел немає, і видимість")
     x = sp.add_parser("zibraty")
     x.add_argument("--znimok", required=True)
     x.add_argument("--staging", required=True)
