@@ -21,12 +21,16 @@
   indeks      індекс метаданих: --stan | --onovyty | --zibraty ТЕКА (збирання — GitHub Actions)
 
 Ввічливість: власний User-Agent, не більше 2 запитів на секунду, повтор на 429/5xx, кеш ~/.cache/hudoc.
-HUDOC віддає не більше 10 000 записів на запит — більші вибірки скрипт сам ділить за датами.
+HUDOC віддає не більше 10 000 записів на запит — більші вибірки скрипт сам ділить за датами (записи без дати —
+окремо, доба понад 10 000 — ще й за типом і мовою) і звіряє множину ID з лічильником HUDOC.
+0.7.0 (20.12.2026) — етап 3 аудиту практики: держава порушення (№ 15), переклад того самого акта (№ 16), вид
+перекладу (№ 17), дублі й позначки номерів пунктів, окремі думки (№ 18), повнота (№ 20), тезаурус, --limit, порожній
+кеш, стан виконання (№ 21), злитий і зіпсований номер (№ 36). Деталі — README.
 """
 import argparse, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.6.0"
+VERSIA = "0.7.0"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -104,19 +108,27 @@ def lichba(zq, baza=ECHR):
     return d.get("resultcount", 0)
 
 
-def _storinky(zq, polia, sort, limit, baza):
-    vse, start = [], 0
+def _storinky(zq, polia, sort, limit, baza, filtr=None, stan=None):
+    """Сторінки одного запиту (до MEZHA записів). З filtr — повертає лише прийняті записи, а limit рахує саме їх
+    (раніше limit обрізав видачу HUDOC до точного фільтра, і відкинутий перший кандидат давав нуль — № 21)."""
+    vse, start, vsogo = [], 0, None
     while True:
-        dov = 500 if limit is None else min(500, limit - len(vse))
+        dov = 500 if (limit is None or filtr is not None) else min(500, limit - len(vse))
         dov = min(dov, MEZHA - start)
         if dov <= 0:
             break
         d = zapyt(f"{baza}/app/query/results?query={q(zq)}&select={polia}&sort={q(sort)}&start={start}&length={dov}")
         porcia = [x["columns"] for x in d.get("results", [])]
-        vse += porcia
+        vsogo = d.get("resultcount", 0)
         start += len(porcia)
-        if not porcia or start >= d.get("resultcount", 0):
+        vse += porcia if filtr is None else [r for r in porcia if filtr(r)]
+        if filtr is not None and limit is not None and len(vse) >= limit:
+            vse = vse[:limit]
             break
+        if not porcia or start >= vsogo:
+            break
+    if stan is not None:
+        stan.update(perehlianuto=start, vsogo=vsogo)
     return vse
 
 
@@ -124,15 +136,51 @@ def _iso(d):
     return d.strftime("%Y-%m-%dT%H:%M:%S.0Z")
 
 
+ROZDIL_POLIA = {ECHR: ["doctype", "languageisocode"], EXEC: ["execdocumenttype", "execlanguage"]}
+
+
+def _znachennia_polia(zq, pole, baza):
+    d = zapyt(f"{baza}/app/query/refiners?query={q(zq)}&refiners={pole}(filter=1000)")
+    return [x["refinementname"] for x in d if x.get("refinementname")]
+
+
+def _rozdilyty(zq, n, baza, opys, polia, **dod):
+    """Частина понад MEZHA за одну добу ділиться за іншим полем (тип документа, мова); що не вдалося поділити —
+    «переповнення» (HUDOC віддасть лише MEZHA), а не мовчазна межа."""
+    if n <= MEZHA:
+        return [dict(zq=zq, n=n, opys=opys, **dod)]
+    if not polia:
+        log(f"УВАГА: {opys} — {n} записів, поділити далі не вдалося; HUDOC віддасть лише {MEZHA}")
+        return [dict(zq=zq, n=n, opys=opys, perepovnennia=True, **dod)]
+    pole, rez = polia[0], []
+    znach = _znachennia_polia(zq, pole, baza)
+    for v in znach:
+        zz = f'{zq} AND {pole}:"{v}"'
+        k = lichba(zz, baza)
+        if k:
+            rez += _rozdilyty(zz, k, baza, f"{opys}, {pole}={v}", polia[1:], **dod)
+    zal = f'{zq} AND NOT (' + " OR ".join(f'{pole}:"{v}"' for v in znach) + ")" if znach else None
+    nz = lichba(zal, baza) if zal else n
+    if nz:
+        rez += _rozdilyty(zal or zq, nz, baza, f"{opys}, {pole} — без значення чи інше", polia[1:] if zal else [], **dod)
+    return rez
+
+
 def chastyny_za_datamy(zq, baza):
-    """Ділить запит за датами на частини до MEZHA записів. Повертає [(запит, кількість)]."""
-    import datetime as dt
+    """Ділить запит на частини до MEZHA записів: за датами (півінтервали), окремо записи з датою до 1000 р. і записи
+    без дати (раніше вони не входили в жоден інтервал — № 20); доба понад MEZHA — ще й за іншим полем.
+    Повертає [{zq, n, opys, [bez_daty], [perepovnennia]}]."""
     pole = DATA_POLE[baza]
+    polia = ROZDIL_POLIA.get(baza, [])
     rez = []
     stari = f'{zq} AND {pole}<"1000-01-01T00:00:00.0Z"'
     n0 = lichba(stari, baza)
     if n0:
-        rez.append((stari, n0))
+        rez += _rozdilyty(stari, n0, baza, "дата до 1000 р.", polia)
+    bez = f'{zq} AND NOT ({pole}<"1000-01-01T00:00:00.0Z") AND NOT ({pole}>="1000-01-01T00:00:00.0Z")'
+    nb = lichba(bez, baza)
+    if nb:
+        rez += _rozdilyty(bez, nb, baza, "без дати", polia, bez_daty=True)
     cherha = [(dt.datetime(1000, 1, 1), dt.datetime(2100, 1, 1))]
     while cherha:
         a, b = cherha.pop(0)
@@ -141,9 +189,7 @@ def chastyny_za_datamy(zq, baza):
         if n == 0:
             continue
         if n <= MEZHA - 500 or (b - a).total_seconds() <= 86400:
-            if n > MEZHA:
-                log(f"УВАГА: за одну добу {a:%d.%m.%Y} — {n} записів, HUDOC віддасть лише {MEZHA}")
-            rez.append((zz, n))
+            rez += _rozdilyty(zz, n, baza, f"{a:%d.%m.%Y}–{b:%d.%m.%Y}", polia)
         else:
             s = a + (b - a) / 2
             s = s.replace(hour=0, minute=0, second=0, microsecond=0) if (b - a).days > 2 else s
@@ -151,25 +197,83 @@ def chastyny_za_datamy(zq, baza):
     return rez
 
 
-def rezultaty(zq, polia, sort="kpdate Descending", limit=None, baza=ECHR):
-    """Усі записи за запитом; понад 10 000 — частинами за датами, без дублів."""
+def zbir_chastyn(zq, polia, sort, baza, limit=None, filtr=None, obrobka=None, limit_chastyn=None):
+    """Усі записи за запитом частинами з обліком множин ID (№ 20): лічильники рядків можуть збігтися, коли одночасно
+    є дубль і пропуск, тому повнота — за кількістю унікальних ID проти лічильника HUDOC і за кожною частиною.
+    obrobka(rows) — записи частини передаються далі, а не накопичуються (збирання індексу).
+    Повертає (записи, звіт)."""
+    vsogo = lichba(zq, baza)
+    if vsogo <= MEZHA:
+        chastyny = [dict(zq=zq, n=vsogo, opys="увесь запит")]
+    else:
+        log(f"HUDOC: {vsogo} записів — понад {MEZHA}, ділю на частини…")
+        chastyny = chastyny_za_datamy(zq, baza)
+    if limit_chastyn:
+        chastyny = chastyny[-limit_chastyn:]
+    idp = ID_POLE[baza]
+    vse, bachyv, riadkiv, dubli, bez_daty, nepovni, zupyneno = [], set(), 0, 0, 0, [], False
+    for i, ch in enumerate(chastyny, 1):
+        rr = _storinky(ch["zq"], polia, sort, None, baza)
+        riadkiv += len(rr)
+        unik = {r.get(idp) for r in rr}
+        if len(unik) < ch["n"]:
+            nepovni.append({"chastyna": ch["opys"], "hudoc": ch["n"], "unikalnykh": len(unik)})
+        if ch.get("bez_daty"):
+            bez_daty += len(unik)
+        novi = []
+        for r in rr:
+            k = r.get(idp)
+            if k in bachyv:
+                dubli += 1
+                continue
+            bachyv.add(k)
+            if filtr is None or filtr(r):
+                novi.append(r)
+        if obrobka:
+            obrobka(novi)
+        else:
+            vse += novi
+        if len(chastyny) > 1 and (i % 10 == 0 or i == len(chastyny)):
+            log(f"  частина {i}/{len(chastyny)}, унікальних записів {len(bachyv)}")
+        if limit is not None and not obrobka and len(vse) >= limit:
+            zupyneno = i < len(chastyny)
+            vse = vse[:limit]
+            break
+    perepovn = [c["opys"] for c in chastyny if c.get("perepovnennia")]
+    zvit = {"hudoc": vsogo, "chastyn": len(chastyny), "riadkiv": riadkiv, "unikalnykh": len(bachyv), "dubli": dubli,
+            "bez_daty": bez_daty, "perepovnennia": perepovn, "nepovni_chastyny": nepovni[:20],
+            "nepoiasneno": max(0, vsogo - len(bachyv)), "zupyneno": zupyneno}
+    zvit["povne"] = (not zupyneno and not limit_chastyn and len(bachyv) >= vsogo and not perepovn and not nepovni)
+    return vse, zvit
+
+
+def opys_nepovnoty(z):
+    return (f"отримано {z['unikalnykh']} унікальних ID з {z['hudoc']} за лічильником HUDOC; рядків {z['riadkiv']}, "
+            f"дублів {z['dubli']}, без дати {z['bez_daty']}, непояснено {z['nepoiasneno']}"
+            + (f"; частин із нестачею {len(z['nepovni_chastyny'])}" if z["nepovni_chastyny"] else "")
+            + (f"; переповнення: {', '.join(z['perepovnennia'])}" if z["perepovnennia"] else ""))
+
+
+def rezultaty(zq, polia, sort="kpdate Descending", limit=None, baza=ECHR, filtr=None, zvit=None):
+    """Записи за запитом; понад 10 000 — частинами (дати, записи без дати, інше поле) без дублів.
+    filtr — точна перевірка на нашому боці: limit рахує прийняті записи. Неповне охоплення — попередження за будь-якої
+    різниці (раніше — лише без limit і лише за кількістю рядків). Повертає (записи, лічильник HUDOC)."""
     if isinstance(polia, list):
         polia = ",".join(polia)
-    vsogo = lichba(zq, baza)
-    if vsogo <= MEZHA or (limit is not None and limit <= MEZHA):
-        return _storinky(zq, polia, sort, limit, baza), vsogo
-    log(f"HUDOC: {vsogo} записів — понад {MEZHA}, ділю за датами…")
-    vse, bachyv = [], set()
-    for zz, n in chastyny_za_datamy(zq, baza):
-        for r in _storinky(zz, polia, sort, None, baza):
-            k = r.get(ID_POLE[baza])
-            if k not in bachyv:
-                bachyv.add(k); vse.append(r)
-        if limit and len(vse) >= limit:
-            break
-    if not limit and len(vse) != vsogo:
-        log(f"УВАГА: отримано {len(vse)} з {vsogo} (різниця — документи без дати або змінені під час збирання)")
-    return vse, vsogo
+    z = None
+    if limit is not None:   # спершу — один упорядкований запит (до MEZHA записів), доки не набереться limit
+        stan = {}
+        rows = _storinky(zq, polia, sort, limit, baza, filtr=filtr, stan=stan)
+        vsogo, perehl = stan.get("vsogo") or 0, stan.get("perehlianuto", 0)
+        if len(rows) >= limit or perehl >= vsogo:
+            z = {"hudoc": vsogo, "perehlianuto": perehl, "zupyneno": perehl < vsogo, "povne": perehl >= vsogo}
+    if z is None:
+        rows, z = zbir_chastyn(zq, polia, sort, baza, limit=limit, filtr=filtr)
+        if not z["zupyneno"] and not z["povne"]:
+            log(f"УВАГА: неповне охоплення — {opys_nepovnoty(z)}.")
+    if zvit is not None:
+        zvit.update(z)
+    return rows, z["hudoc"]
 
 
 # ---------- індекс ----------
@@ -406,7 +510,17 @@ def filtry(a, sl):
     return f
 
 
+TEZ_PAKET = 60   # кодів тезауруса в одному запиті HUDOC
+
+
 def zapyt_hudoc(f, a):
+    """Перший запит (без поділу тезауруса на пакети) — для опису й лічильників."""
+    return zapyty_hudoc(f, a)[0]
+
+
+def zapyty_hudoc(f, a):
+    """Запити HUDOC за фільтрами; понад TEZ_PAKET кодів тезауруса — кількома запитами по TEZ_PAKET кодів (раніше коди
+    після 60-го відкидалися мовчки — № 21). Видачі зводить vybirka() без дублів."""
     ch = ["contentsitename:ECHR"]
     d = [f"doctype:{x}" for x in sorted(f.get("doctype", ()))] + (["languageisocode:UKR"] if f.get("ukr") else [])
     if d:
@@ -434,14 +548,17 @@ def zapyt_hudoc(f, a):
         ch.append(f'kpdate<="{f["do"]}T23:59:59.0Z"')
     if f["dumka"]:
         ch.append("separateopinion:TRUE")
-    if f["tez"]:
-        ch.append("(" + " OR ".join(f"kpthesaurus:{k}" for k in sorted(f["tez"])[:60]) + ")")
+    kinets = []
     for t in (getattr(a, "tekst", None) or []):
         t = t.strip()
-        ch.append(t if (t.startswith("(") or " OR " in t or " AND " in t) else f'"{t}"')
+        kinets.append(t if (t.startswith("(") or " OR " in t or " AND " in t) else f'"{t}"')
     if getattr(a, "zapyt", None):
-        ch.append(f"({a.zapyt})")
-    return " AND ".join(ch)
+        kinets.append(f"({a.zapyt})")
+    if not f["tez"]:
+        return [" AND ".join(ch + kinets)]
+    kody = sorted(f["tez"])
+    return [" AND ".join(ch + ["(" + " OR ".join(f"kpthesaurus:{k}" for k in kody[i:i + TEZ_PAKET]) + ")"] + kinets)
+            for i in range(0, len(kody), TEZ_PAKET)]
 
 
 def vidpovidaie(r, f):
@@ -509,9 +626,12 @@ def z_indeksu(f, db):
 
 
 def vybirka(a, sl, dzherelo="auto"):
-    """Повертає (записи, опис джерела)."""
+    """Повертає (записи, опис джерела). a._filtry — розібрані фільтри (для зведення порушень у cmd_meta)."""
     f = filtry(a, sl)
+    a._filtry = f
     povnotekst = bool(getattr(a, "tekst", None) or getattr(a, "zapyt", None))
+    zqs = zapyty_hudoc(f, a)
+    pakety = f" (тезаурус — {len(zqs)} запити по {TEZ_PAKET} кодів, зведено без дублів)" if len(zqs) > 1 else ""
     db = None
     if dzherelo != "api" and not povnotekst:
         db = onovyty_indeks(tykho=(dzherelo == "auto"))
@@ -524,11 +644,18 @@ def vybirka(a, sl, dzherelo="auto"):
         vik = vik_indeksu(m)
         if vik is not None and vik > STARYI_INDEKS:
             log(f"УВАГА: індекс старший за {STARYI_INDEKS} днів ({vik} дн.) — перевірте збірку «Збірка індексу HUDOC».")
+        nep = nepovnota_indeksu(m, "echr")
+        if nep:
+            log(f"УВАГА: {nep}")
+            opys += f"; {nep}"
         mx = m.get("max_createddate")
         if mx:  # документи, додані після збирання індексу
-            zq = zapyt_hudoc(f, a) + f' AND createddate>"{mx}"'
             try:
-                novi, _ = rezultaty(zq, POLIA_ECHR)
+                novi, bachyv_n = [], set()
+                for zq in zqs:
+                    for r in rezultaty(zq + f' AND createddate>"{mx}"', POLIA_ECHR)[0]:
+                        if r.get("itemid") not in bachyv_n:
+                            bachyv_n.add(r.get("itemid")); novi.append(r)
             except SystemExit as e:   # HUDOC недоступний — працюємо з індексом
                 log(f"УВАГА: HUDOC недоступний ({e}) — показано лише записи індексу; документи, додані в HUDOC "
                     f"після {mx[:10]}, не перевірено.")
@@ -542,13 +669,171 @@ def vybirka(a, sl, dzherelo="auto"):
         a._vsogo = len(rows)
         if getattr(a, "limit", None):
             rows = rows[:a.limit]
-        return rows, opys
-    zq = zapyt_hudoc(f, a)
-    rows, vsogo = rezultaty(zq, POLIA_ECHR, limit=getattr(a, "limit", None))
-    tochni = [r for r in rows if vidpovidaie(r, f)]
-    # з --limit точна кількість після фільтра невідома: HUDOC рахує за своїм (неточним) запитом
-    a._vsogo = len(tochni) if len(rows) >= vsogo else f"≤{vsogo} (за запитом HUDOC; точний фільтр — лише для отриманих)"
-    return tochni, f"HUDOC напряму: запит «{zq}»; HUDOC {vsogo}, отримано {len(rows)}, після точного фільтра {len(tochni)}"
+        return rows, opys + pakety
+    lim = getattr(a, "limit", None)
+    rows, bachyv, vsogo, zupyneno = [], set(), 0, False
+    for zq in zqs:
+        zv = {}
+        rr, vs = rezultaty(zq, POLIA_ECHR, limit=lim, filtr=lambda r: vidpovidaie(r, f), zvit=zv)
+        vsogo += vs
+        zupyneno = zupyneno or bool(zv.get("zupyneno"))
+        for r in rr:
+            if r.get("itemid") not in bachyv:
+                bachyv.add(r.get("itemid")); rows.append(r)
+    rows.sort(key=lambda r: r.get("kpdate") or "", reverse=True)
+    if lim:
+        rows = rows[:lim]
+    # з --limit перегляд міг зупинитися: точна кількість після фільтра тоді невідома
+    a._vsogo = (f"≥{len(rows)} (перегляд зупинено на --limit; HUDOC за запитом — {vsogo})" if zupyneno else len(rows))
+    return rows, (f"HUDOC напряму: запит «{zqs[0]}»{pakety}; HUDOC {vsogo}, після точного фільтра {len(rows)}"
+                  + ("; перегляд зупинено на --limit" if zupyneno else ""))
+
+
+def nepovnota_indeksu(m, tabl):
+    """Текст про неповне охоплення таблиці індексу або "" (з 0.7.0 — поле povne у meta.json; для старих випусків —
+    порівняння v_indeksi з лічильником HUDOC; непояснений залишок — неповнота за будь-якого відсотка, № 20)."""
+    z = (m.get("povnota") or {}).get(tabl) or {}
+    if not z:
+        return ""
+    if z.get("povne") is False or (z.get("povne") is None and z.get("v_indeksi", 0) < z.get("hudoc", 0)):
+        return (f"індекс {tabl} неповний: {z.get('v_indeksi', z.get('unikalnykh'))} з {z.get('hudoc')} за лічильником HUDOC "
+                f"(непояснено {z.get('nepoiasneno', max(0, z.get('hudoc', 0) - z.get('v_indeksi', 0)))})")
+    return ""
+
+
+# ---------- держава порушення в справах із кількома відповідачами (№ 15) ----------
+KRAINY = {  # назви держав у висновках HUDOC (англ. і франц.) → код; доповнюється словником Country Codes
+    "russia": "RUS", "russie": "RUS", "ukraine": "UKR", "republic of moldova": "MDA", "république de moldova": "MDA",
+    "moldova": "MDA", "georgia": "GEO", "géorgie": "GEO", "azerbaijan": "AZE", "azerbaïdjan": "AZE", "armenia": "ARM",
+    "arménie": "ARM", "greece": "GRC", "grèce": "GRC", "serbia": "SRB", "serbie": "SRB", "slovenia": "SVN",
+    "slovénie": "SVN", "italy": "ITA", "italie": "ITA", "belgium": "BEL", "belgique": "BEL", "monaco": "MCO",
+    "romania": "ROU", "roumanie": "ROU", "turkey": "TUR", "turquie": "TUR", "türkiye": "TUR", "hungary": "HUN",
+    "hongrie": "HUN", "cyprus": "CYP", "chypre": "CYP", "slovakia": "SVK", "slovaquie": "SVK", "poland": "POL",
+    "pologne": "POL", "croatia": "HRV", "croatie": "HRV", "bosnia and herzegovina": "BIH", "bosnie-herzégovine": "BIH",
+    "montenegro": "MNE", "monténégro": "MNE", "north macedonia": "MKD", "former yugoslav republic of macedonia": "MKD",
+    "ex-république yougoslave de macédoine": "MKD", "bulgaria": "BGR", "bulgarie": "BGR", "germany": "DEU",
+    "allemagne": "DEU", "france": "FRA", "united kingdom": "GBR", "royaume-uni": "GBR", "spain": "ESP", "espagne": "ESP",
+    "portugal": "PRT", "netherlands": "NLD", "pays-bas": "NLD", "austria": "AUT", "autriche": "AUT", "switzerland": "CHE",
+    "suisse": "CHE", "latvia": "LVA", "lettonie": "LVA", "lithuania": "LTU", "lituanie": "LTU", "estonia": "EST",
+    "estonie": "EST", "czech republic": "CZE", "république tchèque": "CZE", "malta": "MLT", "malte": "MLT",
+    "albania": "ALB", "albanie": "ALB", "luxembourg": "LUX", "liechtenstein": "LIE", "san marino": "SMR",
+    "saint-marin": "SMR", "andorra": "AND", "andorre": "AND", "iceland": "ISL", "islande": "ISL", "ireland": "IRL",
+    "irlande": "IRL", "norway": "NOR", "norvège": "NOR", "sweden": "SWE", "suède": "SWE", "finland": "FIN",
+    "finlande": "FIN", "denmark": "DNK", "danemark": "DNK",
+}
+
+
+def _kod_krainy(nazva, sl=None):
+    t = re.sub(r"^(the|la|le|l')\s+", "", (nazva or "").strip().lower())
+    t = re.sub(r"^the\s+", "", t)
+    if t in KRAINY:
+        return KRAINY[t]
+    for k, v in ((sl or {}).get("echr", {}).get("Country Codes", {}) or {}).items():
+        if re.sub(r"^the\s+", "", v.get("nazva", "").lower()) == t:
+            return k
+    return None
+
+
+def _verkhnii_riven(s, rozd=";"):
+    """Ділить рядок за rozd поза дужками."""
+    rez, gl, buf = [], 0, ""
+    for c in s or "":
+        if c == "(":
+            gl += 1
+        elif c == ")":
+            gl = max(0, gl - 1)
+        if c == rozd and gl == 0:
+            rez.append(buf); buf = ""
+        else:
+            buf += c
+    rez.append(buf)
+    return [x.strip() for x in rez if x.strip()]
+
+
+def _duzhky_verkhnioho_rivnia(seg):
+    rez, gl, poch = [], 0, None
+    for i, c in enumerate(seg):
+        if c == "(":
+            if gl == 0:
+                poch = i + 1
+            gl += 1
+        elif c == ")" and gl:
+            gl -= 1
+            if gl == 0 and poch is not None:
+                rez.append(seg[poch:i])
+    return rez
+
+
+def _statti_segmenta(seg):
+    tok = set()
+    t = seg
+    for m in re.finditer(r"(?i)article (\d+)(?: (?:para\.|§) ?(\d+))? (?:of|du) Protocol(?:e)? (?:No\.|n°) ?(\d+)", t):
+        tok.add(f"P{m.group(3)}-{m.group(1)}" + (f"-{m.group(2)}" if m.group(2) else ""))
+    t = re.sub(r"(?i)article \d+(?: (?:para\.|§) ?\d+)? (?:of|du) Protocol(?:e)? (?:No\.|n°) ?\d+", " ", t)
+    for m in re.finditer(r"(?i)\barticle (\d+[0-9a-z+\-]*)", t):
+        for x in m.group(1).split("+"):
+            if x:
+                tok.add(x.strip("-"))
+    return tok
+
+
+def derzhavy_porushennia(r, statti=None, sl=None):
+    """Держави, яким у висновках HUDOC приписано порушення статей statti (усіх, якщо None): (множина кодів,
+    чи є сегменти без визначеної держави). Одна держава-відповідач — порушення її; кілька — лише за назвою держави
+    в кінці сегмента «Violation of Article … (Russia)». Резолютивну частину не звіряє."""
+    resp = tokeny(r.get("respondent"))
+    rez, nevyzn = set(), False
+    for seg in _verkhnii_riven(r.get("conclusion") or ""):
+        if not re.match(r"(?i)violation (of|de)\b", seg):
+            continue
+        tok = _statti_segmenta(seg)
+        if statti and not any(zbih_statti(tok, x) for x in statti):
+            continue
+        d = {k for k in (_kod_krainy(x, sl) for x in _duzhky_verkhnioho_rivnia(seg)) if k} & resp
+        if d:
+            rez |= d
+        elif len(resp) == 1:
+            rez |= resp
+        else:
+            nevyzn = True
+    return rez, nevyzn
+
+
+def atrybutsiia_porushennia(r, derzhavy, statti, sl=None):
+    """«tak» — порушення статті приписано одній із derzhavy; «insha» — лише іншій державі-відповідачу;
+    «nevyznacheno» — у висновках держави не названо чи сегмента немає (у справі з кількома відповідачами)."""
+    rez, nevyzn = derzhavy_porushennia(r, statti, sl)
+    if rez & set(derzhavy):
+        return "tak"
+    if rez and not nevyzn:
+        return "insha"
+    if not rez and not nevyzn and len(tokeny(r.get("respondent"))) == 1:
+        return "tak"   # висновків немає, але метадані violation збіглися і відповідач один
+    return "nevyznacheno"
+
+
+def zvedennia_porushen(rows, f, sl=None):
+    """Для фільтрів --derzhava і --porushennia: які записи вибірки — порушення саме цієї держави (за метаданими)."""
+    z = {"tak": [], "insha": [], "nevyznacheno": []}
+    if not (f.get("derzhava") and f.get("por")):
+        return z
+    for r in rows:
+        z[atrybutsiia_porushennia(r, f["derzhava"], f["por"], sl)].append(r.get("itemid"))
+    return z
+
+
+def derzhava_porushennia_tekst(r, sl=None):
+    """Колонка реєстру: «UKR: 6, 6-1; RUS: P1-1» або «?: 6» (держава не визначена)."""
+    resp = tokeny(r.get("respondent"))
+    za = {}
+    for seg in _verkhnii_riven(r.get("conclusion") or ""):
+        if not re.match(r"(?i)violation (of|de)\b", seg):
+            continue
+        d = {k for k in (_kod_krainy(x, sl) for x in _duzhky_verkhnioho_rivnia(seg)) if k} & resp
+        d = d or (resp if len(resp) == 1 else {"?"})
+        for k in d:
+            za.setdefault(k, set()).update(_statti_segmenta(seg))
+    return "; ".join(f"{k}: {', '.join(sorted(v))}" for k, v in sorted(za.items()))
 
 
 def sklad_lyudskyi(r):
@@ -575,6 +860,7 @@ def riadok(r, sl):
         "porushennia": r.get("violation", ""),
         "neporushennia": r.get("nonviolation", ""),
         "vysnovky": r.get("conclusion", ""),
+        "derzhava_porushennia": derzhava_porushennia_tekst(r, sl),
         "tezaurus": rozshyfruvaty_tezaurus(r.get("kpthesaurus"), sl),
         "okrema_dumka": "так" if (r.get("separateopinion") or "").upper() == "TRUE" else "",
         "ecli": r.get("ecli", ""),
@@ -629,6 +915,16 @@ def cmd_meta(a):
     pokaz = f"знайдено {vsogo}, показано {len(rows)} (--limit {a.limit})" if (
         getattr(a, "limit", None) and vsogo != len(rows)) else f"знайдено {len(rows)}"
     log(f"Джерело: {opys}; {pokaz}; запитів до HUDOC {LICHYLNYK['zapyty']}")
+    f = getattr(a, "_filtry", {})
+    if f.get("derzhava") and f.get("por"):
+        z = zvedennia_porushen(rows, f, sl)
+        d, st = "/".join(sorted(f["derzhava"])), "/".join(f["por"])
+        log(f"Порушення ст. {st} — держава {d} (за висновками в метаданих HUDOC, резолютивні частини НЕ звірено): "
+            f"{len(z['tak'])}" + (f"; у справах із кількома відповідачами порушення приписано іншій державі — "
+                                  f"{len(z['insha'])} ({', '.join(z['insha'])}): у вибірці за участю {d} лишаються, "
+                                  f"у лічбу порушень {d} не входять" if z["insha"] else "")
+            + (f"; держава порушення не визначена — {len(z['nevyznacheno'])} ({', '.join(z['nevyznacheno'])}): "
+               f"звірити резолютивну частину" if z["nevyznacheno"] else "") + ".")
     riadky = [riadok(r, sl) for r in rows]
     if a.kolonky:
         kk = [k.strip() for k in a.kolonky.split(",") if k.strip()]
@@ -642,7 +938,11 @@ def cmd_meta(a):
 
 def cmd_lichylnyky(a):
     sl = slovnyky()
-    zq = zapyt_hudoc(filtry(a, sl), a)
+    zqs = zapyty_hudoc(filtry(a, sl), a)
+    if len(zqs) > 1:
+        raise SystemExit(f"Тезаурус дав понад {TEZ_PAKET} кодів: лічильники кількох запитів не зводяться без дублів — "
+                         "звузьте --tezaurus або порахуйте вибірку meta (--vyvid) за потрібною колонкою.")
+    zq = zqs[0]
     d = zapyt(f"{ECHR}/app/query/refiners?query={q(zq)}&refiners={a.pole}(filter=1000)")
     for x in d:
         print(f"{x['refinementname']}\t{x['refinementcount']}")
@@ -712,12 +1012,17 @@ class _Rozbir(html.parser.HTMLParser):
 
 
 def rozibraty(html_tekst):
-    """Абзаци -> пункти: {"n", "rozdil", "chastyna" (osnovna|dumka|dodatok), "tekst"}.
+    """Абзаци -> пункти: {"n", "rozdil", "chastyna" (osnovna|dumka|dodatok), "tekst"} і за потреби
+    "pozn" (позначки розбору: виправлений, відокремлений, продубльований номер, пропуск перед пунктом),
+    "n_dzherelo" (номер, як він стоїть у джерелі), "dumka_n" і "dumka" (порядковий номер і заголовок окремої думки).
     Номер пункту Суду приймається, лише якщо продовжує нумерацію (інакше це нумерація цитованого закону);
-    в окремих думках нумерація починається заново."""
+    в окремих думках нумерація починається заново. З 0.7.0 (№ 18, 36): повтор номера — два окремі записи-кандидати
+    з позначкою, а не злиття; виправлення номера — з позначкою; номер, злитий з кінцем попереднього пункту
+    («…).151. Фраза…»), відокремлюється з позначкою."""
     p = _Rozbir(); p.feed(html_tekst); p.close()
     punkty, shliakh, potochnyi = [], [(0, "Шапка")], None
     chastyna, ostannii, osn_bulo = "osnovna", 0, False
+    dumka_n, dumka_nazva = 0, ""
     # основний текст починається після формули «Delivers the following judgment…»; до неї — шапка і зміст
     pochatok = next((i for i, (v, t) in enumerate(p.abz) if v == "abz" and POCHATOK.search(t)), -1)
 
@@ -727,6 +1032,16 @@ def rozibraty(html_tekst):
     def zagolovok(riven, t):
         nonlocal shliakh
         shliakh = [x for x in shliakh if x[0] < riven] + [(riven, t)]
+
+    def zapys(n, tekst_, pozn=None, n_dzh=None):
+        z = {"n": n, "rozdil": nazva(), "chastyna": chastyna, "tekst": tekst_}
+        if chastyna == "dumka":
+            z["dumka_n"], z["dumka"] = dumka_n, dumka_nazva
+        if pozn:
+            z["pozn"] = list(pozn)
+        if n_dzh:
+            z["n_dzherelo"] = n_dzh
+        return z
 
     def nastupnyi_nomer(i_abz):
         """Номер найближчого наступного пункту, що продовжує нумерацію (або None)."""
@@ -740,6 +1055,7 @@ def rozibraty(html_tekst):
         if i_abz <= pochatok:
             punkty.append({"n": None, "rozdil": "Шапка", "chastyna": "osnovna", "tekst": t}); continue
         m = re.match(r"^(\d{1,4})\.\s+(.+)", t, re.S)
+        n_dzh = None
         if vyd == "abz" and ostannii and chastyna != "dumka":
             # номер пункту, зіпсований у джерелі: «216199.» (злитий з іншою нумерацією), «421.», «3O.», «l.»
             m_z = re.match(r"^(\d[\dOol]{0,6}|[Ool]\d{1,6})\.\s+(.+)", t, re.S)   # без «I.», «II.» — це римські цифри
@@ -751,6 +1067,7 @@ def rozibraty(html_tekst):
                         tok.isdigit() and tok != ochik and len(tok) <= len(ochik) + 3 and len(m_z.group(2)) > 80
                         and (tok.startswith(ochik) or tok.endswith(ochik))):
                     t = ochik + ". " + m_z.group(2)
+                    n_dzh = tok
                     m = re.match(r"^(\d{1,4})\.\s+(.+)", t, re.S)
         bez_kintsia = len(t) < 200 and not re.search(r"[.;:,”\"»)…—–-]$", t)
         # рядок переліку («(a) that …; and», «(i) to …») — частина пункту, а не заголовок
@@ -759,6 +1076,7 @@ def rozibraty(html_tekst):
         if vyd == "abz" and not m and len(t) < 200 and ZAGOLOVKY.match(t):
             if DUMKA.search(t) and osn_bulo:      # зміст на початку документа не перемикає на думки
                 chastyna, ostannii = "dumka", 0
+                dumka_n, dumka_nazva = dumka_n + 1, t
             elif DODATOK.match(t) and osn_bulo:
                 chastyna = "dodatok"
             zagolovok(0, t); potochnyi = None; continue
@@ -776,18 +1094,77 @@ def rozibraty(html_tekst):
         if vyd == "abz" and m:
             n = int(m.group(1))
             if ostannii < n <= ostannii + 3:  # продовження нумерації Суду (допускаємо пропуск до 2)
+                pozn = [f"номер у джерелі «{n_dzh}.» прочитано як {n}"] if n_dzh else []
+                if n > ostannii + 1:
+                    k, vidokr = ostannii + 1, False
+                    if (n == ostannii + 2 and potochnyi is not None and potochnyi["n"] == ostannii
+                            and potochnyi["chastyna"] == chastyna):
+                        # «…посиланнями).151. Фраза…» — номер злився з кінцем попереднього пункту
+                        zb = list(re.finditer(rf"(?<=[.)»”\]\"])\s*{k}\.\s+(?=\S)", potochnyi["tekst"]))
+                        if len(zb) == 1:
+                            dali = potochnyi["tekst"][zb[0].end():]
+                            potochnyi["tekst"] = potochnyi["tekst"][:zb[0].start()].rstrip()
+                            potochnyi.setdefault("pozn", []).append(
+                                f"кінець відокремлено: у джерелі номер «{k}.» стоїть усередині цього пункту")
+                            novyi = zapys(k, dali, [f"номер відокремлено: у джерелі «{k}.» злитий з кінцем § {ostannii} "
+                                                    "без розриву абзацу — межі звірити з оригіналом"])
+                            novyi["rozdil"] = potochnyi["rozdil"]
+                            punkty.append(novyi)
+                            vidokr = True
+                    if not vidokr:
+                        pozn.append("перед цим пунктом у джерелі немає № " + ", ".join(map(str, range(ostannii + 1, n))))
                 ostannii = n
                 osn_bulo = osn_bulo or chastyna == "osnovna"
-                potochnyi = {"n": n, "rozdil": nazva(), "chastyna": chastyna, "tekst": m.group(2)}
+                potochnyi = zapys(n, m.group(2), pozn, n_dzh)
+                punkty.append(potochnyi); continue
+            if n == ostannii and potochnyi is not None and potochnyi["n"] == n and potochnyi["chastyna"] == chastyna:
+                # повтор номера: два кандидати, а не злиття (цитата з тим самим номером чи помилка джерела)
+                dp = (f"дубль номера: у джерелі кілька абзаців № {n} — кожен лише кандидат, межі й автора "
+                      "звірити з оригіналом")
+                if dp not in potochnyi.get("pozn", []):
+                    potochnyi.setdefault("pozn", []).append(dp)
+                potochnyi = zapys(n, m.group(2), [dp])
                 punkty.append(potochnyi); continue
         if potochnyi is not None and potochnyi["rozdil"] == nazva():
             potochnyi["tekst"] += "\n" + t          # продовження пункту (цитата закону, перелік, таблиця)
         else:
-            punkty.append({"n": None, "rozdil": nazva(), "chastyna": chastyna, "tekst": t})
+            punkty.append(zapys(None, t))
     return punkty
 
 
-ROZBIR_VERSIA = 6  # змінюється, коли змінюється rozibraty(): кеш перерозбирається
+def punkty_dlia_tsytaty(p, nn, chastyna="osnovna", dumka_n=None):
+    """Тексти пунктів nn для цитати (збирач карток, порівняння мов): {n: текст} і перелік проблем. Пункт із дублем
+    номера не береться; виправлений чи відокремлений номер береться з проблемою «перевірити межі» (№ 18)."""
+    z, problemy = {}, []
+    zap = [y for y in p if y["n"] in nn and y["chastyna"] == chastyna
+           and (dumka_n is None or y.get("dumka_n") == dumka_n)]
+    for n in nn:
+        yy = [y for y in zap if y["n"] == n]
+        if not yy:
+            problemy.append(f"§ {n}: у тексті немає")
+            continue
+        if len(yy) > 1:
+            problemy.append(f"§ {n}: дубль номера в джерелі — межі пункту не визначено, пункт не взято")
+            continue
+        if yy[0].get("pozn"):
+            problemy.append(f"§ {n}: {'; '.join(yy[0]['pozn'])} — перевірити межі")
+        z[n] = yy[0]["tekst"]
+    return z, problemy
+
+
+def anomalii(p, chastyna="osnovna"):
+    """Позначки розбору: дублі, виправлені, відокремлені номери, пропуски (за частиною тексту)."""
+    zap = [y for y in p if y["n"] and y["chastyna"] == chastyna]
+    lich = {}
+    for y in zap:
+        lich[(y.get("dumka_n", 0), y["n"])] = lich.get((y.get("dumka_n", 0), y["n"]), 0) + 1
+    return {"dubli": sorted({n for (d, n), k in lich.items() if k > 1}),
+            "vypravleni": {y["n"]: y["n_dzherelo"] for y in zap if y.get("n_dzherelo")},
+            "vidokremleni": [y["n"] for y in zap if any(x.startswith("номер відокремлено") for x in y.get("pozn", []))],
+            "propusk_pered": [y["n"] for y in zap if any(x.startswith("перед цим пунктом") for x in y.get("pozn", []))]}
+
+
+ROZBIR_VERSIA = 7  # змінюється, коли змінюється rozibraty(): кеш перерозбирається
 
 
 def tekst(itemid, baza="ECHR"):
@@ -795,18 +1172,23 @@ def tekst(itemid, baza="ECHR"):
     fj = os.path.join(d, f"{itemid}.json"); fh = os.path.join(d, f"{itemid}.html.gz")
     if os.path.exists(fj):
         dani = json.load(open(fj, encoding="utf-8"))
-        if isinstance(dani, dict) and dani.get("v") == ROZBIR_VERSIA:
+        if isinstance(dani, dict) and dani.get("v") == ROZBIR_VERSIA and dani.get("punkty"):
             return dani["punkty"]
+    h = ""
     if os.path.exists(fh):
         h = gzip.open(fh, "rt", encoding="utf-8").read()
-    else:
-        h = zapyt(f"{ECHR}/app/conversion/docx/html/body?library={baza}&id={itemid}", tekst=True)
-        with gzip.open(fh, "wt", encoding="utf-8") as fo:
-            fo.write(h)
-    punkty = rozibraty(h)
+    if not h.strip():   # порожній кеш (розбір чи HTML) перевіряється заново, а не повертається мовчки (№ 21)
+        h = zapyt(f"{ECHR}/app/conversion/docx/html/body?library={baza}&id={itemid}", tekst=True) or ""
+        if h.strip():
+            tmp = fh + ".tmp"
+            with gzip.open(tmp, "wt", encoding="utf-8") as fo:
+                fo.write(h)
+            os.replace(tmp, fh)
+    punkty = rozibraty(h) if h.strip() else []
     if not punkty:
-        log(f"УВАГА: HUDOC не віддає текст {itemid} (порожня відповідь конвертера) — перевірити вручну: "
-            f"https://hudoc.echr.coe.int/eng?i={itemid}")
+        log(f"УВАГА: HUDOC не віддає текст {itemid} (порожня відповідь конвертера чи порожній розбір) — перевірити "
+            f"вручну: https://hudoc.echr.coe.int/eng?i={itemid}")
+        return punkty   # порожній розбір не кешується: наступний виклик перевірить HUDOC знову
     json.dump({"v": ROZBIR_VERSIA, "punkty": punkty}, open(fj, "w", encoding="utf-8"), ensure_ascii=False)
     return punkty
 
@@ -854,8 +1236,12 @@ def cmd_struktura(a):
         p = tekst(x)
         osn, prop, rozdily = struktura_dok(p)
         dumky = sorted({y["rozdil"].split(" > ")[0] for y in p if y["chastyna"] == "dumka"})
-        print(f"# {x}: пунктів основного тексту {len(osn)} (1–{max(osn) if osn else 0}); "
-              f"пропущені номери: {prop or 'немає'}; окремих думок: {len(dumky)}")
+        an = anomalii(p)
+        print(f"# {x}: пунктів основного тексту {len(set(osn))} різних номерів (записів {len(osn)}; "
+              f"1–{max(osn) if osn else 0}); пропущені номери: {prop or 'немає'}; окремих думок: {len(dumky)}")
+        print(f"  дублі номерів (кандидати, межі звірити): {an['dubli'] or 'немає'}; виправлені номери: "
+              f"{', '.join(f'§ {n} (у джерелі «{d}»)' for n, d in an['vypravleni'].items()) or 'немає'}; "
+              f"відокремлені від попереднього пункту: {an['vidokremleni'] or 'немає'}")
         for r, n in rozdily:
             print(f"  {r[:90]}  (з § {n})" if n else f"  {r[:90]}")
 
@@ -954,19 +1340,75 @@ def cmd_predmet(a):
 
 
 # ---------- переклади ----------
+REZUME_RX = re.compile(r"(?i)\b(?:legal\s+)?summary\b|résumé|резюме|короткий\s+виклад|стислий\s+виклад")
+VYTIAH_RX = re.compile(r"(?i)\bextracts?\b|\bвитяг")
+MINIUST = "переклад Мін'юсту / Офісу Уповноваженого"
+
+
 def klasyfikuvaty_pereklad(r):
-    nm = r.get("docname", "")
-    m = re.search(r"\[(.*?)\]\s*(.*)$", nm)
-    khvist = (m.group(2) if m else "").strip(" -")
-    rezume = bool(re.search(r"summary", (m.group(1) if m else "") + " " + khvist, re.I))
-    perekladach = re.sub(r"^(legal\s+)?summary\s+", "", khvist, flags=re.I)
-    perekladach = re.sub(r"^by\s+(the\s+)?", "", perekladach, flags=re.I).strip()
-    derzh = bool(re.search(r"Ministry of Justice of Ukraine|Agent before the European Court", khvist))
-    status = ("переклад Мін'юсту / Офісу Уповноваженого" if (derzh and not rezume)
-              else "резюме" if rezume else "інший переклад")
-    return {"itemid": r["itemid"], "data": (r.get("kpdate") or "")[:10], "vyd": "резюме" if rezume else "повний переклад",
-            "perekladach": perekladach or "не зазначено", "status": status,
+    """Вид документа за назвою HUDOC — окремо видавець, вид, повнота і підтвердження (№ 17, з 0.7.0).
+    «повний переклад» — лише за явною формою назви «[Ukrainian Translation]» (без слів «summary», «Резюме», «extracts»;
+    далі — нічого або «by …»); резюме — англійською чи українською; решта (немає дужок, інша мова в дужках,
+    нестандартний заголовок) — «невизначено». Видавець сам вид не визначає. Це підказка за назвою, а не перевірка:
+    титул, обсяг і потрібний пункт звіряють перед цитуванням."""
+    nm = r.get("docname", "") or ""
+    duzhky = list(re.finditer(r"\[\s*([^\[\]]*?)\s*\]", nm))
+    perekl = next((x for x in reversed(duzhky) if re.search(r"(?i)translation|переклад", x.group(1))), None)
+    khvist = re.sub(r"\s+", " ", nm[perekl.end():]).strip(" -") if perekl else ""
+    rezume = bool(REZUME_RX.search((perekl.group(1) if perekl else nm) + " " + khvist))
+    ukr = bool(perekl and re.fullmatch(r"(?i)ukrainian\s*translation", perekl.group(1)))
+    vydavets = re.sub(r"(?i)^(?:legal\s+)?summary\s+|^(?:резюме|короткий\s+виклад)\s+", "", khvist)
+    vydavets = re.sub(r"(?i)^by\s+(?:the\s+)?", "", vydavets).strip()
+    vydavets = re.sub(r"(?<=[A-Za-z])\d+$", "", vydavets).strip()
+    if rezume:
+        vyd = "резюме"
+    elif ukr and not VYTIAH_RX.search(nm) and (not khvist or re.match(r"(?i)by\s", khvist)):
+        vyd = "повний переклад"
+    else:
+        vyd = "невизначено"
+    derzh = bool(re.search(r"Ministry of Justice of Ukraine|Agent before the European Court", vydavets))
+    status = (MINIUST if vyd == "повний переклад" and derzh else "інший переклад" if vyd == "повний переклад"
+              else "резюме" if vyd == "резюме" else "невизначено — за назвою вид документа не встановлено")
+    return {"itemid": r["itemid"], "data": (r.get("kpdate") or "")[:10], "typ": r.get("doctype", "") or "",
+            "ecli": r.get("ecli", "") or "", "vyd": vyd, "perekladach": vydavets or "не зазначено", "status": status,
+            "povnota": "лише за назвою HUDOC: обсяг і потрібний пункт не перевірено" if vyd == "повний переклад" else "—",
             "nazva": nm, "url": f"https://hudoc.echr.coe.int/ukr?i={r['itemid']}"}
+
+
+PARY_TYPIV = {"HEJUD": "HJUDUKR", "HFJUD": "HJUDUKR", "HEDEC": "HDECUKR", "HFDEC": "HDECUKR",
+              "ADVPRO16OPENG": "ADVPRO16OPUKR", "ADVPRO16OPFRE": "ADVPRO16OPUKR"}
+PORIADOK_STATUSIV = {MINIUST: 0, "інший переклад": 1, "резюме": 2}
+
+
+def vybraty_pereklad(m, pp):
+    """Переклад того самого акта для оригіналу m (№ 16): за ECLI, а без нього — за датою і стадією (рішення / ухвала);
+    з кількох перекладів одного статусу чи за браку ознак вибору немає. → (переклад | None, пояснення, кандидати акта)."""
+    pp = [x for x in pp if x["itemid"] != m.get("itemid")]
+    ecli = (m.get("ecli") or "").upper()
+    data = (m.get("kpdate") or "")[:10]
+    typ = PARY_TYPIV.get(m.get("doctype") or "")
+    if ecli:
+        akt = [x for x in pp if (x.get("ecli") or "").upper() == ecli
+               or (not x.get("ecli") and data and typ and x["data"] == data and x.get("typ") == typ)]
+        akt = [x for x in akt if (not data or x["data"] == data) and (not typ or not x.get("typ") or x["typ"] == typ)]
+    elif data and typ:
+        akt = [x for x in pp if x["data"] == data and x.get("typ") == typ]
+    else:
+        return None, ("недостатньо ознак акта (немає ECLI, дати чи виду документа) — автоматичний вибір перекладу "
+                      "зупинено"), []
+    povni = [x for x in akt if x["vyd"] == "повний переклад"]
+    if not povni:
+        nev = [x["itemid"] for x in akt if x["vyd"] == "невизначено"]
+        return None, ("повного перекладу цього акта (той самий ECLI або дата й вид) немає"
+                      + (f"; є документи невизначеного виду {', '.join(nev)} — перевірити вручну" if nev else "")), akt
+    for st in (MINIUST, "інший переклад"):
+        k = [x for x in povni if x["status"] == st]
+        if len(k) == 1:
+            return k[0], "", akt
+        if len(k) > 1:
+            return None, (f"кілька документів зі статусом «{st}» того самого акта ({', '.join(x['itemid'] for x in k)}) — "
+                          "автоматичну пару не створено; оберіть переклад вручну (pereklad, struktura)"), akt
+    return None, "повного перекладу не обрано", akt
 
 
 def nazva_ukr(itemid):
@@ -995,7 +1437,11 @@ def nazva_ukr(itemid):
 
 
 def ukr_pereklady(appno=None, ecli=None):
+    """Українські документи справи (за ECLI чи № заяви). Відповідь HUDOC звіряється локально: той самий ECLI / заява,
+    мова UKR (№ 16). Якщо в індексі немає жодного повного перекладу (лише резюме чи нічого) — HUDOC перевіряється
+    напряму: переклад міг з'явитися після збирання індексу."""
     db = onovyty_indeks(tykho=True)
+    rows = []
     if db:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True); con.row_factory = sqlite3.Row
         if ecli:
@@ -1003,16 +1449,23 @@ def ukr_pereklady(appno=None, ecli=None):
         else:
             rows = [dict(r) for r in con.execute("SELECT * FROM echr WHERE languageisocode='UKR' AND appno LIKE ?", (f"%{appno}%",))]
         con.close()
-    else:
-        rows = []
-    if not rows:  # індексу немає або переклад доданий після збирання
+    if not any(klasyfikuvaty_pereklad(r)["vyd"] == "повний переклад" for r in rows):
         umova = f'ecli:"{ecli}"' if ecli else f'appno:"{appno}"'
-        rows, _ = rezultaty(f"contentsitename:ECHR AND languageisocode:UKR AND {umova}",
-                            "itemid,docname,doctype,appno,ecli,kpdate,createddate")
-    if appno and not ecli:
+        try:
+            api, _ = rezultaty(f"contentsitename:ECHR AND languageisocode:UKR AND {umova}",
+                               "itemid,docname,doctype,appno,ecli,kpdate,createddate,languageisocode")
+        except SystemExit as e:
+            log(f"УВАГА: HUDOC недоступний ({e}) — переклади, додані після збирання індексу, не перевірено.")
+            api = []
+        bachyv = {r["itemid"] for r in rows}
+        rows += [r for r in api if r.get("itemid") not in bachyv]
+    rows = [r for r in rows if (r.get("languageisocode") or "UKR").upper() == "UKR"]
+    if ecli:
+        rows = [r for r in rows if (r.get("ecli") or "").upper() == ecli.upper()]
+    elif appno:
         rows = [r for r in rows if appno in tokeny(r.get("appno"))]
-    poriadok = {"переклад Мін'юсту / Офісу Уповноваженого": 0, "інший переклад": 1, "резюме": 2}
-    return sorted((klasyfikuvaty_pereklad(r) for r in rows), key=lambda x: poriadok[x["status"]])
+    return sorted((klasyfikuvaty_pereklad(r) for r in rows),
+                  key=lambda x: (PORIADOK_STATUSIV.get(x["status"], 3), x["data"], x["itemid"]))
 
 
 def dodaty_nazvy(rez):
@@ -1028,7 +1481,8 @@ def metadani_dok(itemid):
         r = con.execute("SELECT * FROM echr WHERE itemid=?", (itemid,)).fetchone(); con.close()
         if r:
             return dict(r)
-    r, _ = rezultaty(f'contentsitename:ECHR AND itemid:"{itemid}"', POLIA_ECHR, limit=1)
+    r, _ = rezultaty(f'contentsitename:ECHR AND itemid:"{itemid}"', POLIA_ECHR, limit=5)
+    r = [x for x in r if x.get("itemid") == itemid]   # HUDOC шукає неточно: лише той самий itemid (№ 16)
     return r[0] if r else None
 
 
@@ -1037,7 +1491,9 @@ def cmd_pereklad(a):
     if re.match(r"^00\d-", x):
         m = metadani_dok(x)
         if not m: raise SystemExit("Документ не знайдено")
-        rez = ukr_pereklady(ecli=m["ecli"]) if m.get("ecli") else ukr_pereklady(appno=(m.get("appno") or "").split(";")[0])
+        rez = pereklady_aktu(m)
+        u, prychyna, akt = vybraty_pereklad(m, rez)
+        log(f"Переклад акта {x}: " + (f"{u['itemid']} ({u['status']})" if u else prychyna))
     else:
         rez = ukr_pereklady(appno=norm_zaiava(x))
     if not a.bez_nazv:
@@ -1045,41 +1501,90 @@ def cmd_pereklad(a):
     zapysaty(rez, a.vyvid, "Переклади")
 
 
+def pereklady_aktu(m):
+    """Кандидати перекладу для оригіналу: за ECLI, а якщо повного перекладу так не знайдено — і за № заяви
+    (переклад без ECLI); вибір того самого акта — vybraty_pereklad()."""
+    pp = ukr_pereklady(ecli=m["ecli"]) if m.get("ecli") else []
+    if not any(x["vyd"] == "повний переклад" for x in pp) and m.get("appno"):
+        bachyv = {x["itemid"] for x in pp}
+        pp += [x for x in ukr_pereklady(appno=(m.get("appno") or "").split(";")[0]) if x["itemid"] not in bachyv]
+    return pp
+
+
+def _pozn(y, prefiks="#   увага: "):
+    return f"\n{prefiks}{'; '.join(y['pozn'])}" if y.get("pozn") else ""
+
+
 def cmd_punkt(a):
     nomery = diapazon(a.punkty)
     chastyna = "dumka" if a.dumka else "osnovna"
     p = tekst(a.itemid)
-    ukr = {}
+    ukr_p = None
     if a.pereklad:
         m = metadani_dok(a.itemid)
-        if m:
-            pp = ukr_pereklady(ecli=m["ecli"]) if m.get("ecli") else ukr_pereklady(appno=(m.get("appno") or "").split(";")[0])
-            pp = [x for x in pp if x["status"] != "резюме" and x["itemid"] != a.itemid]
-            if pp:
-                u = pp[0]
-                ukr = {y["n"]: y for y in tekst(u["itemid"]) if y["n"] and y["chastyna"] == chastyna}
+        if not m:
+            print(f"# Метаданих {a.itemid} не знайдено — переклад не підбирається.")
+        else:
+            u, prychyna, akt = vybraty_pereklad(m, pereklady_aktu(m))
+            if u:
+                ukr_p = tekst(u["itemid"])
                 nu = nazva_ukr(u["itemid"])
-                print(f"# Переклад: {u['itemid']} — {u['status']} ({u['perekladach']})" + (f"; назва: «{nu}»" if nu else ""))
+                print(f"# Переклад: {u['itemid']} — {u['status']} ({u['perekladach']})" + (f"; назва: «{nu}»" if nu else "")
+                      + "\n# Вид і статус — за назвою HUDOC: перед цитуванням звірити титул, повноту і пункт з оригіналом.")
+            elif not any(x["vyd"] == "повний переклад" for x in akt) and "недостатньо" not in prychyna:
+                print(f"# Повного українського перекладу цього акта в HUDOC немає ({prychyna}) — у документі власний "
+                      "переклад (без позначок); англійський оригінал цитованого пункту — у звіт.")
             else:
-                print("# Повного українського перекладу в HUDOC немає — у документі власний переклад (без позначок); "
-                      "англійський оригінал цитованого пункту — у звіт.")
+                print(f"# Перекладу автоматично не обрано: {prychyna}")
+            for x in akt:
+                if not u or x["itemid"] != u["itemid"]:
+                    print(f"#   інший документ акта: {x['itemid']} {x['data']} {x['vyd']} — {x['status']} ({x['perekladach']})")
+    osn = [y for y in p if y["n"] and y["chastyna"] == chastyna]
+    ukr = [y for y in (ukr_p or []) if y["n"] and y["chastyna"] == chastyna]
+    k_o, k_u = {}, {}
+    for y in osn:
+        k_o.setdefault((y.get("dumka_n", 0), y["n"]), []).append(y)
+    for y in ukr:
+        k_u.setdefault((y.get("dumka_n", 0), y["n"]), []).append(y)
+    dumky_o = {y.get("dumka_n", 0) for y in osn}
+    dumky_u = {y.get("dumka_n", 0) for y in ukr}
+    para_dumok = chastyna != "dumka" or dumky_o == dumky_u
+    if ukr_p is not None and not para_dumok:
+        print(f"# Окремих думок в оригіналі {len(dumky_o)}, у перекладі {len(dumky_u)} — пункти думок не зіставлено.")
     znaideno = False
-    nayavni = {y["n"] for y in p if y["n"] and y["chastyna"] == chastyna}
+    nayavni = {y["n"] for y in osn}
     vidsutni = sorted(n for n in nomery if n not in nayavni and 0 < n < max(nayavni or {0}))
     # номер пункту пропущено в джерелі (зазвичай його текст злито з попереднім пунктом) — показати § N−1
     pokazaty = set(nomery) | {n - 1 for n in vidsutni if n - 1 in nayavni}
-    for y in p:
-        if y["n"] in pokazaty and y["chastyna"] == chastyna:
-            znaideno = True
-            if y["n"] not in nomery:
-                print(f"\n# § {y['n'] + 1} у тексті немає окремим пунктом (номер пропущено в джерелі) — "
-                      f"найімовірніше, його текст у кінці § {y['n']}; перевірте за оригіналом.")
-            print(f"\n§ {y['n']}  [{y['rozdil']}]\n{y['tekst']}")
-            if y["n"] in ukr:
-                print(f"--- укр. § {y['n']}:\n{ukr[y['n']]['tekst']}")
-            elif ukr and y["n"] - 1 in ukr:
-                print(f"--- укр. § {y['n']}: окремого пункту в перекладі немає (номер пропущено) — найімовірніше, "
-                      f"його текст у кінці § {y['n'] - 1} перекладу:\n{ukr[y['n'] - 1]['tekst']}")
+    for y in osn:
+        if y["n"] not in pokazaty:
+            continue
+        znaideno = True
+        kl = (y.get("dumka_n", 0), y["n"])
+        if y["n"] not in nomery:
+            print(f"\n# § {y['n'] + 1} у тексті немає окремим пунктом (номер пропущено в джерелі) — "
+                  f"найімовірніше, його текст у кінці § {y['n']}; перевірте за оригіналом.")
+        shapka = f"[{y['dumka']}] " if y.get("dumka") else ""
+        print(f"\n§ {y['n']}  {shapka}[{y['rozdil']}]{_pozn(y)}\n{y['tekst']}")
+        if ukr_p is None or not para_dumok:
+            continue
+        uu = k_u.get(kl, [])
+        if len(k_o[kl]) > 1 or len(uu) > 1:
+            print(f"--- укр. § {y['n']}: автоматичну пару не створено — дубль номера "
+                  f"{'в оригіналі' if len(k_o[kl]) > 1 else 'в перекладі'}; кандидати перекладу:")
+            for x in uu:
+                print(f"    [кандидат]{_pozn(x, '    увага: ')}\n{x['tekst']}")
+            continue
+        if uu:
+            print(f"--- укр. § {y['n']}:{_pozn(uu[0])}\n{uu[0]['tekst']}")
+        elif (kl[0], y["n"] - 1) in k_u:
+            print(f"--- укр. § {y['n']}: окремого пункту в перекладі немає (номер пропущено) — найімовірніше, "
+                  f"його текст у кінці § {y['n'] - 1} перекладу:\n{k_u[(kl[0], y['n'] - 1)][0]['tekst']}")
+        # сусідні пункти обома мовами: межі можуть зсунутися, якщо номер є лише з одного боку
+        rozb = [n for n in (y["n"] - 1, y["n"] + 1) if n > 0 and ((kl[0], n) in k_o) != ((kl[0], n) in k_u)]
+        if rozb:
+            print(f"# увага: сусідні §§ {', '.join(map(str, rozb))} є лише {'в оригіналі' if (kl[0], rozb[0]) in k_o else 'в перекладі'} "
+                  "— межі пункту звірити обома мовами.")
     for n in vidsutni:
         if n - 1 not in nayavni:
             print(f"\n# § {n} у тексті немає (номер пропущено в джерелі; див. struktura).")
@@ -1104,7 +1609,8 @@ def cmd_grep(a):
             if m:
                 s = max(0, m.start() - a.kontekst); e = min(len(y["tekst"]), m.end() + a.kontekst)
                 zn.append({"itemid": x, "punkt": y["n"] or "", "chastyna": y["chastyna"], "rozdil": y["rozdil"],
-                           "fragment": ("…" if s else "") + y["tekst"][s:e].replace("\n", " ") + ("…" if e < len(y["tekst"]) else "")})
+                           "fragment": ("…" if s else "") + y["tekst"][s:e].replace("\n", " ") + ("…" if e < len(y["tekst"]) else ""),
+                           "pozn": "; ".join(y.get("pozn") or [])})
                 bulo = True
         dok += bulo
         if i % 25 == 0:
@@ -1164,18 +1670,32 @@ def cmd_vykonannia(a):
     a.zaiava = norm_zaiava(a.zaiava)
     sl = slovnyky()
     ex = sl["exec"]
-    db = onovyty_indeks(tykho=True)
-    if db:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True); con.row_factory = sqlite3.Row
-        rows = [dict(r) for r in con.execute(
-            "SELECT * FROM exec WHERE execappno LIKE ? AND execlanguage='ENG' ORDER BY execpublisheddate DESC", (f"%{a.zaiava}%",))]
-        con.close()
-        dzh = f"індекс від {(indeks_meta() or {}).get('zibrano','?')[:10]}"
-    else:
+    # стан — з HUDOC-EXEC напряму (запит малий); індекс — лише запасний шлях із датою стану і застереженням (№ 21:
+    # раніше індекс читався без добору змін, і застарілий стан подавався як поточний)
+    try:
         rows, _ = rezultaty(f'contentsitename:EXEC AND execappno:"{a.zaiava}" AND execlanguage:ENG',
                             POLIA_EXEC, sort="execpublisheddate Descending", baza=EXEC)
-        dzh = "HUDOC-EXEC напряму"
+        dzh = f"HUDOC-EXEC напряму, станом на {dt.date.today():%d.%m.%Y}"
+    except SystemExit as e:
+        db = onovyty_indeks(tykho=True)
+        if not db:
+            raise SystemExit(f"HUDOC-EXEC недоступний ({e}), локального індексу немає — стан виконання не встановлено.")
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True); con.row_factory = sqlite3.Row
+        rows = [dict(r) for r in con.execute(
+            "SELECT * FROM exec WHERE execappno LIKE ? AND execlanguage='ENG'", (f"%{a.zaiava}%",))]
+        con.close()
+        m = indeks_meta() or {}
+        dzh = (f"індекс від {m.get('zibrano', '?')[:10]} — HUDOC-EXEC недоступний ({e}); документи й зміни стану "
+               f"після цієї дати не перевірено")
+        vik = vik_indeksu(m)
+        if vik is not None and vik > STARYI_INDEKS:
+            dzh += f"; індекс старший за {STARYI_INDEKS} днів ({vik} дн.)"
+        nep = nepovnota_indeksu(m, "exec")
+        if nep:
+            dzh += f"; {nep}"
     rows = [r for r in rows if a.zaiava in tokeny(r.get("execappno"))]
+    rows.sort(key=lambda r: r.get("execpublisheddate") or "", reverse=True)
+    print(f"Стан виконання — {dzh}")
     kartky = [r for r in rows if r.get("execdocumenttype") == "CEC"]
     def nz(sl_, k): return ex.get(sl_, {}).get(k or "", {}).get("nazva", k or "")
     for r in kartky:
@@ -1269,21 +1789,16 @@ def zibraty_indeks(teka, limit=None):
     zvit = {}
     for baza, tabl, polia, zq in ((ECHR, "echr", POLIA_ECHR, "contentsitename:ECHR"),
                                   (EXEC, "exec", POLIA_EXEC, "contentsitename:EXEC")):
-        vsogo = lichba(zq, baza)
-        chastyny = chastyny_za_datamy(zq, baza) if vsogo > MEZHA else [(zq, vsogo)]
-        if limit:
-            chastyny = chastyny[-limit:]
-        n = 0
-        for i, (zz, k) in enumerate(chastyny, 1):
-            rows = _storinky(zz, ",".join(polia), ID_POLE[baza] + " Ascending", None, baza)
+        def zapysaty_chastynu(rows, tabl=tabl, polia=polia):
             con.executemany(f"INSERT OR REPLACE INTO {tabl} VALUES ({','.join('?' * len(polia))})",
                             [[r.get(p) for p in polia] for r in rows])
-            n += len(rows)
-            if i % 10 == 0 or i == len(chastyny):
-                log(f"{tabl}: частина {i}/{len(chastyny)}, записів {n}")
+        _, z = zbir_chastyn(zq, ",".join(polia), ID_POLE[baza] + " Ascending", baza, obrobka=zapysaty_chastynu,
+                            limit_chastyn=limit)
         con.commit()
-        unik = con.execute(f"SELECT COUNT(*) FROM {tabl}").fetchone()[0]
-        zvit[tabl] = {"hudoc": vsogo, "v_indeksi": unik, "chastyn": len(chastyny)}
+        z["v_indeksi"] = con.execute(f"SELECT COUNT(*) FROM {tabl}").fetchone()[0]
+        z["povne"] = z["povne"] and z["v_indeksi"] >= z["hudoc"]
+        zvit[tabl] = z
+        log(f"{tabl}: {'повне охоплення' if z['povne'] else 'НЕПОВНЕ охоплення — ' + opys_nepovnoty(z)}")
     for s in ("CREATE INDEX i_doctype ON echr(doctype)", "CREATE INDEX i_kpdate ON echr(kpdate)",
               "CREATE INDEX i_ecli ON echr(ecli)", "CREATE INDEX i_lang ON echr(languageisocode)",
               "CREATE INDEX i_execappno ON exec(execappno)"):
@@ -1297,13 +1812,14 @@ def zibraty_indeks(teka, limit=None):
         shutil.copyfileobj(fi, fo, 1 << 20)
     meta = {"zibrano": pochatok.strftime("%Y-%m-%dT%H:%M:%SZ"), "versiia_skrypta": VERSIA,
             "echr": zvit["echr"]["v_indeksi"], "exec": zvit["exec"]["v_indeksi"], "povnota": zvit,
+            "povne_okhoplennia": all(z["povne"] for z in zvit.values()),
             "max_createddate": mx, "rozmir_gz": os.path.getsize(gz),
             "sha256_gz": hashlib.sha256(open(gz, "rb").read()).hexdigest(), "zapytiv": LICHYLNYK["zapyty"],
             "avtor": "В'ячеслав Плескач"}
     json.dump(meta, open(os.path.join(teka, "meta.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     os.remove(db)
     log(json.dumps(meta, ensure_ascii=False, indent=1))
-    for t, z in zvit.items():
+    for t, z in zvit.items():   # непояснений залишок до 0,1 % — випуск із позначкою povne=false, більший — помилка
         if z["v_indeksi"] < z["hudoc"] * 0.999:
             raise SystemExit(f"Неповний індекс {t}: {z['v_indeksi']} з {z['hudoc']}")
 

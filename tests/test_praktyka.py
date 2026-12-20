@@ -18,8 +18,11 @@
 (tests/test_poshuk_audyt.py), тут — лише матриця № 11 і № 10 через audyt_kontrol_praktyky.py.
 
 Клас AudytRaund1 (з 20.12.2026) — штучні приклади зовнішнього аудиту «Судова практика у документах ВРП» (раунд 1,
-уточнення раунду 2) для копій у sdi-tools: № 3, 10, 11, 17, 18. Поки ваду не виправлено, тест позначено
-@unittest.expectedFailure; виправлення дає «unexpected success» — тоді позначку зняти в тому самому коміті.
+уточнення раунду 2) для копій у sdi-tools: № 3, 10, 11, 17, 18 — усі виправлено (етапи 2–3), позначок
+@unittest.expectedFailure більше немає.
+
+Клас AudytEtap3 (з 20.12.2026) — етап 3: hudoc.py 0.7.0 (№ 15–18, 20, 21, 36); перевірки спільні з
+audyt_kontrol_praktyky.py 1.2.0 (p15 … p36b), тож тест і контроль на пакеті аудиту перевіряють те саме.
 № 26–27 (cellar/punkty.py, iuropa/punkty_iuropa.py) — у тестах cjeu-cellar і cjeu-indeks; усі сім разом —
 audyt_kontrol_praktyky.py на пакеті аудиту.
 """
@@ -274,14 +277,12 @@ class AudytRaund1(unittest.TestCase):
     def test_11_p14_lyshaietsia(self):
         self.assertTrue(lpd.case_match("990SCGC/11/24", "990SСGС/11/24"))
 
-    @unittest.expectedFailure   # № 17, етап 3: «Резюме» кирилицею — не повний переклад
-    def test_17_rezume_kyrylytseiu(self):
+    def test_17_rezume_kyrylytseiu(self):   # № 17, виправлено на етапі 3 (hudoc.py 0.7.0)
         tr = hudoc.klasyfikuvaty_pereklad({"itemid": "x",
                                           "docname": "CASE [Ukrainian translation] Резюме by Ministry of Justice of Ukraine"})
         self.assertNotEqual(tr["vyd"], "повний переклад", tr)
 
-    @unittest.expectedFailure   # № 18, етап 3: дубль номера — два окремі записи, без злиття
-    def test_18_dubl_nomera(self):
+    def test_18_dubl_nomera(self):   # № 18, виправлено на етапі 3 (hudoc.py 0.7.0)
         p = hudoc.rozibraty("<p>1. First.</p><p>2. Quoted rule.</p><p>2. Court text.</p><p>3. Next.</p>")
         self.assertFalse(any("Quoted rule." in x["tekst"] and "Court text." in x["tekst"] for x in p), p)
 
@@ -501,6 +502,28 @@ class AudytEtap2(unittest.TestCase):
         self.assertEqual(n, 2)
 
 
+class AudytEtap3(unittest.TestCase):
+    """Аудит практики, етап 3 (20.12.2026): ЄСПЛ, hudoc.py (копія з espl-hudoc). Перевірки — спільні з
+    audyt_kontrol_praktyky.py (критерії закриття раунду 2: № 15–18, 20, 21, 36)."""
+
+    def perevir(self, f):
+        symptom, vyvid = f(hudoc)
+        self.assertFalse(symptom, vyvid)
+
+    def test_15_derzhava_porushennia(self): self.perevir(kontrol.p15)
+    def test_16_vybir_perekladu(self): self.perevir(kontrol.p16)
+    def test_17_rezume_nevidomyi_povnyi(self): self.perevir(kontrol.p17b)
+    def test_18_okremi_dumky(self): self.perevir(kontrol.p18b)
+    def test_18_zbyrach_kartok(self): self.perevir(kontrol.p18c)
+    def test_20_okhoplennia(self): self.perevir(kontrol.p20)
+    def test_21_tezaurus_61(self): self.perevir(kontrol.p21a)
+    def test_21_limit_pislia_filtra(self): self.perevir(kontrol.p21b)
+    def test_21_porozhnii_kesh(self): self.perevir(kontrol.p21c)
+    def test_21_vykonannia(self): self.perevir(kontrol.p21d)
+    def test_36_zlytyi_151(self): self.perevir(kontrol.p36a)
+    def test_36_zipsovanyi_216(self): self.perevir(kontrol.p36b)
+
+
 class KontrolSymptomiv(unittest.TestCase):
     """audyt_kontrol_praktyky.py: механіка, а не стан вад (стан — у AudytRaund1)."""
 
@@ -515,7 +538,8 @@ class KontrolSymptomiv(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             (pathlib.Path(t) / "03_kod").mkdir()
             rez, l06 = kontrol.vykonaty(pathlib.Path(t))
-        self.assertEqual([x["n"] for x in rez], [3, 10, 11, 17, 18, 26, 27, 1, "3б", 4, 5, "6б", 12, 13, 14])
+        self.assertEqual([x["n"] for x in rez], [3, 10, 11, 17, 18, 26, 27, 1, "3б", 4, 5, "6б", 12, 13, 14,
+                                                 15, 16, "17б", "18б", "18в", 20, "21а", "21б", "21в", "21г", "36а", "36б"])
         self.assertTrue(all(x["stan"] == "не перевірено" for x in rez))
         self.assertIsNone(l06)
 
