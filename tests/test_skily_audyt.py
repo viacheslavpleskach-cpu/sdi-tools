@@ -28,6 +28,19 @@ class TestKonfig(unittest.TestCase):
             self.assertNotIn(S.VLASNYK_NOREPLY, s)
         self.assertTrue(pathlib.Path(KORIN, "skily_audyt_instruktsiia_proektu.md").is_file())
 
+    def test_kontrol_symptomiv(self):
+        """Тема з ключем kontrol: скрипт існує, шаблон має {KONTROL}, скрипт кладеться в пакет (аудит практики, 20.12.2026)."""
+        t = self.cfg["temy"]["praktyka"]
+        self.assertEqual(t.get("kontrol"), "audyt_kontrol_praktyky.py")
+        self.assertIn(t["kontrol"], t["sdi_tools"])
+        self.assertIn("bezpechne_rozpakuvannia.py", t["sdi_tools"])   # № 35: test_vrp_kesh без нього не завантажувався
+        self.assertIn("{KONTROL}", pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8"))
+
+    def test_kolonka_perevirka(self):
+        for tema, t in self.cfg["temy"].items():
+            s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
+            self.assertIn("| Перевірка |", s, tema)
+
     def test_zapusky(self):
         for tema, t in self.cfg["temy"].items():
             ids = [z["id"] for z in t["zapusky"]]

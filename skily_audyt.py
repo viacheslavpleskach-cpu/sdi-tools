@@ -3,7 +3,9 @@
 
 Автор: В'ячеслав Плескач. Версія 1.0 (20.12.2026): повторює ручне складання пакетів «Audyt_EDRSR» і «Audyt_Praktyka»
 від 19.12.2026 (пропозиція «Можливості покращення» з того чату). 1.0.1 (20.12.2026): секрети, суми й архів — зі
-спільного модуля audyt_spilne.py (той самий, що в judex_audyt.py), поведінка не змінилася. Склад пакетів — skily_audyt.json поруч зі скриптом,
+спільного модуля audyt_spilne.py (той самий, що в judex_audyt.py), поведінка не змінилася. 1.2 (20.12.2026; аудит практики, етап 1): контроль
+відомих симптомів (ключ теми kontrol — audyt_kontrol_praktyky.py для praktyka) на коді пакета, таблиця — у завданні
+аудитору ({KONTROL}) і 05_kontrolni_zapusky/kontrol_symptomiv.*; «не перевірено» — у переліку NEMAIE. Склад пакетів — skily_audyt.json поруч зі скриптом,
 завдання аудитору — шаблони skily_audyt_edrsr.md і skily_audyt_praktyka.md, витяг з інструкції проєкту —
 skily_audyt_instruktsiia_proektu.md. Схожий скрипт для ресурсу «Judex» — judex_audyt.py.
 
@@ -23,7 +25,9 @@ skily_audyt_instruktsiia_proektu.md. Схожий скрипт для ресур
      файли понад maks_rozmir_failu_mb і за vykliuchyty — не в пакеті (перелік — у NEMAIE). Підготовка: dysk_praktyky
      (індекси й реєстри практики з публічної теки Диска «_Для скіла») і lpd_skrypty (скрипти скіла поверх клону lpd).
      --bez-zapuskiv — без запусків (таблиця з позначкою «не запускалося»).
-  5. 00_ЗАВДАННЯ_АУДИТОРУ.md — з шаблону: {DATA}, {VERSII}, {TABLYTSIA_ZAPUSKIV}, {POMICHENO}, {NEMAIE}.
+  4а. Контроль симптомів (ключ теми kontrol): скрипт sdi-tools на теці пакета, без мережі, і з --bez-zapuskiv;
+     05_kontrolni_zapusky/kontrol_symptomiv.md і .json.
+  5. 00_ЗАВДАННЯ_АУДИТОРУ.md — з шаблону: {DATA}, {VERSII}, {TABLYTSIA_ZAPUSKIV}, {KONTROL}, {POMICHENO}, {NEMAIE}.
   6. Перевірка: токени й ключі (знайдено — код 2, архів не створюється); noreply-адреса власника → позначка;
      SHA256SUMS.txt, <назва>_<дата>.zip (розпакування й суми перевіряються) і версія одним файлом:
      <назва>_odnym_failom.md або частинами <назва>_chastyna<N>.md за бюджетом токенів (≈ знаків / 3);
@@ -54,7 +58,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty  # noqa: E402,F401
-VERSIIA = "1.1"
+VERSIIA = "1.2"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -278,6 +282,25 @@ def odnym_failom(P, zaholovok, out_base, biudzhet):
 
 # ---------- складання ----------
 
+def kontrol_symptomiv(skrypt, P, K, nenul):
+    """Запускає скрипт контролю на теці пакета; повертає таблицю Markdown. «Не перевірено» — у nenul (перелік «чого бракує»);
+    симптоми — лише в таблиці: це стан коду, а не нестача в пакеті."""
+    if not skrypt.is_file():
+        nenul.append(f"контроль симптомів: немає {skrypt.name}")
+        return f"- контроль не виконано: немає `{skrypt.name}`"
+    r = zapusk([sys.executable, "-I", str(skrypt), str(P), "--md", str(K / "kontrol_symptomiv.md"),
+                "--json", str(K / "kontrol_symptomiv.json")], cwd=str(K), timeout=300)
+    jf = K / "kontrol_symptomiv.json"
+    if r.returncode == 2 or not jf.is_file():
+        nenul.append(f"контроль симптомів: код {r.returncode} — {(r.stderr or r.stdout).strip()[:200]}")
+        return f"- контроль не виконано (код {r.returncode})"
+    for x in json.loads(jf.read_text(encoding="utf-8"))["perevirky"]:
+        if x["stan"] == "не перевірено":
+            nenul.append(f"контроль симптомів № {x['n']} ({x['opys']}): {x['stan']}")
+    print(f"  контроль симптомів: код {r.returncode}")
+    return (K / "kontrol_symptomiv.md").read_text(encoding="utf-8").strip()
+
+
 def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     t = cfg["temy"][tema]
     data = a.data or datetime.date.today().isoformat()
@@ -400,6 +423,10 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
         for d in sorted((x for x in K.rglob("*") if x.is_dir()), reverse=True):
             if not any(d.iterdir()):
                 d.rmdir()
+    # 4а. контроль відомих симптомів на коді пакета (без мережі; і з --bez-zapuskiv)
+    kontrol_md = ""
+    if t.get("kontrol"):
+        kontrol_md = kontrol_symptomiv(TUT / t["kontrol"], P, K, nenul)
     # 5. завдання
     shablon = (TUT / t["shablon"]).read_text(encoding="utf-8")
     pomicheno = pathlib.Path(a.pomicheno).read_text(encoding="utf-8").strip() if a.pomicheno else "- нічого"
@@ -407,7 +434,7 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     nemaie_md = "\n".join(f"- {x[:1].upper()}{x[1:]}." for x in vse_nemaie) if vse_nemaie else "- Нічого з того, що збирає скрипт, не бракує."
     zavd = (shablon.replace("{DATA}", dd).replace("{VERSII}", "; ".join(versii) or "—")
             .replace("{TABLYTSIA_ZAPUSKIV}", tablytsia(rezultaty)).replace("{POMICHENO}", pomicheno)
-            .replace("{NEMAIE}", nemaie_md))
+            .replace("{NEMAIE}", nemaie_md).replace("{KONTROL}", kontrol_md or "- контроль симптомів для цієї теми не передбачено"))
     (P / "00_ЗАВДАННЯ_АУДИТОРУ.md").write_text(zavd, encoding="utf-8")
     # 6. адреси, секрети, суми, архів, версія одним файлом
     sekrety, _ = znaity(P, zaminyty_noreply=True, rozshyrennia=TEKSTOVI, propustyty=())

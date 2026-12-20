@@ -40,7 +40,8 @@
     {"plahin": "sdi-tools", "skil": "praktyka-cjeu", "kuda": "02_skily/praktyka-cjeu"},
     {"plahin": "", "skil": "praktyka-vrp-vp-vs", "kuda": "02_skily/praktyka-vrp-vp-vs"}
    ],
-   "sdi_tools": ["praktyka_poshuk.py", "smysl_poshuk.py", "publichni_indeksy.py", "vrp_vidkryti_dani.py", "ua_dysc.py", "ua_dodatky.py", "ua_rezyume.md", "README.md", "CHANGELOG.md", "Суд_ЄС_незалежність_суддів.csv", "Конституційні_суди_незалежність_суддів.csv", "tests/test_praktyka.py", "tests/zvirka_praktyky.py", "tests/test_vrp_kesh.py"],
+   "sdi_tools": ["praktyka_poshuk.py", "smysl_poshuk.py", "publichni_indeksy.py", "vrp_vidkryti_dani.py", "ua_dysc.py", "ua_dodatky.py", "ua_rezyume.md", "README.md", "CHANGELOG.md", "Суд_ЄС_незалежність_суддів.csv", "Конституційні_суди_незалежність_суддів.csv", "tests/test_praktyka.py", "tests/zvirka_praktyky.py", "tests/test_vrp_kesh.py", "bezpechne_rozpakuvannia.py", "audyt_kontrol_praktyky.py"],
+   "kontrol": "audyt_kontrol_praktyky.py",
    "repo": {
     "case-law-supreme-court_lpd": {"repo": "viacheslavpleskach-cpu/case-law-supreme-court_lpd.court.gov.ua", "pryvatnyi": false, "klonuvaty": true, "faily": ["README.md", "Довідник_бази.md", "zminy/ZHURNAL.md"], "teky": ["scripts", "tests", ".github"]},
     "espl-hudoc": {"repo": "viacheslavpleskach-cpu/espl-hudoc", "pryvatnyi": false, "klonuvaty": true, "faily": ["README.md", "hudoc.py", "pozytsii/pozytsii.csv", "kartky_zbir/README.md", "kartky_zbir/build.py", "kartky_zbir/perevir.py", "kartky_zbir/pereklady.py", "kartky_zbir/znaity.py"], "teky": [".github"]},

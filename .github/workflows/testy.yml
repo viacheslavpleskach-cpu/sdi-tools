@@ -4,7 +4,7 @@ name: Тести sdi-tools
 on:
   push:
     branches: [main]
-    paths: ['datagov.py', 'spisok_poshuk.py', 'pravky_tools.py', 'pravky_veliki.py', 'pravky_vidnovyty.py', 'ua_sait.py', 'ua_dysc.py', 'ua_dodatky.py', 'ua_vypravlennia.csv', 'stroky_porivniannia.py', 'vrp_vidkryti_dani.py', 'linebreak_nbsp.py', 'protokoly_indeks.py', 'vrp_lint.py', 'opysy_sprav.py', 'judex_audyt.py', 'judex_audyt_instruktsiia.md', 'skily_audyt.py', 'skily_audyt.json', 'skily_audyt_*.md', 'audyt_spilne.py', 'skills/sdi-backup/scripts/**', 'skills/praktyka-*/scripts/**', 'tests/**', '.github/workflows/testy.yml']
+    paths: ['datagov.py', 'spisok_poshuk.py', 'pravky_tools.py', 'pravky_veliki.py', 'pravky_vidnovyty.py', 'ua_sait.py', 'ua_dysc.py', 'ua_dodatky.py', 'ua_vypravlennia.csv', 'stroky_porivniannia.py', 'vrp_vidkryti_dani.py', 'linebreak_nbsp.py', 'protokoly_indeks.py', 'vrp_lint.py', 'opysy_sprav.py', 'judex_audyt.py', 'judex_audyt_instruktsiia.md', 'skily_audyt.py', 'skily_audyt.json', 'skily_audyt_*.md', 'audyt_spilne.py', 'audyt_kontrol_praktyky.py', 'praktyka_poshuk.py', 'skills/sdi-backup/scripts/**', 'skills/praktyka-*/scripts/**', 'tests/**', '.github/workflows/testy.yml']
   pull_request:
   workflow_dispatch:
   schedule:

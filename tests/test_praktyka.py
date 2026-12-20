@@ -12,6 +12,12 @@
 - hudoc.py 0.6.0: зіпсовані номери пунктів («216199.», «3O.»), короткий пункт перед переліком і рядки переліку
   «(a) …; and» давали пропуски номерів і хибні заголовки розділів.
 Звірка самих даних із HUDOC, EUR-Lex і тематичними добірками (потрібна мережа) — tests/zvirka_praktyky.py, вручну.
+
+Клас AudytRaund1 (з 20.12.2026) — штучні приклади зовнішнього аудиту «Судова практика у документах ВРП» (раунд 1,
+уточнення раунду 2) для копій у sdi-tools: № 3, 10, 11, 17, 18. Поки ваду не виправлено, тест позначено
+@unittest.expectedFailure; виправлення дає «unexpected success» — тоді позначку зняти в тому самому коміті.
+№ 26–27 (cellar/punkty.py, iuropa/punkty_iuropa.py) — у тестах cjeu-cellar і cjeu-indeks; усі сім разом —
+audyt_kontrol_praktyky.py на пакеті аудиту.
 """
 import argparse
 import importlib.util
@@ -35,6 +41,8 @@ lpd = zavantazhyty("lpd_poshuk", "skills/praktyka-vs-lpd/scripts/lpd/poshuk.py")
 hudoc = zavantazhyty("hudoc", "skills/praktyka-espl/scripts/hudoc.py")
 codices = zavantazhyty("codices", "skills/praktyka-codices/scripts/codices.py")
 cjeu = zavantazhyty("cjeu", "skills/praktyka-cjeu/scripts/cjeu.py")
+praktyka = zavantazhyty("praktyka_poshuk", "praktyka_poshuk.py")
+kontrol = zavantazhyty("audyt_kontrol_praktyky", "audyt_kontrol_praktyky.py")
 
 
 class LpdZapyt(unittest.TestCase):
@@ -241,6 +249,58 @@ class Cjeu(unittest.TestCase):
         u, p = cjeu.umovy(self.ns(do="2019-12-31"))
         self.assertIn("r.data <= ?", u)
 
+
+
+class AudytRaund1(unittest.TestCase):
+    """Аудит практики, раунд 1–2 (20.12.2026). Очікування — за уточненнями аудитора в раунді 2."""
+
+    @unittest.expectedFailure   # № 3, етап 2: «2.1.» — підпункт, «3.Текст» — пункт 3
+    def test_03_nomery_punktiv(self):
+        p = praktyka.paragraphs("1. First\n2. Second\n2.1. Sub\n3.No space")
+        self.assertTrue(all(n for n, _ in p), p)
+
+    @unittest.expectedFailure   # № 10, етап 2: за --sprava 200/02 у виводі — рішення B, а не перше рішення позиції
+    def test_10_druhe_rishennia_pozytsii(self):
+        symptom, vyvid = kontrol.p10(lpd)
+        self.assertFalse(symptom, vyvid)
+
+    @unittest.expectedFailure   # № 11, етап 2: явний суфікс «-к» не збігається з «-ц»
+    def test_11_sufiks_spravy(self):
+        r = [lpd.case_match("111/22" + s, "111/22-ц") for s in ("-к", "-c", "", "-ц")]
+        self.assertEqual(r, [False, True, True, True])
+
+    def test_11_p14_lyshaietsia(self):
+        self.assertTrue(lpd.case_match("990SCGC/11/24", "990SСGС/11/24"))
+
+    @unittest.expectedFailure   # № 17, етап 3: «Резюме» кирилицею — не повний переклад
+    def test_17_rezume_kyrylytseiu(self):
+        tr = hudoc.klasyfikuvaty_pereklad({"itemid": "x",
+                                          "docname": "CASE [Ukrainian translation] Резюме by Ministry of Justice of Ukraine"})
+        self.assertNotEqual(tr["vyd"], "повний переклад", tr)
+
+    @unittest.expectedFailure   # № 18, етап 3: дубль номера — два окремі записи, без злиття
+    def test_18_dubl_nomera(self):
+        p = hudoc.rozibraty("<p>1. First.</p><p>2. Quoted rule.</p><p>2. Court text.</p><p>3. Next.</p>")
+        self.assertFalse(any("Quoted rule." in x["tekst"] and "Court text." in x["tekst"] for x in p), p)
+
+
+class KontrolSymptomiv(unittest.TestCase):
+    """audyt_kontrol_praktyky.py: механіка, а не стан вад (стан — у AudytRaund1)."""
+
+    def test_bez_03_kod(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as t, patch.object(sys, "argv", ["k", t]), patch("sys.stderr"):
+            self.assertEqual(kontrol.main(), 2)
+
+    def test_nemaie_modulia_ne_pereviryno(self):
+        import pathlib, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            (pathlib.Path(t) / "03_kod").mkdir()
+            rez, l06 = kontrol.vykonaty(pathlib.Path(t))
+        self.assertEqual([x["n"] for x in rez], [3, 10, 11, 17, 18, 26, 27])
+        self.assertTrue(all(x["stan"] == "не перевірено" for x in rez))
+        self.assertIsNone(l06)
 
 if __name__ == "__main__":
     unittest.main()
