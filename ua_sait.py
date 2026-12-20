@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Крок «Сайт» завдання «Українська дисциплінарна практика і ВП ВС» двома командами замість 8–10 окремих.
 
-Автор: В'ячеслав Плескач. Версія 1.4 (20.12.2026, раунд 3): персональні дані — в усіх полях, у поясненнях перенаправлень
+Автор: В'ячеслав Плескач. Версія 1.5 (20.12.2026, раунд 5 аудиту Judex): С4 порівнює значущий стан усіх чотирьох файлів
+(рішення, доповнення, дайджест, таблиця перенаправлень, meta з прогалинами — без технічних дат meta.onovleno) до checkout;
+С5 — окрема функція perevirka_publikatsii(старий стан, новий стан), яку push_khab повторює перед кожною спробою push
+(зокрема після pull --rebase) на парі origin/main → HEAD; повтор id у дайджесті й у рішеннях — до перетворення у словник;
+історичне перенаправлення не можна втратити чи перенацілити без окремого дозволу (--dozvil-perenapravlennia ID);
+перенаправлення з pohodzheno, відмінним від true, зупиняє випуск; активний id не може бути старою адресою перенаправлення;
+ціль перенаправлення не може бути іншою старою адресою. Тестовий режим --test-bez-publikatsii (несумісний із --commit і
+--push): непогоджене — лише попередження, публікацію технічно заблоковано (код 0, zvit.publikatsiia «заблоковано»).
+Версія 1.4 (20.12.2026, раунд 3): персональні дані — в усіх полях, у поясненнях перенаправлень
 і в дайджесті, діагностика без фрагментів (id, поле, тип); дайджест — порівняння id, а не кількості.
 Версія 1.3 (20.12.2026, гілка audyt-2-p1): імена в усіх полях нових і змінених записів;
 зникнення запису — лише через ua/perenapravlennia.json; підміна акта під тим самим id і повтор id зупиняють С5.
@@ -81,8 +89,9 @@ def chuzhi_avtory(repo, avtor=AVTOR):
     return [l for l in r.stdout.splitlines() if l.split("\t")[1:2] != [avtor]]
 
 
-def push_khab(hub, zvit):
-    """Push клону сайту без force: перед кожною спробою — chuzhi_avtory; відхилено — pull --rebase і повтор."""
+def push_khab(hub, zvit, perevirka=None):
+    """Push клону сайту без force: перед кожною спробою — chuzhi_avtory і (з 1.5) повна перевірка С5 пари
+    origin/main → HEAD (perevirka(hub) → список проблем); відхилено — pull --rebase і повтор."""
     for sproba in range(3):
         chuzhi = chuzhi_avtory(hub)
         if chuzhi:
@@ -91,6 +100,13 @@ def push_khab(hub, zvit):
                   f"(потрібен {AVTOR}):\n" + "\n".join("  - " + l.replace("\t", " — ").rstrip(" —") for l in chuzhi)
                   + "\nКоміти лишилися в локальному клоні; force-push і ручний push не робити — повідомити користувачу.")
             return 1
+        if perevirka is not None:
+            problemy = perevirka(hub)
+            if problemy:
+                zvit["problemy_pered_push"] = problemy
+                print(f"PUSH НЕ ЗРОБЛЕНО — повторна перевірка С5 (origin/main → HEAD, спроба {sproba + 1}) не пройшла: "
+                      + "; ".join(problemy) + ". Коміт лишився в локальному клоні; force-push і ручний push не робити.")
+                return 2
         r = sh(["git", "-c", "push.negotiate=true", "push", "origin", "main"], cwd=hub)
         if r.returncode == 0:
             print("PUSH: гаразд"); return 0
@@ -111,7 +127,10 @@ def py(args, cwd):
 
 
 def jl(p, default=None):
-    return json.load(open(p, encoding="utf-8")) if p and os.path.exists(p) else default
+    if not (p and os.path.exists(p)):
+        return default
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
 
 
 def head_json(hub, f, default):
@@ -372,40 +391,160 @@ def cmd_zavershennia(a):
     sys.exit(kod)
 
 
+TEKHNICHNI_META = ("onovleno",)          # технічні поля meta, що змінюються щозапуску, — С4 їх не порівнює
+
+
+def znachushchyi(f, d):
+    """Значущий стан файла сайту для С4: усе, крім технічних дат meta.onovleno (прогалини, межа набору, остання дата акта
+    кожного органу, перенаправлення з поясненнями — значущі)."""
+    if not isinstance(d, dict) or not isinstance(d.get("meta"), dict):
+        return d
+    return {**d, "meta": {k: v for k, v in d["meta"].items() if k not in TEKHNICHNI_META}}
+
+
+def stan_z_dysku(hub):
+    return {f: jl(os.path.join(hub, f), {}) for f in FAILY}
+
+
+def stan_z_git(hub, ref):
+    out = {}
+    for f in FAILY:
+        r = sh(["git", "show", f"{ref}:{f}"], cwd=hub)
+        out[f] = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}
+    return out
+
+
+def zmineni_faily(st, nv):
+    return [f for f in FAILY if znachushchyi(f, st.get(f, {})) != znachushchyi(f, nv.get(f, {}))]
+
+
+def povtory(spysok, kliuch):
+    """Повтори значення ключа в сирому списку (до перетворення у словник) і записи без ключа."""
+    c = collections.Counter(x.get(kliuch) if isinstance(x, dict) else None for x in spysok or [])
+    return sorted(str(k) for k, n in c.items() if n > 1 or k in (None, ""))
+
+
+def perevirka_publikatsii(st, nv, dozvoly=(), test=False, sudw=None):
+    """Спільна перевірка С5 (з 1.5): старий стан st → новий стан nv (словники {файл: JSON}). Повертає (problemy,
+    poperedzhennia). Викликається в С5 до коміту і в push_khab перед кожною спробою push (пара origin/main → HEAD).
+    dozvoly — id старих адрес, для яких власник окремо дозволив вилучити чи змінити перенаправлення; test — тестовий
+    режим із технічно заблокованою публікацією (непогоджене — попередження, а не проблема)."""
+    problemy, poper = [], []
+    sr_l = st.get("ua/dani.json", {}).get("rishennia", []) or []
+    nr_l = nv.get("ua/dani.json", {}).get("rishennia", []) or []
+    sd_l = st.get("vpvs/dajdzhest.json", {}).get("p", []) or []
+    nd_l = nv.get("vpvs/dajdzhest.json", {}).get("p", []) or []
+    # повтори — до перетворення у словник (інакше словник мовчки лишає останній запис)
+    for f, sp, k in (("ua/dani.json", nr_l, "id"), ("vpvs/dajdzhest.json", nd_l, "i")):
+        pv = povtory(sp, k)
+        if pv:
+            problemy.append(f"{f}: повтор id чи запис без id {pv[:10]}")
+    sr = {r["id"]: r for r in sr_l if isinstance(r, dict) and r.get("id")}
+    nr = {r["id"]: r for r in nr_l if isinstance(r, dict) and r.get("id")}
+    sd = {x["i"]: x for x in sd_l if isinstance(x, dict) and x.get("i")}
+    nd = {x["i"]: x for x in nd_l if isinstance(x, dict) and x.get("i")}
+    sdod, ndod = st.get("ua/dodatky.json", {}) or {}, nv.get("ua/dodatky.json", {}) or {}
+    sper = (st.get("ua/perenapravlennia.json", {}) or {}).get("perenapravlennia", {}) or {}
+    nper = (nv.get("ua/perenapravlennia.json", {}) or {}).get("perenapravlennia", {}) or {}
+    dozvoly = set(dozvoly or ())
+
+    # перенаправлення: стара таблиця → нова (до checkout і незалежно від того, які записи зникли саме зараз)
+    vtracheno = sorted(i for i in sper if i not in nper and i not in dozvoly)
+    if vtracheno:
+        problemy.append(f"ua/perenapravlennia.json: втрачено історичне перенаправлення {vtracheno[:10]} (усього {len(vtracheno)}) "
+                        "— лише з окремим дозволом власника")
+    zm_tsil = sorted(i for i in sper if i in nper and i not in dozvoly
+                     and (sper[i].get("do"), sper[i].get("dia")) != (nper[i].get("do"), nper[i].get("dia")))
+    if zm_tsil:
+        problemy.append(f"ua/perenapravlennia.json: змінено ціль чи дію історичного перенаправлення {zm_tsil[:10]} "
+                        "— лише з окремим дозволом власника")
+    nepohodzh = sorted(i for i, v in nper.items() if v.get("pohodzheno") is not True)
+    if nepohodzh:
+        (poper if test else problemy).append(
+            f"ua/perenapravlennia.json: перенаправлення без погодження власника (pohodzheno ≠ true) {nepohodzh[:10]}"
+            + (" — у тестовому режимі; публікацію заблоковано" if test else ""))
+    aktyvni_stari = sorted(i for i in nper if i in nr)
+    if aktyvni_stari:
+        problemy.append(f"ua/perenapravlennia.json: стара адреса водночас є активним записом {aktyvni_stari[:10]}")
+    mertvi = sorted(i for i, v in nper.items() if v.get("do") not in nr or v.get("tsil"))
+    if mertvi:
+        problemy.append(f"ua/perenapravlennia.json: ціль перенаправлення відсутня {mertvi[:10]}")
+    lantsiuh = sorted(i for i, v in nper.items() if v.get("do") in nper)
+    if lantsiuh:
+        problemy.append(f"ua/perenapravlennia.json: ціль перенаправлення — інша стара адреса {lantsiuh[:10]}")
+    bez_prychyny = sorted(i for i, v in nper.items() if not (v.get("prychyna") or "").strip())
+    if bez_prychyny:
+        problemy.append(f"ua/perenapravlennia.json: перенаправлення без пояснення {bez_prychyny[:10]}")
+
+    # рішення: будь-яке зникнення — лише через перенаправлення (жива адреса старого стану має лишитися досяжною)
+    nedosiazhni = sorted(i for i in sr if i not in nr and i not in nper)
+    if nedosiazhni:
+        problemy.append(f"ua/dani.json: зникли записи без перенаправлення {nedosiazhni[:10]} (усього {len(nedosiazhni)})")
+    pidmina = sorted(i for i in nr if i in sr and any(nr[i].get(k) != sr[i].get(k) for k in ("o", "n", "d")))
+    if pidmina:
+        problemy.append(f"ua/dani.json: під тим самим id інший акт (орган, номер чи дата) {pidmina[:10]}")
+    znyk_vp = sorted(set(sd) - set(nd))          # з 1.4 (раунд 3): порівняння id, а не лише кількості
+    if znyk_vp:
+        problemy.append(f"vpvs/dajdzhest.json: зникли записи {znyk_vp[:10]} (усього {len(znyk_vp)})")
+    rez_zm = sorted(i for i, x in sdod.items() if (x or {}).get("rez") and (ndod.get(i) or {}).get("rez") != x["rez"])
+    if rez_zm:
+        problemy.append(f"ua/dodatky.json: зникло чи змінилося наявне rez {rez_zm[:10]}")
+    # персональні дані — в усіх полях нових і змінених записів, у поясненнях перенаправлень і в дайджесті
+    obiekty = ([("ua/dani.json", i, nr[i]) for i in nr if nr[i] != sr.get(i)]
+               + [("ua/dodatky.json", i, ndod[i]) for i in ndod if ndod[i] != sdod.get(i)]
+               + [("vpvs/dajdzhest.json", i, nd[i]) for i in nd if nd[i] != sd.get(i)]
+               + [("ua/perenapravlennia.json", i, v) for i, v in nper.items()])
+    pd = pd_diahnostyka(obiekty, sudw_z_sudiv() if sudw is None else sudw)
+    if pd:
+        problemy.append(f"персональні дані ({len(pd)}): " + "; ".join(pd[:10]))
+    osoba = [i for i in nd if nd[i] != sd.get(i) and ("ОСОБА_" in nd[i].get("n", "") or "ОСОБА_" in nd[i].get("x", ""))]
+    if osoba:
+        problemy.append(f"«ОСОБА_» у полях n чи x vpvs/dajdzhest.json: {osoba[:10]}")
+    return problemy, poper
+
+
 def porivniannia_i_perevirka(a, zvit):
     hub = a.hub
-    st = {f: head_json(hub, f, {}) for f in FAILY}
-    nv = {f: jl(os.path.join(hub, f), {}) for f in FAILY}
-    sr = {r["id"]: r for r in st["ua/dani.json"].get("rishennia", [])}
-    nr = {r["id"]: r for r in nv["ua/dani.json"].get("rishennia", [])}
-    sd = {x["i"]: x for x in st["vpvs/dajdzhest.json"].get("p", [])}
-    nd = {x["i"]: x for x in nv["vpvs/dajdzhest.json"].get("p", [])}
-    sdod, ndod = st["ua/dodatky.json"], nv["ua/dodatky.json"]
+    commit, push = bool(getattr(a, "commit", False)), bool(getattr(a, "push", False))
+    test = bool(getattr(a, "test_bez_publikatsii", False))
+    dozvoly = tuple(getattr(a, "dozvil_perenapravlennia", None) or ())
+    if test and (commit or push):        # технічне блокування публікації в тестовому режимі
+        zvit["problemy"] = ["тестовий режим несумісний із --commit і --push"]
+        print("ПЕРЕВІРКА С5 НЕ ПРОЙШЛА — тестовий режим несумісний із --commit і --push; коміту немає.")
+        return 2
+    st, nv = stan_z_git(hub, "HEAD"), stan_z_dysku(hub)
+    zmineni = zmineni_faily(st, nv)
 
-    # С4
-    if st["ua/dani.json"].get("rishennia") == nv["ua/dani.json"].get("rishennia") and sdod == ndod and sd == nd:
-        sh(["git", "checkout", "--"] + list(FAILY), cwd=hub)
+    # С4: значущий стан усіх чотирьох файлів — до checkout
+    if not zmineni:
+        sh(["git", "checkout", "--"] + [f for f in FAILY if os.path.exists(os.path.join(hub, f))
+                                        and sh(["git", "cat-file", "-e", f"HEAD:{f}"], cwd=hub).returncode == 0], cwd=hub)
         zvit["zminy"] = False
         print("ПІДСУМОК: змін на сайті немає (змінилася б лише дата оновлення) — git checkout, коміту немає.")
         dopovid(zvit, a)
         return 0
+    sr = {r["id"]: r for r in st["ua/dani.json"].get("rishennia", []) if isinstance(r, dict)}
+    nr = {r["id"]: r for r in nv["ua/dani.json"].get("rishennia", []) if isinstance(r, dict)}
+    sd = {x.get("i") for x in st["vpvs/dajdzhest.json"].get("p", []) if isinstance(x, dict)}
+    nd = {x.get("i") for x in nv["vpvs/dajdzhest.json"].get("p", []) if isinstance(x, dict)}
+    sdod, ndod = st["ua/dodatky.json"], nv["ua/dodatky.json"]
+    sper = (st["ua/perenapravlennia.json"] or {}).get("perenapravlennia", {}) or {}
+    nper = (nv["ua/perenapravlennia.json"] or {}).get("perenapravlennia", {}) or {}
     dod_ids = [i for i in nr if i not in sr]
     zmin_ids = [i for i in nr if i in sr and nr[i] != sr[i]]
     vyl_ids = [i for i in sr if i not in nr]
-    # з 1.3: запис може зникнути лише через таблицю перенаправлень ua/perenapravlennia.json (її пише ua_dysc.py 1.11 з реєстру
-    # виправлень); будь-яке інше зникнення — навіть одного запису — зупиняє С5
-    per = (jl(os.path.join(hub, "ua", "perenapravlennia.json"), {}) or {}).get("perenapravlennia", {})
-    dozv = {i for i, v in per.items() if v.get("do") in nr}
-    vyl_dozv = [i for i in vyl_ids if i in dozv]
+    vyl_dozv = [i for i in vyl_ids if i in nper]
     novi_vp = [i for i in nd if i not in sd]
-    rez_novi = [i for i, x in ndod.items() if x.get("rez") and not (sdod.get(i) or {}).get("rez")]
-    zvit.update({"zminy": True, "dodano": dod_ids, "zmineno": len(zmin_ids), "vylucheno": vyl_ids, "vylucheno_za_vypravlenniam": vyl_dozv,
-                 "novi_postanovy_vpvs": len(novi_vp), "rez_usoho_novykh": len(rez_novi),
+    rez_novi = [i for i, x in ndod.items() if (x or {}).get("rez") and not (sdod.get(i) or {}).get("rez")]
+    zvit.update({"zminy": True, "zmineni_faily": zmineni, "dodano": dod_ids, "zmineno": len(zmin_ids), "vylucheno": vyl_ids,
+                 "vylucheno_za_vypravlenniam": vyl_dozv, "novi_postanovy_vpvs": len(novi_vp), "rez_usoho_novykh": len(rez_novi),
+                 "perenapravlennia": {"bulo": len(sper), "stalo": len(nper),
+                                      "novi": sorted(set(nper) - set(sper)), "vylucheni": sorted(set(sper) - set(nper))},
                  "nabir": nv["ua/dani.json"].get("meta", {}).get("nabir", "")})
 
     # С5
-    problemy = []
-    sh(["git", "add"] + list(FAILY), cwd=hub, check=True)
+    problemy, poper = perevirka_publikatsii(st, nv, dozvoly, test)
+    sh(["git", "add"] + [f for f in FAILY if os.path.exists(os.path.join(hub, f))], cwd=hub, check=True)
     por = [x for x in sh(["git", "status", "--porcelain"], cwd=hub).stdout.splitlines() if x.strip()]
     zayvi = [x[3:] for x in por if x[3:] not in FAILY]
     if zayvi:
@@ -413,36 +552,9 @@ def porivniannia_i_perevirka(a, zvit):
     vydal = sh(["git", "diff", "--cached", "--diff-filter=D", "--name-only"], cwd=hub).stdout.split()
     if vydal:
         problemy.append(f"видалено файли: {vydal}")
-    nedozv = [i for i in vyl_ids if i not in dozv]
-    if nedozv:
-        problemy.append(f"ua/dani.json: зникли записи без перенаправлення {nedozv[:10]} (усього {len(nedozv)})")
-    pidmina = [i for i in nr if i in sr and any(nr[i].get(k) != sr[i].get(k) for k in ("o", "n", "d"))]
-    if pidmina:
-        problemy.append(f"ua/dani.json: під тим самим id інший акт (орган, номер чи дата) {pidmina[:10]}")
-    dubli = [i for i, k in collections.Counter(x["id"] for x in nv["ua/dani.json"].get("rishennia", [])).items() if k > 1]
-    if dubli:
-        problemy.append(f"ua/dani.json: повтор id {dubli[:10]}")
-    mertvi = [i for i, v in per.items() if v.get("do") not in nr]
-    if mertvi:
-        problemy.append(f"ua/perenapravlennia.json: ціль перенаправлення відсутня {mertvi[:10]}")
-    znyk_vp = sorted(set(sd) - set(nd))          # з 1.4 (раунд 3): порівняння id, а не лише кількості
-    if znyk_vp:
-        problemy.append(f"vpvs/dajdzhest.json: зникли записи {znyk_vp[:10]} (усього {len(znyk_vp)})")
-    rez_zm = [i for i, x in sdod.items() if x.get("rez") and (ndod.get(i) or {}).get("rez") != x["rez"]]
-    if rez_zm:
-        problemy.append(f"ua/dodatky.json: зникло чи змінилося наявне rez {rez_zm[:10]}")
-    # з 1.4 (раунд 3): персональні дані — в усіх полях нових і змінених записів, у поясненнях перенаправлень і в дайджесті;
-    # діагностика — id, поле й тип збігу, без самого фрагмента
-    obiekty = ([("ua/dani.json", i, nr[i]) for i in dod_ids + zmin_ids]
-               + [("ua/dodatky.json", i, ndod[i]) for i in ndod if ndod[i] != sdod.get(i)]
-               + [("vpvs/dajdzhest.json", i, nd[i]) for i in nd if nd[i] != sd.get(i)]
-               + [("ua/perenapravlennia.json", i, v) for i, v in per.items()])
-    pd = pd_diahnostyka(obiekty, sudw_z_sudiv())
-    if pd:
-        problemy.append(f"персональні дані ({len(pd)}): " + "; ".join(pd[:10]))
-    osoba = [i for i in nd if nd[i] != sd.get(i) and ("ОСОБА_" in nd[i].get("n", "") or "ОСОБА_" in nd[i].get("x", ""))]
-    if osoba:
-        problemy.append(f"«ОСОБА_» у полях n чи x vpvs/dajdzhest.json: {osoba[:10]}")
+    if poper:
+        zvit["poperedzhennia"] = poper
+        print("ПОПЕРЕДЖЕННЯ: " + "; ".join(poper))
     if problemy:
         sh(["git", "reset", "-q"], cwd=hub)
         zvit["problemy"] = problemy
@@ -452,18 +564,24 @@ def porivniannia_i_perevirka(a, zvit):
 
     org = lambda o: sum(1 for i in dod_ids if nr[i].get("o") in o)
     msg = (f"Сайт {dt.date.today():%d.%m.%Y}: нових постанов ВП ВС {len(novi_vp)}; українська вкладка — додано {len(dod_ids)} "
-           f"(ДП {org(DP)}, ВРП {org(('ВРП',))}, ВП ВС {org(('ВП ВС',))}), резюме +{len(rez_novi)}")
+           f"(ДП {org(DP)}, ВРП {org(('ВРП',))}, ВП ВС {org(('ВП ВС',))}), резюме +{len(rez_novi)}"
+           + (f"; перенаправлень +{len(zvit['perenapravlennia']['novi'])}" if zvit["perenapravlennia"]["novi"] else ""))
     zvit["komit"] = msg
     print(f"КОМІТ: {msg}")
     dopovid(zvit, a)
-    if not a.commit:
+    if test:
+        zvit["publikatsiia"] = "заблоковано (тестовий режим)"
+        print("(тестовий режим: публікацію технічно заблоковано — зміни лише в індексі клону)")
+        return 0
+    if not commit:
         print("(без --commit: зміни додано в індекс, коміт не зроблено)")
         return 0
     sh(["git", "-c", "user.name=В'ячеслав Плескач", "-c", "user.email=viacheslavpleskach-cpu@users.noreply.github.com",
-        "commit", "-q", "-m", msg + ("\n\n" + "\n".join(a.trailer) if a.trailer else "")], cwd=hub, check=True)
-    if not a.push:
+        "commit", "-q", "-m", msg + ("\n\n" + "\n".join(a.trailer) if getattr(a, "trailer", None) else "")], cwd=hub, check=True)
+    if not push:
         return 0
-    return push_khab(hub, zvit)
+    return push_khab(hub, zvit, perevirka=lambda h: perevirka_publikatsii(
+        stan_z_git(h, "origin/main"), stan_z_git(h, "HEAD"), dozvoly, False)[0])
 
 
 def dopovid(zvit, a):
@@ -508,7 +626,13 @@ def main():
     z.add_argument("--commit", action="store_true")
     z.add_argument("--push", action="store_true")
     z.add_argument("--trailer", action="append", default=[])
+    z.add_argument("--dozvil-perenapravlennia", action="append", default=[], metavar="ID",
+                   help="стара адреса, для якої власник окремо дозволив вилучити чи змінити перенаправлення (повторюваний)")
+    z.add_argument("--test-bez-publikatsii", action="store_true",
+                   help="тестовий режим: непогоджене — попередження; несумісний із --commit і --push")
     a = ap.parse_args()
+    if getattr(a, "test_bez_publikatsii", False) and (a.commit or a.push):
+        ap.error("--test-bez-publikatsii несумісний із --commit і --push")
     a.hub, a.robota = os.path.abspath(a.hub), os.path.abspath(a.robota)
     {"zbir": cmd_zbir, "zavershennia": cmd_zavershennia}[a.cmd](a)
 
