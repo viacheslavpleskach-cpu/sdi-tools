@@ -85,6 +85,17 @@ class PeredPush(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("Можна push", r.stdout)
 
+    def test_chas_i_spilni_faily(self):
+        # 1.5: після коду 0 — час перевірки, коміт main і файли, змінені і своїми комітами, і іншими (злито чисто)
+        self.zmina(self.b, {"x.py": "a = 1\nb = 2\nc = 30\n"}, "чужий")
+        g(self.b, "push", "-q", "origin", "main")
+        self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "свій")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        main = g(self.a, "rev-parse", "--short=7", "origin/main").strip()
+        self.assertRegex(r.stdout, r"перевірено \d\d\.\d\d\.\d{4} \d\d:\d\d .* на origin/main " + main)
+        self.assertIn("іншими після початку роботи (злито, зміни main збережено): x.py", r.stdout)
+
     def test_paralelna_versiia(self):
         # чат B відправив 1.0.1 раніше; чат A теж підняв до 1.0.1 від тієї самої бази
         self.zmina(self.b, {"y.py": "y = 2\n"}, "чужий запис")

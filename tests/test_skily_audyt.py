@@ -21,7 +21,7 @@ class TestKonfig(unittest.TestCase):
         self.temy = {tema: S.tema_konfig(self.cfg, tema) for tema in self.cfg["temy"]}
 
     def test_temy_i_shablony(self):
-        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "praktyka", "praktyka_r3"})
+        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "edrsr_r3", "praktyka", "praktyka_r3"})
         for tema, t in self.temy.items():
             s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
             for k in ("{DATA}", "{VERSII}", "{TABLYTSIA_ZAPUSKIV}", "{NEMAIE}", "{POMICHENO}"):
@@ -93,6 +93,37 @@ class TestRaund3(unittest.TestCase):
         s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
         for k in ("{STATUSY}", "{TESTY}", "{KONTROL}"):
             self.assertIn(k, s)
+
+    def test_edrsr_r3(self):
+        # 1.7: пакет раунду 3 аудиту ЄДРСР — склад edrsr, документи раундів і черг, код виправлень, матриця
+        t = S.tema_konfig(self.cfg, "edrsr_r3")
+        b = S.tema_konfig(self.cfg, "edrsr")
+        self.assertEqual(t["nazva"], "Audyt_EDRSR_R3")
+        self.assertEqual([z["id"] for z in t["zapusky"]], [z["id"] for z in b["zapusky"]])
+        self.assertEqual(t["matrytsia"], "audyt_edrsr_matrytsia.json")
+        for f in ("stan_zvirka.py", "audyt_matrytsia.py", "audyt_edrsr_matrytsia.json", "tests/test_audyt_edrsr_raund5.py",
+                  "protokoly_poshuk.py"):
+            self.assertIn(f, t["sdi_tools"])
+            self.assertTrue(pathlib.Path(KORIN, f).is_file(), f)
+        for d in ("Аудит_ЄДРСР_раунд_2_рецензія", "Аудит_ЄДРСР_третя_черга", "Звірка_дат_стадій_ОАСК_2026-12-20",
+                  "Довідник_відкритих_даних_судів"):
+            self.assertIn(d, t["dokumenty"])
+        s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
+        self.assertIn("{MATRYTSIA}", s)
+        # тести з навмисними «секретами» (зразки для детектора) у пакет не йдуть — інакше пакет не створюється
+        for f in ("tests/test_skily_audyt.py", "tests/test_audyt_spilne.py"):
+            self.assertNotIn(f, t["sdi_tools"])
+
+    def test_matrytsia_bez_klonu(self):
+        # 1.7: без клону з git чи з неповною історією матриця не формується, причина — у «чого бракує»
+        with tempfile.TemporaryDirectory() as d:
+            nenul = []
+            md = S.matrytsia_paketa(pathlib.Path(KORIN, "audyt_matrytsia.py"), pathlib.Path(d), KORIN, pathlib.Path(d), nenul)
+            self.assertIn("не сформовано", md)
+            self.assertTrue(nenul and "edrsr-tool" in nenul[0])
+            nenul = []
+            S.matrytsia_paketa(pathlib.Path(KORIN, "audyt_matrytsia.py"), None, KORIN, pathlib.Path(d), nenul)
+            self.assertTrue(nenul)
 
     def test_statusy_1_36(self):
         d = json.loads(pathlib.Path(KORIN, "audyt_praktyka_statusy.json").read_text(encoding="utf-8"))

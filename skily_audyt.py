@@ -24,6 +24,10 @@ skily_audyt_instruktsiia_proektu.md. 1.3 (20.12.2026; № 218 реєстру п�
 1.6 (20.12.2026; аудит ЄДРСР № 28, залишок): двійкові результати запусків у пакет без перевірки не йдуть — PDF
 перевіряється за текстом на учасників справ і дати народження (знайдено чи не прочитано — вилучається), parquet,
 архіви, DOCX, XLS, RTF — вилучаються; перелік із причинами — у _ZNEOSOBLENNIA.txt і karta_shliakhiv.md.
+1.7 (20.12.2026; пакет раунду 3 аудиту ЄДРСР): тема edrsr_r3 (bazova edrsr; документи раундів 1–2, черг і звірки дат
+стадій; код виправлень і тести); ключ matrytsia — матриця «до / після» всіх знахідок (audyt_matrytsia.py на клонах
+edrsr-tool і sdi-tools з історією) → 05_kontrolni_zapusky/matrytsia.md і .json, {MATRYTSIA} у завданні; клон без
+історії чи помилка матриці — у «чого бракує».
 
 Запуск (з будь-якої теки, окрім теки скрипта; спершу — скіл «sdi-tools», get.sh):
   python3 -I <sdi-tools>/skily_audyt.py zibraty --tema edrsr|praktyka|vsi --out /home/claude/audyt \
@@ -75,7 +79,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.6"
+VERSIIA = "1.7"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -563,6 +567,26 @@ def testy_paketa(skrypt, arkhiv_zip, K, nenul):
     return (K / "testy_paketa.md").read_text(encoding="utf-8").strip()
 
 
+def matrytsia_paketa(skrypt, edrsr, sdi, K, nenul):
+    """Матриця «до / після» (audyt_matrytsia.py; 1.7) → Markdown; проблеми — у nenul. Клони — повні, з історією."""
+    for nazva, d in (("edrsr-tool", edrsr), ("sdi-tools", sdi)):
+        if not d or not (pathlib.Path(d) / ".git").exists():
+            nenul.append(f"матриця «до / після»: немає клону {nazva} з git")
+            return f"- матрицю не сформовано: немає клону {nazva}"
+        if zapusk(["git", "-C", str(d), "rev-parse", "--is-shallow-repository"]).stdout.strip() == "true":
+            nenul.append(f"матриця «до / після»: клон {nazva} без повної історії — коміти «до» недоступні")
+            return f"- матрицю не сформовано: клон {nazva} без історії"
+    r = zapusk([sys.executable, "-I", str(skrypt), "--edrsr", str(edrsr), "--sdi", str(sdi), "--out", str(K / "matrytsia")],
+               cwd=str(K), timeout=3600)
+    md = K / "matrytsia.md"
+    if r.returncode or not md.is_file():
+        nenul.append(f"матриця «до / після»: код {r.returncode} — {(r.stderr or r.stdout).strip()[-200:]}")
+        if not md.is_file():
+            return f"- матрицю не сформовано (код {r.returncode})"
+    print(f"  матриця «до / після»: код {r.returncode} — {(r.stdout or '').strip().splitlines()[-1:]}")
+    return md.read_text(encoding="utf-8").strip()
+
+
 def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     t = tema_konfig(cfg, tema)
     data = a.data or datetime.date.today().isoformat()
@@ -724,6 +748,10 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
         statusy_md, rez = statusy_tablytsia(TUT / t["statusy"], pislia, do, do_dz)
         (K / "statusy_1_36.md").write_text(statusy_md + "\n", encoding="utf-8")
         (K / "statusy_1_36.json").write_text(json.dumps(rez, ensure_ascii=False, indent=1), encoding="utf-8")
+    # 4в. матриця «до / після» (1.7)
+    matr_md = ""
+    if t.get("matrytsia"):
+        matr_md = matrytsia_paketa(TUT / "audyt_matrytsia.py", kloni_temy.get("edrsr-tool"), TUT, K, nenul)
     # 5. завдання
     shablon = (TUT / t["shablon"]).read_text(encoding="utf-8")
     pomicheno = pathlib.Path(a.pomicheno).read_text(encoding="utf-8").strip() if a.pomicheno else "- нічого"
@@ -732,7 +760,8 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     zavd = (shablon.replace("{DATA}", dd).replace("{VERSII}", "; ".join(versii) or "—")
             .replace("{TABLYTSIA_ZAPUSKIV}", tablytsia(rezultaty)).replace("{POMICHENO}", pomicheno)
             .replace("{NEMAIE}", nemaie_md).replace("{KONTROL}", kontrol_md or "- контроль симптомів для цієї теми не передбачено")
-            .replace("{STATUSY}", statusy_md or "- таблицю стану для цієї теми не передбачено"))
+            .replace("{STATUSY}", statusy_md or "- таблицю стану для цієї теми не передбачено")
+            .replace("{MATRYTSIA}", matr_md or "- матрицю для цієї теми не передбачено"))
     if not t.get("testy_paketa"):
         zavd = zavd.replace("{TESTY}", "- тести пакета для цієї теми не передбачено")
     (P / "00_ЗАВДАННЯ_АУДИТОРУ.md").write_text(zavd, encoding="utf-8")
@@ -813,7 +842,7 @@ def main():
     ap = argparse.ArgumentParser(description="Пакет для зовнішнього аудиту скілів СДІ (sdi-tools skily_audyt.py " + VERSIIA + ")")
     sp = ap.add_subparsers(dest="komanda", required=True)
     z = sp.add_parser("zibraty", help="скласти пакет")
-    z.add_argument("--tema", required=True, help="тема зі skily_audyt.json (edrsr, praktyka, praktyka_r3) або vsi")
+    z.add_argument("--tema", required=True, help="тема зі skily_audyt.json (edrsr, edrsr_r3, praktyka, praktyka_r3) або vsi")
     z.add_argument("--out", required=True, help="тека результату (пакети, zip, версії одним файлом)")
     z.add_argument("--kloni", help="теки з готовими клонами через «:» (назва теки = назва репозиторію)")
     z.add_argument("--dokumenty", default="/mnt/project", help="тека документів проєкту (claude_*.md), типово /mnt/project")

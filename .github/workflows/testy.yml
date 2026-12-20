@@ -19,9 +19,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Залежності тестів (pandas, duckdb — без них тести аудиту ЄДРСР пропускаються; numpy, bm25s, PyStemmer — смисловий пошук, з 20.12.2026)
-        run: python3 -m pip install -q pandas duckdb pyyaml numpy bm25s PyStemmer
-      - name: Залежності тесту PDF аудиту ЄДРСР № 28 (reportlab, pypdf; з 20.12.2026)
-        run: python3 -m pip install -q reportlab pypdf
+      - name: Залежності тестів (перелік і пояснення — tests/vymohy.txt; нову залежність додавати туди окремим рядком)
+        run: python3 -m pip install -q -r tests/vymohy.txt
       - name: Офлайн-тести
         run: python3 -I -m unittest discover -s tests -v
