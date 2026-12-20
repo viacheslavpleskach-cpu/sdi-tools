@@ -104,5 +104,50 @@ class DopovniuvaniRiadky(unittest.TestCase):
         self.assertEqual((ner, rec["X"]["_pidpys"]), ([], "b"))
 
 
+class ZviazkyPostanov(unittest.TestCase):
+    """§ 3.4 висновку раунду 4: постанови без номера акта ВРП чи з опискою в номері (синтетичні реквізити)."""
+
+    def test_normalizatsiia_nomeriv(self):
+        s, n = U.normalizuvaty_nomery("рішення № 4/о/15-20 і № 4113/0/1517, але № 12/3дп/15-18 і 2019/о/15")
+        self.assertIn("№ 4/0/15-20", s); self.assertIn("№ 4113/0/15-17", s)
+        self.assertIn("12/3дп/15-18", s); self.assertIn("2019/о/15", s)      # інші сегменти й без року — не чіпаються
+        self.assertEqual(n, 2)
+        self.assertEqual(U.normalizuvaty_nomery("№ 4/0/15-20")[1], 0)
+
+    def rec(self):
+        R = {"3дп:1/3дп/15-18": {"id": "3дп:1/3дп/15-18", "o": "3дп", "d": "2018-03-14", "n": "1/3дп/15-18"},
+             "3дп:2/3дп/15-18": {"id": "3дп:2/3дп/15-18", "o": "3дп", "d": "2018-03-14", "n": "2/3дп/15-18"},
+             "ВРП:10/0/15-18": {"id": "ВРП:10/0/15-18", "o": "ВРП", "d": "2018-06-07", "n": "10/0/15-18", "dp": "3дп:1/3дп/15-18",
+                                "s": "Тестоградський районний суд", "_full": ""},
+             "ВРП:11/0/15-18": {"id": "ВРП:11/0/15-18", "o": "ВРП", "d": "2018-06-07", "n": "11/0/15-18", "dp": "3дп:2/3дп/15-18",
+                                "s": "Іншомістський районний суд", "_full": ""}}
+        return R
+
+    H = ("скаргу на рішення Вищої ради правосуддя від 07 червня 2018 року, ухвалене за результатами розгляду скарги на "
+         "рішення її Третьої Дисциплінарної палати від 14 березня 2018 року, УСТАНОВИЛА:")
+
+    def test_daty(self):
+        self.assertEqual(U.daty_vrp_dp(self.H), ("2018-06-07", "3дп", "2018-03-14"))
+        self.assertIsNone(U.daty_vrp_dp("скаргу на рішення Вищої ради правосуддя від 07 червня 2018 року № 10/0/15-18"))
+
+    def test_kandydaty_odyn_i_dva(self):
+        R = self.rec()
+        self.assertEqual(U.kandydaty_za_datamy(("2018-06-07", "3дп", "2018-03-14"), R), ["ВРП:10/0/15-18", "ВРП:11/0/15-18"])
+        # звуження за судом: у тексті — суддя Тестоградського районного суду
+        self.assertEqual(U.kandydaty_za_datamy(("2018-06-07", "3дп", "2018-03-14"), R, self.H + " судді Тестоградського районного суду"),
+                         ["ВРП:10/0/15-18"])
+        del R["ВРП:11/0/15-18"]
+        self.assertEqual(U.kandydaty_za_datamy(("2018-06-07", "3дп", "2018-03-14"), R), ["ВРП:10/0/15-18"])
+        self.assertEqual(U.kandydaty_za_datamy(("2018-06-07", "2дп", "2018-03-14"), R), [])   # інша палата — не кандидат
+        self.assertEqual(U.kandydaty_za_datamy(("2018-06-08", "3дп", "2018-03-14"), R), [])   # лише дата ДП — не досить
+
+    def test_vp_ne_perezapysuietsia(self):
+        v = {}
+        U.dodaty_vp(v, "ВП ВС:A"); self.assertEqual(v["vp"], "ВП ВС:A")
+        U.dodaty_vp(v, "ВП ВС:A"); self.assertEqual(v["vp"], "ВП ВС:A")
+        U.dodaty_vp(v, "ВП ВС:B"); self.assertEqual(v["vp"], ["ВП ВС:A", "ВП ВС:B"])
+        U.dodaty_vp(v, "ВП ВС:C"); self.assertEqual(v["vp"], ["ВП ВС:A", "ВП ВС:B", "ВП ВС:C"])
+
+
 if __name__ == "__main__":
     unittest.main()

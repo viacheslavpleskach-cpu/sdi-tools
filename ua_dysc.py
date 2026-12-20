@@ -341,6 +341,63 @@ def vypravlennia(p=VYPR, nepohodzheni=False):
 PROSYV = re.compile(r"(?:просив|просила|просили|просить|просять|просило)\w*[\s:][^№]{0,400}?№\s*(\d{1,5}/0/15-\d{2})(.{0,220})", re.I)
 
 
+def normalizuvaty_nomery(s):
+    """Номери актів ВРП у тексті постанови (з 1.13, раунд 5 аудиту Judex): кирилична «о»/«О» замість нуля — лише в
+    середньому сегменті «N/о/15-РР»; пропущений дефіс «N/0/15РР» → «N/0/15-РР»; пробіли навколо «/» і «-». → (текст, к-сть)."""
+    n0 = [0]
+
+    def f(m):
+        n0[0] += 1
+        return f"{m[1]}/0/15-{m[2]}"
+    s = re.sub(r"(?<![\d/])(\d{1,5})\s*/\s*[оО0]\s*/\s*15\s*-?\s*(\d{2})(?!\d)",
+               lambda m: f(m) if m[0] != f"{m[1]}/0/15-{m[2]}" else m[0], s)
+    return s, n0[0]
+
+
+R_ZA_DATAMY = re.compile(r"рішення\s+Вищої\s+ради\s+правосуддя\s+від\s+(\d{1,2})\s+([а-яі]+)\s+(\d{4})\s*(?:року|р\.)?,?\s+"
+                         r"ухвалене\s+за\s+результатами\s+розгляду\s+скарги\s+на\s+рішення\s+її\s+(Першої|Другої|Третьої)\s+"
+                         r"Дисциплінарної\s+палати\s+від\s+(\d{1,2})\s+([а-яі]+)\s+(\d{4})", re.I)
+PALATA = {"перш": "1дп", "друг": "2дп", "трет": "3дп"}
+
+
+def daty_vrp_dp(head):
+    """Постанова без номера акта: (дата рішення ВРП, палата, дата рішення ДП) з фрази «рішення Вищої ради правосуддя від …,
+    ухвалене за результатами розгляду скарги на рішення її … Дисциплінарної палати від …»; інакше None."""
+    m = R_ZA_DATAMY.search(head)
+    if not m or m[2].lower() not in MIS or m[6].lower() not in MIS:
+        return None
+    return (f"{m[3]}-{MIS[m[2].lower()]:02d}-{int(m[1]):02d}", PALATA[m[4].lower()[:4]],
+            f"{m[7]}-{MIS[m[6].lower()]:02d}-{int(m[5]):02d}")
+
+
+def kandydaty_za_datamy(daty, rec, head=""):
+    """Кандидати ВРП за датою рішення ВРП, палатою й датою рішення ДП (зв'язок dp запису ВРП або назва ВРП з датою ДП);
+    кілька — звуження за судом (основа назви суду ВРП у тексті постанови). → список id."""
+    dv, pal, dd = daty
+    dpd = {r["id"] for r in rec.values() if r["o"] == pal and r.get("d") == dd}
+    y, mo, dn = dd.split("-")
+    mis_r = next(k for k, v in MIS.items() if v == int(mo))
+    fraza = re.compile(rf"від\s+0?{int(dn)}\s+{mis_r}\s+{y}", re.I)
+    kand = [r["id"] for r in rec.values() if r["o"] == "ВРП" and r.get("d") == dv
+            and (r.get("dp") in dpd or (pal[0] in "123" and ("Перш" if pal == "1дп" else "Друг" if pal == "2дп" else "Трет") in (r.get("_full") or "")
+                                         and fraza.search(r.get("_full") or "")))]
+    if len(kand) > 1 and head:
+        za_sudom = [i for i in kand if (s := (rec[i].get("s") or "").split()) and len(s[0]) > 5 and s[0][:-3] in head]
+        if len(za_sudom) == 1:
+            return za_sudom
+    return sorted(kand)
+
+
+def dodaty_vp(v, rid):
+    """Зв'язок рішення ВРП із постановою ВП ВС (з 1.13): друга постанова щодо того самого рішення ВРП не перезаписує першу —
+    vp стає списком (tabs.js і tekst.py приймають і рядок, і список)."""
+    stare = v.get("vp")
+    if not stare or stare == rid:
+        v["vp"] = rid
+    else:
+        v["vp"] = sorted(set((stare if isinstance(stare, list) else [stare]) + [rid]))
+
+
 def predmet_oskarzhennia(head):
     """Номер акта ВРП, який оскаржено (з позовних вимог: «просив визнати протиправним … рішення … № N/0/15-РР»); інакше ""."""
     m = PROSYV.search(head)
@@ -352,6 +409,13 @@ def rezolutyvna_vs(txt):
     t = re.sub(r"\s+", " ", txt or "")
     m = list(re.finditer(r"(?i)п\s*о\s*с\s*т\s*а\s*н\s*о\s*в\s*и\s*л\s*а|у\s*х\s*в\s*а\s*л\s*и\s*л\s*а", t))
     return t[m[-1].end():m[-1].end() + 1500].lower() if m else ""
+
+
+def rezolutyvna_vs_oryhinal(txt):
+    """Резолютивна частина з регістром і нумерацією як у тексті (до 3000 знаків після останнього «постановила»)."""
+    t = re.sub(r"\s+", " ", txt or "")
+    m = list(re.finditer(r"(?i)п\s*о\s*с\s*т\s*а\s*н\s*о\s*в\s*и\s*л\s*а|у\s*х\s*в\s*а\s*л\s*и\s*л\s*а", t))
+    return t[m[-1].end():m[-1].end() + 3000] if m else ""
 
 
 def pr_typ(r, txt=""):
@@ -870,6 +934,7 @@ def main():
     vrp_by_num = {nnum(r["n"]): r for r in rec.values() if r["o"] == "ВРП"}
     dp_any = {nnum(r["n"]): r for r in rec.values() if r["o"] != "ВРП"}
     chains_vp = 0
+    normalizovano, pred_rozbizhnosti, za_datamy, neodnoznachni = [], [], [], []
     for x in vp:
         d = iso(x["date"])
         r = {"id": f"ВП ВС:{x['case']}:{d}", "o": "ВП ВС", "d": d, "n": x["case"], "pr": x.get("provadzhennia") or "",
@@ -886,9 +951,35 @@ def main():
                 obied[r["id"]] = r       # поля зіллються з основним записом після доповнень
             continue
         if txt:
-            head = re.sub(r"\s+", " ", txt[:20000])
+            head, n_norm = normalizuvaty_nomery(re.sub(r"\s+", " ", txt[:20000]))
+            rezol, n_norm2 = normalizuvaty_nomery(rezolutyvna_vs_oryhinal(txt))
+            if n_norm or n_norm2:
+                normalizovano.append((r["id"], f"нормалізовано номерів: {n_norm + n_norm2}"))
             nums = [m[1] for m in re.finditer(r"№\s*(\d{1,5}/0/15-\d{2})", head)]
             pred = predmet_oskarzhennia(head)
+            # з 1.13: предмета в позовних вимогах немає — перший номер акта ВРП у резолютивній частині (11-121сап18)
+            nums_rez = [m[1] for m in re.finditer(r"№\s*(\d{1,5}/0/15-\d{2})", rezol)]
+            if not pred and nums_rez and vrp_by_num.get(nnum(nums_rez[0])):
+                pred = nums_rez[0]
+                if nnum(pred) not in {nnum(n) for n in nums}:
+                    nums.append(pred)
+            elif pred and nums_rez and nnum(nums_rez[0]) != nnum(pred):
+                pred_rozbizhnosti.append((r["id"], f"позовні вимоги {pred} | резолютивна частина {nums_rez[0]}"))
+                # номера з позовних вимог серед рішень вкладки немає, а з резолютивної частини — є: предмет — за
+                # резолютивною частиною суду (990SCGC/8/26: «178/0/15-26» лише в позовних вимогах, усюди інде — 179/0/15-26)
+                if not vrp_by_num.get(nnum(pred)) and vrp_by_num.get(nnum(nums_rez[0])):
+                    pred = nums_rez[0]; r["predd"] = "резолютивна частина"
+                    if nnum(pred) not in {nnum(n) for n in nums}:
+                        nums.append(pred)
+            if not pred and not any(vrp_by_num.get(nnum(n)) for n in nums):
+                daty = daty_vrp_dp(head)
+                if daty:             # з 1.13: номера немає — кандидат за датами ВРП і ДП, палатою й судом
+                    kand = kandydaty_za_datamy(daty, rec, head)
+                    if len(kand) == 1:
+                        pred = rec[kand[0]]["n"]; nums = [pred]; r["predd"] = "за датами"
+                        za_datamy.append((r["id"], f"→ {kand[0]} (ВРП {daty[0]}, {daty[1]} {daty[2]})"))
+                    else:
+                        neodnoznachni.append((r["id"], f"ВРП {daty[0]}, {daty[1]} {daty[2]} — кандидатів {len(kand)} {kand[:5]}"))
             if pred:                 # предмет оскарження названо — переглядається лише він, решта номерів лише згадуються
                 r["pred"] = pred
                 zg = [v["id"] for n in dict.fromkeys(nums) if nnum(n) != nnum(pred) and (v := vrp_by_num.get(nnum(n)))]
@@ -898,7 +989,7 @@ def main():
             for n in nums:
                 v = vrp_by_num.get(nnum(n))
                 if v:
-                    r["vrp"] = v["id"]; v["vp"] = r["id"]; chains_vp += 1
+                    r["vrp"] = v["id"]; dodaty_vp(v, r["id"]); chains_vp += 1
                     break
             else:
                 dps = [m[1] for m in re.finditer(r"№\s*(\d{1,5}/[123]дп/15-\d{2})", head)]
@@ -916,7 +1007,7 @@ def main():
                 if old.get(k):
                     r[k] = old[k]
             if old.get("vrp") in rec:
-                r["vrp"] = old["vrp"]; rec[old["vrp"]]["vp"] = r["id"]; chains_vp += 1; z_poperednogo += 1
+                r["vrp"] = old["vrp"]; dodaty_vp(rec[old["vrp"]], r["id"]); chains_vp += 1; z_poperednogo += 1
             elif old.get("dpx") in rec:
                 r["dpx"] = old["dpx"]; rec[old["dpx"]].setdefault("vpx", []).append(r["id"]); z_poperednogo += 1
         rec[r["id"]] = r
@@ -1346,6 +1437,15 @@ def main():
     print((f"записів для перенаправлення вже немає: {nevzhyti}; " if nevzhyti else "")
           + f"змішаних рішень ДП: {sum(1 for r in out if r.get('zm'))}; вид за уточненою назвою: {v_z_nazvy}; "
           + (f"набір стягнень 305877d5 оновлено {stj_nab_data}" if stj_nab else "стягнення з набору 305877d5 не взято"))
+    print(f"постанови ВП ВС: номер акта нормалізовано (кирилична «о», пропущений дефіс) {len(normalizovano)} {normalizovano[:10]}; "
+          f"зв'язок за датами ВРП і ДП {len(za_datamy)} {za_datamy[:10]}; неоднозначні (ручна звірка) {len(neodnoznachni)} {neodnoznachni[:10]}; "
+          f"предмет у позовних вимогах і в резолютивній частині різний {len(pred_rozbizhnosti)} {pred_rozbizhnosti[:10]}")
+    if a.zvit:
+        os.makedirs(a.zvit, exist_ok=True)
+        with open(os.path.join(a.zvit, "zviazky_vpvs.csv"), "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f, delimiter=";"); w.writerow(["id", "stan", "opys"])
+            w.writerows([(i, s, o) for s, xs in (("за датами", za_datamy), ("неоднозначно", neodnoznachni), ("розбіжність предмета", pred_rozbizhnosti),
+                                       ("номер нормалізовано", normalizovano)) for i, o in xs])
     if povtory_naboru:
         print(f"повтор номера акта в наборі 16a4fb23 з іншою датою (узято перший, решту не додано): {povtory_naboru}")
     print(f"карантин (немає у відкритих даних ВРП і посилання hcj.gov.ua): {len(karantyn)}"
