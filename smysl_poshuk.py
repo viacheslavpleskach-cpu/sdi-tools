@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.1.0 (20.12.2026): аудит «Судова практика у документах ВРП», етап 5.
+Автор: В'ячеслав Плескач. Версія 1.1.1 (20.12.2026; рецензія раунду 3, Н7): --porivniaty — спершу склад обох
+JSON (розділ vidtvoriuvanist і перелік результатів), далі рекурсивне порівняння всієї стабільної частини: пропущений
+чи зайвий запис розбору, інший тип, NaN чи нескінченність — розбіжність; бали — з допуском TOCHNIST; версія скрипта
+й бібліотек — довідково (протокол P19 зіставляє 1.0.2 і 1.1.x).
+Версія 1.1.0 (20.12.2026): аудит «Судова практика у документах ВРП», етап 5.
 № 9 (протокол P19, рецензія раунду 2, § 3): модель запиту — з фіксованої ревізії huggingface.co (MODEL_REVISIIA) з
 перевіркою SHA-256 кожного файла; стале сортування (за рівних оцінок — менший номер фрагмента; відбір перших K теж
 стабільний, тож межа K не залежить від порядку в пам'яті); --json має розділ «vidtvoriuvanist» (запит до й після
@@ -55,7 +59,7 @@ SDI_POSHUK_MODEL=<тека onnx> (файли звіряються з SHA-256 р�
 import argparse, fcntl, gzip, hashlib, json, os, pickle, platform, re, shutil, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.1.0'
+VERSIIA = '1.1.1'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 # Модель запиту — фіксована ревізія (аудит № 9: раніше файли бралися з main без перевірки). SHA-256 — LFS-oid
 # huggingface.co для ревізії; Constant_7_attr__value — не LFS, сума пораховано після завантаження з тієї ж ревізії.
@@ -638,43 +642,63 @@ def stabilna(d):
 def porivniaty(f1, f2):
     """Порівняння стабільних частин двох JSON: впорядковані фрагменти й ранги — точно, бали — з допуском TOCHNIST.
     → список розбіжностей."""
+    import math
     a, b = cytaty_json(f1), cytaty_json(f2)
     rozb = []
-    va, vb = a.get('vidtvoriuvanist') or {}, b.get('vidtvoriuvanist') or {}
-    for k in sorted(set(va) | set(vb)):
-        if k != 'biblioteky' and va.get(k) != vb.get(k):
-            rozb.append(f'vidtvoriuvanist.{k}: {json.dumps(va.get(k), ensure_ascii=False)[:200]} ≠ '
-                        f'{json.dumps(vb.get(k), ensure_ascii=False)[:200]}')
-    if va.get('biblioteky') != vb.get('biblioteky'):
-        rozb.append(f'бібліотеки різні (середовище не тотожне): {va.get("biblioteky")} ≠ {vb.get("biblioteky")}')
+    tol = {"bal_vektora_syryi": TOCHNIST["bal_vektora"], "bal_vektora": TOCHNIST["bal_vektora"],
+           "bal_bm25": TOCHNIST["bal_bm25"], "bal": TOCHNIST["bal_rrf"],
+           "rrf_bm25": TOCHNIST["bal_rrf"], "rrf_vektor": TOCHNIST["bal_rrf"]}
 
-    def ryad(d):
-        return [(x.get('misce'), (x.get('komponenty') or {}).get('fragment'), x.get('nomer'), x.get('punkt')) for x in
-                d.get('rezultaty', [])]
-    if ryad(a) != ryad(b):
-        rozb.append('порядок видачі різний: ' + json.dumps([x for x in zip(ryad(a), ryad(b)) if x[0] != x[1]][:5],
-                                                           ensure_ascii=False))
-    tol = {'bal_vektora_syryi': TOCHNIST['bal_vektora'], 'bal_vektora': TOCHNIST['bal_vektora'],
-           'bal_bm25': TOCHNIST['bal_bm25'], 'bal': TOCHNIST['bal_rrf']}
-    for x, y in zip(a.get('rezultaty', []), b.get('rezultaty', [])):
-        kx, ky = x.get('komponenty') or {}, y.get('komponenty') or {}
-        for k in sorted(set(kx) | set(ky)):
-            u, v = kx.get(k), ky.get(k)
-            if k in tol and isinstance(u, (int, float)) and isinstance(v, (int, float)):
-                if abs(u - v) > tol[k]:
-                    rozb.append(f'місце {x.get("misce")}: {k} {u} ≠ {v}')
-            elif u != v:
-                rozb.append(f'місце {x.get("misce")}: {k} {u} ≠ {v}')
-    if json.dumps(a.get('rozbir'), sort_keys=True) != json.dumps(b.get('rozbir'), sort_keys=True):
-        for p, q in zip(a.get('rozbir') or [], b.get('rozbir') or []):
-            for k in ('misce_za_nomerom', 'kandydativ_zlyttia'):
-                if p.get(k) != q.get(k):
-                    rozb.append(f'розбір {p.get("nomer")}: {k} {p.get(k)} ≠ {q.get(k)}')
-            for u, v in zip(p.get('naikrashchi', []), q.get('naikrashchi', [])):
-                for k in ('fragment', 'rang_bm25', 'rang_vektor', 'misce_do_zghortannia', 'misce_fragmenta', 'misce_akta'):
-                    if u.get(k) != v.get(k):
-                        rozb.append(f'розбір {p.get("nomer")}, фрагмент {u.get("fragment")}: {k} {u.get(k)} ≠ {v.get(k)}')
+    def check(x, y, path, key=None):
+        if any(isinstance(z, float) and not math.isfinite(z) for z in (x, y)):
+            rozb.append(path + ": нечисловий або нескінченний бал")
+        elif key in tol and all(type(z) in (int, float) for z in (x, y)):
+            if abs(x - y) > tol[key]:
+                rozb.append(path + ": різниця перевищує допуск")
+        elif type(x) is not type(y):
+            rozb.append(path + ": різні типи")
+        elif isinstance(x, dict):
+            for k in sorted(x.keys() ^ y.keys()):
+                rozb.append(path + "." + k + ": поля немає в одному запуску")
+            for k in sorted(x.keys() & y.keys()):
+                check(x[k], y[k], path + "." + k, k)
+        elif isinstance(x, list):
+            if len(x) != len(y):
+                rozb.append(f"{path}: кількість {len(x)} ≠ {len(y)}")
+            for i, (u, v) in enumerate(zip(x, y)):
+                check(u, v, f"{path}[{i}]")
+        elif x != y:
+            rozb.append(path + ": значення відрізняються")
+
+    for d in (a, b):
+        if not isinstance(d, dict) or not isinstance(d.get("vidtvoriuvanist"), dict) or not isinstance(d.get("rezultaty"), list):
+            return ["Немає даних відтворюваності або списку результатів"]
+    check(bez_dovidkovykh(a), bez_dovidkovykh(b), "$")
     return rozb
+
+
+def bez_dovidkovykh(d):
+    """Стабільна частина без версії скрипта й бібліотек: їх порівнюють довідково (dovidkovo()), бо протокол P19
+    зіставляє запуски різних версій (рецензія раунду 3, § 3); результат видачі від них не залежить напряму."""
+    d = stabilna(d)
+    d.pop('skrypt', None)
+    v = dict(d.get('vidtvoriuvanist') or {})
+    for k in ('skrypt', 'biblioteky'):
+        v.pop(k, None)
+    d['vidtvoriuvanist'] = v
+    return d
+
+
+def dovidkovo(f1, f2):
+    """Відмінності версії скрипта й бібліотек — довідково, не розбіжність."""
+    a, b = cytaty_json(f1), cytaty_json(f2)
+    va, vb = a.get('vidtvoriuvanist') or {}, b.get('vidtvoriuvanist') or {}
+    out = []
+    if va.get('skrypt') != vb.get('skrypt'):
+        out.append(f'версія скрипта: {va.get("skrypt")} ≠ {vb.get("skrypt")}')
+    if va.get('biblioteky') != vb.get('biblioteky'):
+        out.append(f'бібліотеки (середовище не тотожне): {va.get("biblioteky")} ≠ {vb.get("biblioteky")}')
+    return out
 
 
 def main():
@@ -696,6 +720,8 @@ def main():
     if a.porivniaty:
         rozb = porivniaty(*a.porivniaty)
         print('Стабільні частини збігаються.' if not rozb else f'Розбіжностей: {len(rozb)}\n' + '\n'.join(rozb))
+        for x in dovidkovo(*a.porivniaty):
+            print(f'Довідково: {x}')
         return 1 if rozb else 0
     if not a.zapyt:
         ap.error('потрібен запит')

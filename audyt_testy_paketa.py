@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Тести пакета зовнішнього аудиту на заново розпакованому архіві — без сусідніх репозиторіїв і без мережі.
 
-Автор: В'ячеслав Плескач. Версія 1.0.0 (20.12.2026): аудит «Судова практика у документах ВРП», № 35 (критерій
+Автор: В'ячеслав Плескач. Версія 1.1.0 (20.12.2026; рецензія раунду 3, Н9): обов'язкові набори — непорожні; повні ID
+обов'язкових методів (POTRIBNI) — кожен рівно один раз; невдалий підтест і ненульовий код процесу — невдача навіть за
+непорожнього результату. Версія 1.0.0 (20.12.2026): аудит «Судова практика у документах ВРП», № 35 (критерій
 раунду 2: запустити тести на заново розпакованому архіві без сусідніх репозиторіїв; перевірити залежності й виконання
 тестів, зокрема DuckDB і трьох методів кешу; одного імпорту недостатньо).
 
@@ -35,7 +37,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 sys.dont_write_bytecode = True
 
 # (назва набору, тека в 03_kod, команда: discover (start, pattern) або shell)
@@ -53,6 +55,12 @@ OBOVIAZKOVI = {
     "test_vrp_kesh.": "три методи кешу vrp_vidkryti_dani (№ 35: у пакеті раунду 1 не завантажилися)",
     "cjeu-indeks/test_zbir.": "збирач cjeu-indeks з DuckDB (№ 35: у раунді 1 пропущено без DuckDB)",
 }
+POTRIBNI = {
+    "test_vrp_kesh.": {"sdi-tools/test_vrp_kesh.TestKesh.test_" + x
+                       for x in ("mistse", "syroty", "zamok_mezha")},
+    "cjeu-indeks/test_zbir.": {"cjeu-indeks/test_zbir.TestZbir.test_" + x
+                              for x in ("akty", "celex_z_spravy", "haluzi_lyshe_iuropa", "prizvyshcha")},
+}
 PAKETY = ["duckdb", "lxml", "numpy", "bm25s", "PyStemmer", "pandas", "openpyxl", "scipy"]
 SKILY_ZI_SKRYPTAMY = ["praktyka-vs-lpd", "praktyka-espl", "praktyka-codices", "praktyka-cjeu"]
 
@@ -64,6 +72,10 @@ rez = []
 class R(unittest.TextTestResult):
     def _z(self, t, stan, info=""):
         rez.append({"test": t.id(), "stan": stan, "info": str(info)[:600]})
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            self._z(subtest, "невдача", self._exc_info_to_string(err, test)[-600:])
     def addSuccess(self, t): super().addSuccess(t); self._z(t, "пройдено")
     def addSkip(self, t, r): super().addSkip(t, r); self._z(t, "пропущено", r)
     def addExpectedFailure(self, t, e): super().addExpectedFailure(t, e); self._z(t, "очікувана невдача")
@@ -150,8 +162,8 @@ def vykonaty(P):
                 nab["komanda"] = f"cd 03_kod/{teka} && python3 -I -m unittest discover -s {arg[0]} -p '{arg[1]}'"
                 r = subprocess.run(cmd, cwd=str(d), env=env, capture_output=True, text=True, timeout=1800)
                 testy = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else []
-                if r.returncode and not testy:
-                    testy = [{"test": "(запуск)", "stan": "не завантажено", "info": (r.stderr or r.stdout)[-600:]}]
+                if r.returncode or not testy:
+                    testy += [{"test": "(запуск)", "stan": "не завантажено", "info": (r.stderr or r.stdout or f"код {r.returncode}, набір порожній")[-600:]}]
                 for x in testy:
                     x["test"] = f"{teka}/{x['test']}" if not x["test"].startswith("(") else x["test"]
                 nab["testy"] = testy
@@ -171,9 +183,12 @@ def vykonaty(P):
     obov = []
     for kl, chomu in OBOVIAZKOVI.items():
         tt = [x for x in vsi if kl in x["test"]]
+        ids = [x["test"] for x in tt]
+        problemy = [f"{name}: кількість {ids.count(name)} замість 1"
+                    for name in sorted(POTRIBNI[kl]) if ids.count(name) != 1]
         obov.append({"kliuch": kl, "chomu": chomu, "testiv": len(tt),
                      "proishly": sum(1 for x in tt if x["stan"] == "пройдено"),
-                     "ne_proishly": [f"{x['test']}: {x['stan']}" for x in tt if x["stan"] != "пройдено"]})
+                     "ne_proishly": problemy + [f"{x['test']}: {x['stan']}" for x in tt if x["stan"] != "пройдено"]})
     rez["oboviazkovi"] = obov
     rez["usogo"] = {}
     for x in vsi:

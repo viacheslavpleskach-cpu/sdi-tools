@@ -5,7 +5,9 @@
 27б, 28, 29а, 29б, 31, 32а, 32б, 33а, 33б, 34а, 34б; критерії закриття раунду 2), спільні з tests/test_praktyka.py
 (клас AudytEtap4). Модулі: codices-indeks (codices.py, zbir.py), cjeu-cellar (cjeu.py, cellar/zbir.py, cellar/judex.py),
 cjeu-indeks/zbir.py (потрібен duckdb; без нього — «не перевірено»).
-Версія 1.4.0 (20.12.2026): перевірки етапу 5 — № 9 (09а стале сортування рівних оцінок і межа K; 09б JSON
+Версія 1.5.0 (20.12.2026): раунд 3 аудиту практики — перевірки Н1 (конфлікт дат і проваджень у групі
+ID ЄДРСР ВП ВС), Н2 (межі run у DOCX ВП ВС), Н7 (--porivniaty смислового пошуку); № 26б (Н12) — резолютивна частина
+порівнюється повністю. Версія 1.4.0 (20.12.2026): перевірки етапу 5 — № 9 (09а стале сортування рівних оцінок і межа K; 09б JSON
 відтворюваності: ревізія й SHA-256 моделі, SHA-256 файлів індексу, параметри, компоненти оцінки, два запуски — та сама
 стабільна частина; 09в розбір місць еталонного акта) і № 32 для hudoc.py (32в) і smysl_poshuk.py (32г: файл без
 SHA-256, змінений локальний файл, переопублікований тег, обрив між частинами, похідний кеш). Для smysl потрібні numpy,
@@ -69,7 +71,7 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 sys.dont_write_bytecode = True   # код пакета імпортується: __pycache__ не має з'явитися в теці пакета й архіві
 
 MODULI = {
@@ -710,7 +712,8 @@ def p26b(m):
     di = "On those grounds, the Court hereby: " + "declares " * 800
     r = m.rozbyty(f'<html><body><a name="MO"></a><p>1 First.</p><p>2 Second.</p><a name="DI"></a><p>{di}</p>'
                   '</body></html>'.encode())
-    return len(r["rezoliutyvna"]) <= 6000, {"довжина": len(r["rezoliutyvna"]), "очікувано": len(di)}
+    return r["rezoliutyvna"].strip() != di.strip(), {
+        "довжина": len(r["rezoliutyvna"].strip()), "очікувано": len(di.strip())}
 
 
 def p26c(m):
@@ -1301,6 +1304,94 @@ def p32v(m):
     return bool(vady), vady or "відмова без SHA-256, змінена база, обрив між частинами — правильно"
 
 
+# ---------- раунд 3 (рецензія 20.12.2026): Н1, Н2, Н7 ----------
+def pN1(m):
+    """Н1: один ID ЄДРСР, записи з різними датами (і конфлікт у другому та третьому записах за порожнього першого) —
+    формули цитування немає, «КОНФЛІКТ РЕКВІЗИТІВ»."""
+    a = [dict(_vpvs=True, edrsr="123", date=d, case="1/2") for d in ("01.02.2025", "02.02.2025")]
+    b = [dict(_vpvs=True, edrsr="1", case="1", date="01.02.2026", provadzhennia=x) for x in ("", "a", "b")]
+    vady = []
+    for nazva, rows in (("дві дати", a), ("провадження 2 і 3", b)):
+        g = m.zghrupuvaty_vpvs(rows)[0]
+        if "КОНФЛІКТ" not in m.cite(g):
+            vady.append(f"{nazva}: {m.cite(g)[:120]}")
+    return bool(vady), vady or "конфлікт показано в обох випадках"
+
+
+def _docx(t, abzatsy):
+    """DOCX з абзаців; абзац — список run: (текст, жирний?) або «br»."""
+    import zipfile
+    ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    def run(x):
+        if x == "br":
+            return "<w:r><w:br/></w:r>"
+        tekst, bold = x
+        return f'<w:r>{"<w:rPr><w:b/></w:rPr>" if bold else ""}<w:t xml:space="preserve">{tekst}</w:t></w:r>'
+    xml = f"<w:document {ns}><w:body>" + "".join("<w:p>" + "".join(run(x) for x in a) + "</w:p>" for a in abzatsy) \
+        + "</w:body></w:document>"
+    f = os.path.join(t, "t.docx")
+    with zipfile.ZipFile(f, "w") as z:
+        z.writestr("word/document.xml", xml)
+    return f
+
+
+def pN2(m):
+    """Н2: межі run у DOCX ВП ВС. Перенесення рядка PDF (той самий формат) — пробіл; зміна формату всередині слова,
+    яке є в тексті документа, — без пробілу; зміна формату між словами — пробіл; номер пункту окремим run — пункт."""
+    with tempfile.TemporaryDirectory() as t:
+        s = m.convert(_docx(t, [
+            [("дисциплінарна відповідальність", False)],
+            [("притягнення до дисцип", False), ("лінарна", True)],
+            [("Велика Палата Верховного Суду", False), ("ПОСТАНОВИЛА:", True)],
+            [("скаргу до Вищої ради правосуддя", False), ("від 1 березня", False)],
+            [("36.", False), ("16 листопада 2023 року суддя", False)],
+            [("рішення від 01.02.2024 року", False), "br", ("№ 12", False)]]))
+    a = s.split("\n\n")
+    ochik = ["притягнення до дисциплінарна", "Велика Палата Верховного Суду ПОСТАНОВИЛА:",
+             "скаргу до Вищої ради правосуддя від 1 березня", "36. 16 листопада 2023 року суддя",
+             "рішення від 01.02.2024 року № 12"]
+    vady = [f"очікувано «{o}», є «{x}»" for o, x in zip(ochik, a[1:]) if o != x]
+    nomery = [n for n, _ in m.rozmityty(a) if n]
+    if "36" not in nomery:
+        vady.append(f"п. 36 не розпізнано: {nomery}")
+    return bool(vady), vady or a[1:]
+
+
+def pN7(m):
+    """Н7: --porivniaty — пропущений запис розбору, зайвий запис, NaN і зміна штрафу — розбіжність;
+    тотожні файли й файли, що різняться лише версією скрипта, — без розбіжностей."""
+    import copy
+    base = {"vidtvoriuvanist": {"parametry": {"n": 2}}, "rezultaty": [
+        {"misce": 1, "nomer": "1/1дп/15-26", "punkt": "3", "komponenty": {"fragment": 5, "bal": 0.03, "shtraf": 0.0}}],
+        "rozbir": [{"nomer": "1/1дп/15-26", "misce_za_nomerom": 1,
+                    "naikrashchi": [{"fragment": 5, "rrf_vektor": 0.016, "bal_bm25": 7.5, "shtraf": 0.0}]},
+                   {"nomer": "2/3дп/15-26", "misce_za_nomerom": 2,
+                    "naikrashchi": [{"fragment": 9, "rrf_vektor": 0.015, "bal_bm25": 6.1, "shtraf": 0.0}]}],
+        "nestabilne": {"chas_s": 1.0}}
+    zminy = {"пропущено запис розбору": lambda d: d["rozbir"].pop(),
+             "зайвий запис розбору": lambda d: d["rozbir"].append(copy.deepcopy(d["rozbir"][0])),
+             "NaN у балі": lambda d: d["rozbir"][0]["naikrashchi"][0].__setitem__("bal_bm25", float("nan")),
+             "інший штраф": lambda d: d["rozbir"][0]["naikrashchi"][0].__setitem__("shtraf", 0.5)}
+    vady = []
+    with tempfile.TemporaryDirectory() as t:
+        fa = os.path.join(t, "a.json")
+        pathlib.Path(fa).write_text(json.dumps(base), encoding="utf-8")
+        for nazva, zmina in [("тотожні", None)] + list(zminy.items()):
+            d = copy.deepcopy(base); d["nestabilne"]["chas_s"] = 2.0
+            if zmina:
+                zmina(d)
+            fb = os.path.join(t, "b.json")
+            pathlib.Path(fb).write_text(json.dumps(d), encoding="utf-8")
+            r = m.porivniaty(fa, fb)
+            if bool(r) != bool(zmina):
+                vady.append(f"{nazva}: {r or 'розбіжностей не знайдено'}")
+        d = copy.deepcopy(base); d["vidtvoriuvanist"]["skrypt"] = "інша"   # версія — довідково (P19 зіставляє версії)
+        pathlib.Path(fb).write_text(json.dumps(d), encoding="utf-8")
+        if m.porivniaty(fa, fb):
+            vady.append("інша версія скрипта вважається розбіжністю")
+    return bool(vady), vady or "усі 6 випадків розпізнано"
+
+
 PEREVIRKY = [
     (3, "praktyka_poshuk", "номери пунктів «2.1.» і «3.Текст»", p03),
     (10, "lpd", "друге рішення позиції за --sprava", p10),
@@ -1351,6 +1442,9 @@ PEREVIRKY = [
     ("9в", "smysl", "смисловий пошук: розбір місць еталонного акта і спільний текст", p09c),
     ("32в", "hudoc", "індекс HUDOC: без SHA-256, змінена база, обрив між частинами", p32v),
     ("32г", "smysl", "індекс смислового пошуку: SHA-256, змінений файл, тег, обрив, похідний кеш", p32g),
+    ("Н1", "praktyka_poshuk", "ВП ВС: один ID ЄДРСР, різні дати чи провадження", pN1),
+    ("Н2", "praktyka_poshuk", "DOCX ВП ВС: межі run — перенесення рядка, формат, номер пункту", pN2),
+    ("Н7", "smysl", "--porivniaty: пропущений чи зайвий запис, NaN, штраф", pN7),
 ]
 
 

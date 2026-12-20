@@ -345,7 +345,9 @@ class AudytEtap2(unittest.TestCase):
                 z.writestr("word/document.xml", xml)
             s = praktyka.convert(f)
         self.assertIn("судово-медичної", s)
-        # межа рядка всередині слова без дефіса не відрізняється від кінця рядка — пробіл (обмеження, див. звіт етапу 2)
+        # Межа run того самого формату між літерами — перенесення рядка PDF, тобто межа слів (так у 151 зі 168
+        # DOCX ВП ВС, ≈ 45 тис. місць); слово, розірване без дефіса, не відрізняється від неї (рецензія раунду 3, Н2:
+        # зміну формату всередині слова перевіряє AudytRaund3.test_N2_mezhi_run)
         self.assertIn("дисципл інарної", s)
 
     def test_03_skorochennia_i_prykhovani_zbihy(self):
@@ -790,6 +792,106 @@ class AudytEtap5Hudoc(unittest.TestCase):
         self.assertIsNone(hudoc.sha_vypusku({}, "slovnyky.json"))
 
 
+class AudytRaund3(unittest.TestCase):
+    """Аудит практики, рецензія раунду 3 (20.12.2026; документ проєкту «Аудит_практики_раунд_3_рішення_і_план.md»):
+    тести аудитора (Praktyka_R3_tests.py, extra.py) у межах sdi-tools — Н1, Н2, № 3 (повтор «2.1»), Н7, Н9, Н12.
+    На коді плагіна 1.70.0 падають усі, крім позитивних контролів (test_N1_bez_id, перший випадок Н7)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.smysl = zavantazhyty("smysl_poshuk_r3", "smysl_poshuk.py")
+        cls.paket = zavantazhyty("audyt_testy_paketa_r3", "audyt_testy_paketa.py")
+
+    def perevir(self, f, m):
+        symptom, vyvid = f(m)
+        self.assertFalse(symptom, vyvid)
+
+    # Н1
+    def test_N1_konflikt_dat_i_provadzhen(self): self.perevir(kontrol.pN1, praktyka)
+
+    def test_N1_bez_id_ne_hrupuietsia(self):
+        self.assertEqual(len(praktyka.zghrupuvaty_vpvs([{}, {}])), 2)
+
+    def test_N1_perestanovka_riadkiv(self):
+        rows = [dict(_vpvs=True, edrsr="9", case="1/2", date=d) for d in ("", "01.02.2025", "02.02.2025")]
+        for r in (rows, rows[::-1]):
+            self.assertTrue(praktyka.zghrupuvaty_vpvs([dict(x) for x in r])[0].get("_konflikt"))
+
+    # Н2 — межі run у DOCX ВП ВС
+    def test_N2_mezhi_run(self): self.perevir(kontrol.pN2, praktyka)
+
+    def test_N2_defis_tab_br(self):
+        import tempfile, zipfile
+        xml = ('<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>судово-</w:t></w:r><w:r><w:t>медична</w:t>'
+               '<w:tab/><w:t>експертиза</w:t><w:br/><w:t>від </w:t><w:t>суду</w:t></w:r></w:p></w:body></w:document>')
+        with tempfile.TemporaryDirectory() as t:
+            f = os.path.join(t, "a.docx")
+            with zipfile.ZipFile(f, "w") as z:
+                z.writestr("word/document.xml", xml)
+            self.assertEqual(praktyka.convert(f), "судово-медична експертиза від суду")
+
+    def test_N2_kesh_novoho_rozboru(self):
+        """Старий кеш тексту ВП ВС (розбір до 1.5.0) не читається: інша назва файла кешу."""
+        import inspect
+        self.assertIn(".vpvs2.txt", inspect.getsource(praktyka.text_of))
+
+    # № 3: повтор підпункту
+    def test_03_povtor_pidpunktu(self):
+        self.assertEqual([x for x, _ in praktyka.rozmityty(["2. Abc", "2.1. Foo", "2.1. Bar"])], ["2", "2.1", ""])
+
+    # Н7
+    def test_N7_porivniaty(self): self.perevir(kontrol.pN7, self.smysl)
+
+    # Н9 — тести пакета: порожній набір і неповний перелік обов'язкових методів
+    def _paket(self, nabory, z_codices):
+        import pathlib, tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as t:
+            for name in ("sdi-tools", "cjeu-indeks") + (("codices-indeks",) if z_codices else ()):
+                p = pathlib.Path(t) / "03_kod" / name / "tests"
+                p.mkdir(parents=True)
+                if name != "codices-indeks":
+                    fn = "test_vrp_kesh.py" if name == "sdi-tools" else "test_zbir.py"
+                    (p / fn).write_text("import unittest\nclass T(unittest.TestCase):\n    def test_one(self): pass\n")
+            with patch.object(self.paket, "NABORY", [self.paket.NABORY[i] for i in nabory]), patch("sys.stdout"):
+                return self.paket.vykonaty(pathlib.Path(t))
+
+    def test_N9_porozhnii_nabir(self):
+        self.assertFalse(self._paket([1, 3, 5], True)["dobre"])
+
+    def test_N9_nepovnyi_pereli_oboviazkovykh(self):
+        self.assertFalse(self._paket([1, 5], False)["dobre"])
+
+    # Звірка розбору DOCX ВП ВС з еталоном (vpvs_docx_zvirka.py)
+    def test_vpvs_docx_zvirka(self):
+        import pathlib, subprocess, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            teka = pathlib.Path(t) / "docx"; teka.mkdir()
+            kontrol._docx(str(teka), [[("1.", False), ("Текст пункту", False)], [("2. Далі", False)]])
+            (teka / "t.docx").rename(teka / "F1.docx")
+            reg = pathlib.Path(t) / "reg.csv"
+            reg.write_text("id,title\nF1,ВП-ВС_01.01.2026_990scgc-1-26.docx\n", encoding="utf-8")
+            et = pathlib.Path(t) / "et.csv"
+            skr = os.path.join(KORIN, "vpvs_docx_zvirka.py")
+            vyklyk = [sys.executable, "-I", skr, "--reg-vpvs", str(reg), "--teka", str(teka), "--etalon", str(et)]
+            self.assertEqual(subprocess.run(vyklyk + ["--zapysaty"], capture_output=True).returncode, 0)
+            r = subprocess.run(vyklyk, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("розбіжностей 0", r.stdout)
+            et.write_text(et.read_text(encoding="utf-8").replace(",1 2,", ",1,").replace(",2,1 ", ",1,1 "),
+                          encoding="utf-8")
+            r = subprocess.run(vyklyk, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("РОЗБІЖНІСТЬ", r.stdout)
+
+    # Н12 — резолютивна частина порівнюється повністю
+    def test_N12_kinets_tekstu(self):
+        class Parser:
+            def rozbyty(self, html):
+                return {"rezoliutyvna": ("On those grounds, the Court hereby: " + "declares " * 800).strip()[:-1]}
+        self.assertTrue(kontrol.p26b(Parser())[0])
+
+
 class KontrolSymptomiv(unittest.TestCase):
     """audyt_kontrol_praktyky.py: механіка, а не стан вад (стан — у AudytRaund1)."""
 
@@ -807,7 +909,8 @@ class KontrolSymptomiv(unittest.TestCase):
         self.assertEqual([x["n"] for x in rez], [3, 10, 11, 17, 18, 26, 27, 1, "3б", 4, 5, "6б", 12, 13, 14,
                                                  15, 16, "17б", "18б", "18в", 20, "21а", "21б", "21в", "21г", "36а", "36б",
                                                  22, "23а", "23б", "26б", "26в", "26г", "27б", 28, "29а", "29б", 31, "32а",
-                                                 "32б", "33а", "33б", "34а", "34б", "9а", "9б", "9в", "32в", "32г"])
+                                                 "32б", "33а", "33б", "34а", "34б", "9а", "9б", "9в", "32в", "32г",
+                                                 "Н1", "Н2", "Н7"])
         self.assertTrue(all(x["stan"] == "не перевірено" for x in rez))
         self.assertIsNone(l06)
 

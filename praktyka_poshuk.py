@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.4.1 (20.12.2026): у постановах ВП ВС абзац без номера після пункту N — «п. N
+Автор: В'ячеслав Плескач. Версія 1.5.0 (20.12.2026; аудит практики, рецензія раунду 3, Н1, Н2, № 3): DOCX постанов
+ВП ВС розбираються в порядку XML (convert(): перенесення рядка PDF — пробіл, зміна формату всередині слова — без пробілу,
+номер пункту окремим run — пункт; звірка з еталоном на 168 файлах Диска — vpvs_docx_zvirka.py), кеш тексту — «.vpvs2.txt»
+(старий розбір не читається); конфлікт реквізитів у групі ID ЄДРСР — за всіма відомими датами, справами й провадженнями
+усіх записів групи (Н1); повтор підпункту «2.1.» — «номер не розпізнано». Версія 1.4.1 (20.12.2026): у постановах ВП ВС абзац без номера після пункту N — «п. N
 (продовження)» до заголовка, «Керуючись…», резолютивної частини чи підписів (тексти ЄДРСР і DOCX, де кожен абзац —
 окремий блок; пропозиція «Можливості покращення» з чату етапу 2). Версія 1.4 (20.12.2026; аудит практики, раунд 1, № 1, 3–6): постанови ВП ВС групуються
 за номером ЄДРСР, а розбіжні номери справи блокують формулу цитування (№ 1); номери пунктів — з перевіркою
@@ -38,41 +42,92 @@ https://drive.google.com/drive/folders/1u3pg4mfNgqvmp7h_WagnwXUeZWomCBzG («Рі
 прочитано не всі акти після фільтрів, висновок «практики немає» робити не можна — лише «у переглянутих не знайдено».
 Номер пункту — лише кандидат: перед цитуванням звірити з текстом акта; «п. —» означає лише «номер не розпізнано».
 """
-import argparse, csv, datetime as dt, html, os, re, subprocess, sys, zipfile
+import argparse, collections, csv, datetime as dt, html, os, re, subprocess, sys, zipfile
 import concurrent.futures as cf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, '_cache')
 
-# --- постанови ВП ВС: DOCX, конвертовані з PDF (рядок = run без пробілу) ---
-L = r'[A-Za-zА-ЯІЇЄҐа-яіїєґ’\'`ʼ0-9]'
+L = r'[A-Za-zА-ЯІЇЄҐа-яіїєґ’\'`ʼ0-9]'                # літера чи цифра (як у convert() до 1.5.0)
+MEZHA_PISLIA = re.compile(r'[,.;:)»”]$')          # кінець попереднього тексту — розділовий знак
+MEZHA_PERED = re.compile(r'[A-Za-zА-ЯІЇЄҐа-яіїєґ’\'`ʼ0-9«(“]')   # початок наступного — слово, число, дужка, лапки
 
 
 def convert(path):
-    x = zipfile.ZipFile(path).read('word/document.xml').decode('utf8')
+    """Текст DOCX у порядку XML (з 1.5.0; рецензія раунду 3, Н2). Межа run сама по собі пробілу не додає: зміна
+    форматування всередині слова («дисцип» + «лінарна», різні rPr) не розриває його; дефіс на межі («судово-» +
+    «медична») — справжній. Пробіл додається: (1) після розділового знака перед літерою, цифрою, відкривною дужкою
+    чи лапкою — номер пункту буває окремим run («36.» + «16 листопада…»), без пробілу «36.16» читалося б як підпункт
+    (990scgc-22-25); (2) між літерами чи цифрами на межі run того самого формату (той самий rPr) — так у постановах,
+    конвертованих з PDF, записано перенесення рядка («правосуддя» + «від»; звірка 168 DOCX з Диска 20.12.2026: без
+    цього правила склеюються ≈ 45 тис. пар слів у 151 файлі). Межа run іншого формату між літерами (108 місць на
+    168 файлах) — або слово з виділеною частиною («д» + «исциплінарне»), або дві частини («Суду» + «ПОСТАНОВИЛА:»):
+    склеюється, лише якщо склеєне слово є в тексті цього ж документа, інакше — пробіл. Табуляція й розрив рядка —
+    пробіл."""
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(path) as archive:
+        xml = archive.read('word/document.xml')
+    try:
+        doc = ET.fromstring(xml)
+    except ET.ParseError as err:
+        # Мінімальні приклади старого конвертера не оголошують простір назв.
+        if b'<w:document>' not in xml or b'xmlns:w' in xml:
+            raise ValueError('некоректний XML') from err
+        try:
+            doc = ET.fromstring(xml.replace(b'<w:document>', b'<w:document xmlns:w="urn:w">', 1))
+        except ET.ParseError as exc:
+            raise ValueError('некоректний XML') from exc
+    ns = doc.tag.rpartition('}')[0] + '}'
+    markers = {'tab': ' ', 'br': ' ', 'cr': ' ', 'noBreakHyphen': '-'}
+
+    def visible(node):
+        # Не дублювати вкладені абзаци текстових блоків і вилучені редакції.
+        for child in node:
+            if child.tag not in (ns + 'p', ns + 'del', ns + 'moveFrom'):
+                yield child
+                yield from visible(child)
+
+    abzatsy = []                    # абзац — список частин: рядок або None (межа run іншого формату — вирішити далі)
+    for paragraph in doc.iter(ns + 'p'):
+        parts, run_kliuch, poperednii_kliuch, novyi_run, ostannii = [], b'', None, False, ''
+        for node in visible(paragraph):
+            if not node.tag.startswith(ns):
+                continue
+            name = node.tag[len(ns):]
+            if name == 'r':
+                rpr = node.find(ns + 'rPr')
+                run_kliuch, novyi_run = (ET.tostring(rpr) if rpr is not None else b''), True
+            elif name == 't':
+                t = node.text or ''
+                if not t:
+                    continue
+                if ostannii:
+                    if MEZHA_PISLIA.search(ostannii) and MEZHA_PERED.match(t):
+                        parts.append(' ')
+                    elif novyi_run and re.search(L + '$', ostannii) and re.match(L, t):
+                        # той самий формат — перенесення рядка PDF; інший — або зміна формату всередині слова,
+                        # або межа слів (заголовок жирним після рядка): вирішує словник документа
+                        parts.append(' ' if run_kliuch == poperednii_kliuch else None)
+                parts.append(t)
+                ostannii, poperednii_kliuch, novyi_run = t, run_kliuch, False
+            elif name in markers:
+                parts.append(markers[name])
+                ostannii = markers[name]
+        abzatsy.append(parts)
+    slova = collections.Counter(w.lower() for parts in abzatsy
+                                for w in re.findall(L + '+', ''.join(x if x is not None else ' ' for x in parts)))
     out = []
-    for p in re.findall(r'<w:p[ >].*?</w:p>', x, re.S):
-        runs = []
-        for r in re.findall(r'<w:r[ >].*?</w:r>', p, re.S):
-            t = ''.join(re.findall(r'<w:t(?:\s[^>]*)?>([^<]*)</w:t>', r))
-            if '<w:tab/>' in r:
-                t = ' ' + t
-            if t:
-                runs.append(html.unescape(t))
-        s = ''
-        for t in runs:
-            if s:
-                if re.search(r'[А-ЯІЇЄҐа-яіїєґ]-$', s) and re.match(r'[а-яіїєґ]', t):
-                    pass                            # дефіс на межі рядків — справжній («судово-медичної», «суддю-доповідача»):
-                                                    # постанови ВП ВС не мають автоматичних переносів (з 1.4; до того дефіс вилучався)
-                elif re.search(L + r'$', s) and re.match(L, t):
-                    s += ' '
-                elif re.search(r'[,.;:)»”]$', s) and re.match(L + r'|[«(“]', t):
-                    s += ' '
-            s += t
-        s = re.sub(r'\s+', ' ', s).strip()
-        if s:
-            out.append(s)
+    for parts in abzatsy:
+        tekst = ''
+        for i, x in enumerate(parts):
+            if x is None:
+                livo = re.search(L + '+$', tekst).group(0)
+                pravo = re.match(L + '+', next(y for y in parts[i + 1:] if y is not None)).group(0)
+                x = '' if slova[(livo + pravo).lower()] else ' '
+            tekst += x
+        text = ' '.join(tekst.split())
+        if text:
+            out.append(text)
     return '\n\n'.join(out)
 
 
@@ -172,7 +227,7 @@ def text_of(row):
         if s is None:
             NEDOSTUPNI.setdefault(i or row.get('case', '?'), 'текст ЄДРСР не отримано')
         return s or ''
-    t = os.path.join(CACHE, row['id'] + '.txt')
+    t = os.path.join(CACHE, row['id'] + ('.vpvs2.txt' if row.get('_vpvs') else '.txt'))
     s = kesh(t)
     if s is not None:
         return s
@@ -191,7 +246,7 @@ def text_of(row):
     if row.get('_vpvs'):
         try:
             s = convert(f)
-        except (zipfile.BadZipFile, KeyError) as e:
+        except (zipfile.BadZipFile, KeyError, ValueError) as e:
             NEDOSTUPNI[row['id']] = f'DOCX не розібрано ({e})'
             return ''
     elif ext == '.docx':
@@ -257,14 +312,15 @@ def rozmityty(bloky):
     останнім (з пропуском — теж, бо інакше текст поглинув би попередній пункт), або підпункт «2.1.» поточного
     пункту 2. Дата («12.03.2024»), елемент переліку чи повтор номера («1.», «2.» усередині п. 12) номером пункту
     не стають: '' — «номер не розпізнано», маркер лишається в тексті."""
-    out, ost = [], 0
+    out, ost, seen = [], 0, set()
     for b in bloky:
         m = NOMER.match(b)
         if m:
             n, pid, tekst = int(m.group(1)), m.group(2), m.group(3).strip()
             if pid is None and n > ost and (n <= ost + 20 or ost == 0):
                 out.append((str(n), tekst)); ost = n; continue
-            if pid is not None and n == ost:
+            if pid is not None and n == ost and (n, int(pid)) not in seen:
+                seen.add((n, int(pid)))
                 out.append((f'{n}.{int(pid)}', tekst)); continue
         out.append(('', b.strip()))
     return out
@@ -334,9 +390,10 @@ def zghrupuvaty_vpvs(rows):
             po_id[i] = r; r['_alt'] = []; out.append(r); continue
         g = po_id[i]
         g['_alt'].append(r)
-        normy = lambda x: re.sub(r'\s+', '', (x or '').upper().replace('С', 'C').replace('G', 'G'))
-        if normy(r.get('case')) != normy(g.get('case')) or (
-                r.get('provadzhennia') and g.get('provadzhennia') and r['provadzhennia'] != g['provadzhennia']):
+        def known(field):
+            return {re.sub(r'\s+', '', str(x[field])).upper().replace('С', 'C')
+                    for x in [g, *g['_alt']] if str(x.get(field) or '').strip()}
+        if any(len(known(field)) > 1 for field in ('case', 'provadzhennia', 'date')):
             g['_konflikt'] = 1
         if not g.get('id') and r.get('id'):
             g['id'], g['title'] = r['id'], r['title']
@@ -347,7 +404,7 @@ def cite(row):
     if row.get('_vpvs'):
         i = edrsr_id(row)
         if row.get('_konflikt'):
-            vary = '; '.join(f"справа {x.get('case')}, провадження {x.get('provadzhennia') or '—'}"
+            vary = '; '.join(f"дата {x.get('date') or '—'}, справа {x.get('case')}, провадження {x.get('provadzhennia') or '—'}"
                              for x in [row] + row.get('_alt', []))
             return (f"⚠ КОНФЛІКТ РЕКВІЗИТІВ: ЄДРСР {i} має в реєстрі кілька записів ({vary}) — формулу цитування "
                     f"не наведено; звірити з шапкою постанови в ЄДРСР")
