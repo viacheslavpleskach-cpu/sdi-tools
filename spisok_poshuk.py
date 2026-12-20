@@ -2,7 +2,10 @@
 """Пошук в архіві «Список справ, призначених до розгляду» (приватний GitHub viacheslavpleskach-cpu/spisok-sprav-arkhiv):
 засідання справи, судді чи суду і справи за учасником — з історією появи, змін і зникнення записів.
 
-Автор: В'ячеслав Плескач. Версія 1.3.0 (20.12.2026; незалежний аудит ЄДРСР, № 2 і 3): фільтри за суддею й учасником
+Автор: В'ячеслав Плескач. Версія 1.4.0 (20.12.2026): ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10); блок «МЕЖІ ПЕРЕВІРКИ» в кінці
+виводу і з --out — <out>.pidsumok.json (mezhi_perevirky: що запитано, перевірений період архіву й коміт клону, пропущені
+щоденні файли, дні після останнього файла, період до вихідного знімка; запис 188, клас Mezhi з kesh_perevirka.py).
+Версія 1.3.0 (20.12.2026; незалежний аудит ЄДРСР, № 2 і 3): фільтри за суддею й учасником
 (--judge, --storona) діють після відтворення ПОВНОЇ історії запису — раніше рядки зміни на іншого суддю й зникнення
 відкидалися до зведення, і запис судді А, замінений на суддю Б і потім зниклий, показувався як чинний запис А без змін.
 Тепер типово видаються записи, чия ОСТАННЯ версія відповідає фільтру; --mynuli — також записи, де суддя чи учасник був
@@ -53,7 +56,11 @@ import os
 import re
 import sys
 
-VERSIIA = '1.3.0'
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kliuch_spravy as ks  # noqa: E402  (аудит ЄДРСР № 10: ключ справи версії 2)
+import kesh_perevirka as kp  # noqa: E402  (1.4.0: межі перевірки — запис 188)
+
+VERSIIA = '1.4.0'
 csv.field_size_limit(10 ** 9)
 POLIA = ['date', 'judges', 'case', 'court_name', 'court_room', 'case_involved', 'case_description']
 ARKHIV = '/home/claude/spisok-sprav-arkhiv'
@@ -62,7 +69,7 @@ SLOVO = re.compile(r"[\w'’ʼ-]+")
 
 def case_key(s):
     """Ключ справи, як у protokoly_poshuk.py і edrsr.py: без пробільних символів, малими, без кінцевого суфікса."""
-    return re.sub(r'-[^/0-9-]{1,4}$', '', re.sub(r'\s+', '', s or '').lower())
+    return ks.kliuch(s)        # 1.4.0 (аудит № 10): ключ версії 2 — kliuch_spravy.py (тире нормалізуються)
 
 
 def rizni_slova(tokeny, slova, zainiati=frozenset()):
@@ -315,6 +322,46 @@ def vidibraty(fls, ok_kliuch, ok_versiia, z_istoriieiu=False):
     return zapysy, istoriia
 
 
+def mezhi_perevirky(a, fls, rows, lyshe_mynuli):
+    """1.4.0 (запис 188, аудит ЄДРСР № 26): межі перевірки — що запитано, що перевірено, чого не підтверджено."""
+    m = kp.Mezhi('spisok_poshuk.py', VERSIIA, 'istoriia' if a.istoriia else 'zapysy')
+    m.zapyt(sprava=a.case, storona=a.storona, suddia=a.judge, sud=a.court, vid=a.dfrom, do=a.dto,
+            mynuli=a.mynuli, peretyny=(f'вікно {a.vikno} хв' if a.peretyny else None))
+    pochatok, ostannii = os.path.basename(fls[0])[:10], os.path.basename(fls[-1])[:10]
+    try:
+        import subprocess
+        g = subprocess.run(['git', '-C', a.repo, 'log', '-1', '--format=%h %cI'], capture_output=True, text=True, timeout=10)
+        komit = g.stdout.strip() if g.returncode == 0 else ''
+    except Exception:
+        komit = ''
+    m.perevireno(f'архів spisok-sprav-arkhiv: знімок {pochatok} і щоденні файли до {ostannii} ({len(fls)} файлів'
+                 + (f'; клон — коміт {komit}' if komit else '') + ')')
+    m.perevireno(f'знайдено {len(rows)} ' + ('рядків змін' if a.istoriia else 'записів засідань'))
+    dni = sorted(os.path.basename(f)[:10] for f in fls[1:])
+    if dni:
+        d0 = datetime.date.fromisoformat(pochatok)
+        usi = {(d0 + datetime.timedelta(days=i)).isoformat()
+               for i in range(1, (datetime.date.fromisoformat(dni[-1]) - d0).days + 1)}
+        brak = sorted(usi - set(dni))
+        if brak:
+            m.ne(f'щоденних файлів архіву немає за {len(brak)} дн. ({", ".join(brak[:10])}{" …" if len(brak) > 10 else ""}): '
+                 'записи, що з\'явилися й зникли між сусідніми файлами, не відображено')
+    dfrom = iso(a.dfrom, '--from') if a.dfrom else None
+    dto = iso(a.dto, '--to') if a.dto else None
+    if not dfrom or dfrom < datetime.date.fromisoformat(pochatok):
+        m.ne(f'засідання до {pochatok}: у знімку — лише записи, які ДСА ще не прибрала зі списку; давнішої історії немає')
+    sjogodni = datetime.date.today()
+    if (sjogodni - datetime.date.fromisoformat(ostannii)).days > 2:
+        m.uvaga(f'останній файл архіву — {ostannii}: клон застарів чи архів не оновлювався (git pull у клоні; '
+                f'«Реєстр_запланованих_завдань.md»)')
+    if not dto or dto > datetime.date.fromisoformat(ostannii):
+        m.ne(f'зміни списку після {ostannii} — не перевірено (наступні щоденні файли)')
+    m.ne('чи засідання відбулося — список цього не встановлює (зникнення запису не доводить проведення)')
+    if lyshe_mynuli and not a.mynuli:
+        m.ne(f'{len(lyshe_mynuli)} записів відповідають фільтру лише в попередній версії — не показано (--mynuli)')
+    return m
+
+
 def pole(z, c):
     return z.get('versii_opys', '') if c == 'versii' else z.get(c, '')
 
@@ -387,6 +434,10 @@ def main():
     print('Архів — з 31.10.2026 (давнішої історії списку засідань у відкритих даних немає); «znyklo» — день, коли '
           'запис зник зі списку: це не доводить, що засідання відбулося. Учасники — персональні дані: у висновку лише '
           'ті, що стосуються доводів скарги.')
+    mezhi = mezhi_perevirky(a, fls, rows, lyshe_mynuli)
+    print(mezhi.tekst())
+    if a.out:
+        mezhi.zapysaty(a.out, znaideno=len(rows))
     if a.peretyny:
         print(f'Перетини ({"той самий час" if a.vikno == 0 else f"вікно {a.vikno} хв"}) — за записами списку, а не за фактом засідань: запис іншої справи міг '
               'лишитися з минулою датою або засідання перенесли без зникнення запису; у висновок — лише підтверджене '

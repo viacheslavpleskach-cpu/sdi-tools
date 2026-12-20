@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Пошук в індексі історії «Стан розгляду справ» (з 01.01.2023; кінець періоду — у stan_indeks_meta.json) для висновків.
 
-Версія 1.12.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш і межі перевірки — через kesh_perevirka.py. Якщо
+Версія 1.13.0 (20.12.2026): ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10); індекс stan_istoriia заморожено з ключем версії 1 — sprava шукає
+за обома ключами (обидва шарди). Версія 1.12.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш і межі перевірки — через kesh_perevirka.py. Якщо
 stan_indeks_meta.json не прочитано (немає в теці Диска, перелік теки не отримано, curl з помилкою, непридатний JSON),
 стан індексу — «версія невідома»: період індексу не підставляється мовчки (раніше — типове «до 30.10.2026» без
 попередження в двох із трьох випадків), кеш іде в окрему теку idx_nevidoma, а теки відомих збірок НЕ видаляються
@@ -106,8 +107,9 @@ import argparse, collections, concurrent.futures as cf, datetime as dt, hashlib,
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (1.12.0, аудит ЄДРСР № 26)
+import kliuch_spravy as ks  # noqa: E402  (1.13.0, аудит ЄДРСР № 10)
 
-VERSIIA = '1.12.0'
+VERSIIA = '1.13.0'
 MEZHI = kp.Mezhi('stan_poshuk.py', VERSIIA)
 
 FOLDER = '145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi'
@@ -137,8 +139,9 @@ def need_duckdb():
 
 
 def key(case):
-    s = re.sub(r'[\s\u200b\u2060\ufeff]+', '', (case or '')).lower()
-    return re.sub(r'-[^/0-9-]{1,4}$', '', s)
+    """1.13.0 (аудит № 10): ключ версії 2 (kliuch_spravy.py) — для порівняння сирих записів; індекс stan_istoriia
+    заморожено з ключем версії 1 — у ньому шукаємо за обома (cmd_sprava)."""
+    return ks.kliuch(case)
 
 
 def nbsp_kliuchi(k):
@@ -509,12 +512,17 @@ def pidsumok_provadzhennia(rs, evl, regs):
 
 def cmd_sprava(a):
     duckdb = need_duckdb()
-    k = key(a.case)
-    f = get(f'stan_istoriia_{shard(k):02d}.parquet', a)
+    k, k1 = key(a.case), ks.kliuch_v1(a.case)
     con = duckdb.connect()
-    q = f"select {', '.join(COLS)} from read_parquet('{f}') where k = ?"
-    rows = [dict(zip(COLS, r)) for r in con.execute(q, [k]).fetchall()]
-    for kr, sh in nbsp_kliuchi(k):                      # 1.10: номер з нерозривними пробілами в індексі
+    rows = []
+    for kk in dict.fromkeys([k1, k]):                   # 1.13.0: індекс — ключ версії 1; запит — обидва ключі
+        f = get(f'stan_istoriia_{shard(kk):02d}.parquet', a)
+        rows += [dict(zip(COLS, r)) for r in con.execute(f"select {', '.join(COLS)} from read_parquet('{f}') where k = ?",
+                                                          [kk]).fetchall()]
+    if k1 != k:
+        MEZHI.uvaga('номер записано з нестандартним тире: індекс стану (ключ версії 1) перевірено за обома ключами; записи '
+                    'з іншим тире, ніж у запиті, могли лишитися в іншому шарді', druk=False)
+    for kr, sh in nbsp_kliuchi(k1):                      # 1.10: номер з нерозривними пробілами в індексі
         fr = get(f'stan_istoriia_{sh:02d}.parquet', a)
         rows += [dict(zip(COLS, r)) for r in con.execute(f"select {', '.join(COLS)} from read_parquet('{fr}') where k = ?", [kr]).fetchall()]
     do = meta(a)['do']

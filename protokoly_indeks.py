@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Покажчик протоколів автоматизованого розподілу судових справ (сайт ДСА, oddata/757) для protokoly_poshuk.py.
 
-Автор: В'ячеслав Плескач. Версія 1.4 (19.12.2026): тимчасова недоступність джерела (HTTP 5xx чи 429, обрив чи тайм-аут
+Автор: В'ячеслав Плескач. Версія 1.5 (20.12.2026; незалежний аудит ЄДРСР № 10 і 23): k — ключ справи версії 2
+(kliuch_spravy.py; kliuch_versiia: 2 в описі року); у rik конфлікти версій рахуються ДО зведення (той самий протокол
+doc_dbid + doc_id у кілька днів публікації, з різним вмістом — konflikty_versii в описі року) і лишається ПІЗНІША версія
+(найпізніший день; того самого дня — сайт ДСА); раніше — найраніша, повтори видалялися без обліку, а рядок з порожнім
+полем dzherelo губився; storony_РРРР — з doc_create_date (одна формула date_any у protokoly_poshuk.py 2.3.0).
+Роки, зібрані до 1.5, — «конфлікти не перевірено» до повної перебудови з історією версій (окреме рішення власника).
+Версія 1.4 (19.12.2026): тимчасова недоступність джерела (HTTP 5xx чи 429, обрив чи тайм-аут
 з'єднання на всіх архівах дня) у днях публікації, свіжіших за --terpity-dniv (типово 5), не валить dni: попередження
 GitHub (::warning) і код 0; день не позначається обробленим, тож наступний запуск пробує його знову. Старіші дні з таким
 збоєм і всі інші помилки — як раніше, код 3. Раніше кожен збій сховища ДСА (19.12.2026 — 502 на всіх файлах) давав
@@ -24,7 +30,7 @@ GitHub (::warning) і код 0; день не позначається обро�
         Код 3 — є помилки; тимчасова недоступність джерела в днях не старших за --terpity-dniv (0 — завжди помилка) —
         лише попередження й код 0 (1.4).
   rik   --rik РРРР --dni ТЕКА --out ТЕКА2 [--ranishi kliuchi_РРРР.parquet,…]
-        зібрати рік: повтори одного протоколу (doc_dbid+doc_id) — лише найраніший день публікації; протоколи, що вже є
+        зібрати рік: повтори одного протоколу (doc_dbid+doc_id) — з 1.5 пізніша версія (конфлікти — konflikty_versii); протоколи, що вже є
         в покажчиках попередніх років (--ranishi), відкидаються. Результат: sud_РРРР_NN (усі колонки, 64 групи за
         кодом суду, код % 64), sprava_РРРР_NN (тонкий покажчик «ключ справи → суд, протокол», 16 шардів, md5 % 16),
         storony_РРРР (учасники — для пошуку за учасником), kliuchi_РРРР (doc_dbid, doc_id, день),
@@ -60,9 +66,11 @@ VIDOMI_PROGALYNY = {
 # 1.4: тимчасова недоступність джерела — коди curl мережі й тайм-ауту; для коду 22 — HTTP 429 і 5xx
 CURL_TYMCHASOVI = {5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92}
 TERPITY_DNIV = 5
-PROBILY_SQL = r'[\s\x{0B}\x{1C}-\x{1F}\x{85}\pZ\x{200B}\x{2060}\x{FEFF}]+'
-KEY_SQL = (f"regexp_replace(lower(regexp_replace(coalesce(case_number,''), '{PROBILY_SQL}', '', 'g')), "
-           f"'-[^/0-9-]{{1,4}}$', '')")
+import kliuch_spravy as ks  # noqa: E402  (1.5: ключ справи версії 2 — аудит ЄДРСР № 10)
+PROBILY_SQL = ks.PROBILY_SQL
+KEY_SQL = ks.sql('case_number')   # 1.5: тире нормалізуються; рік, зібраний цією версією, — kliuch_versiia 2 в описі
+# 1.5 (№ 23): вміст протоколу для порівняння версій — усі поля розбору, крім дня публікації і джерела
+KOLONKY_VMISTU = [c for c in P.F if c not in ('day_file', 'dzherelo')]
 
 
 def log(*a):
@@ -206,12 +214,22 @@ def cmd_rik(a):
     con.execute(f"SET temp_directory='{os.path.join(a.out, '_tmp')}'")
     con.execute('SET preserve_insertion_order=false')
     lst = '[' + ','.join("'" + f.replace("'", "''") + "'" for f in fs) + ']'
-    con.execute(f"""CREATE TABLE vybir AS SELECT doc_dbid, doc_id, min(day_file || '|' || dzherelo) AS pershyi
-                    FROM read_parquet({lst}, union_by_name=true) GROUP BY doc_dbid, doc_id""")
+    # 1.5 (аудит ЄДРСР № 23): конфлікти версій рахуються ДО зведення — той самий протокол (doc_dbid + doc_id), опублікований
+    # у кілька днів, з різним вмістом; у покажчику лишається ПІЗНІША версія (найпізніший день публікації; того самого
+    # дня — сайт ДСА перед порталом). До 1.5 лишалася найраніша, а повтори видалялися без обліку.
+    kol_dniv = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({lst}, union_by_name=true)").fetchall()}
+    vmist = ", ".join(f"coalesce(CAST({c} AS VARCHAR), '')" for c in KOLONKY_VMISTU if c in kol_dniv)
+    kv = con.execute(f"""SELECT count(*) FILTER (WHERE n > 1), count(*) FILTER (WHERE h > 1) FROM (
+                            SELECT count(*) AS n, count(DISTINCT md5(concat_ws('|', {vmist}))) AS h
+                            FROM read_parquet({lst}, union_by_name=true) GROUP BY doc_dbid, doc_id)""").fetchone()
+    con.execute(f"""CREATE TABLE vybir AS SELECT doc_dbid, doc_id, day_file AS vd, dzherelo AS vz FROM (
+                        SELECT doc_dbid, doc_id, day_file, dzherelo, row_number() OVER (PARTITION BY doc_dbid, doc_id
+                               ORDER BY day_file DESC, CASE WHEN dzherelo = 'dsa' THEN 0 ELSE 1 END, dzherelo) AS n
+                        FROM read_parquet({lst}, union_by_name=true)) WHERE n = 1""")
     con.execute(f"""CREATE TABLE r AS SELECT p.*, {KEY_SQL.replace('case_number', 'p.case_number')} AS k
                     FROM read_parquet({lst}, union_by_name=true) p
                     JOIN vybir v ON p.doc_dbid = v.doc_dbid AND p.doc_id = v.doc_id
-                                AND p.day_file || '|' || p.dzherelo = v.pershyi""")
+                                AND p.day_file = v.vd AND p.dzherelo IS NOT DISTINCT FROM v.vz""")
     # той самий протокол двічі в одному дні й джерелі (повтор в архіві) — лишити один рядок
     con.execute("""DELETE FROM r WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER
                     (PARTITION BY doc_dbid, doc_id ORDER BY rowid) AS n FROM r) WHERE n > 1)""")
@@ -236,7 +254,7 @@ def cmd_rik(a):
                               WHERE coalesce(TRY_CAST('0x' || substr(md5(k), 1, 8) AS BIGINT) % {SHARDIV}, 0) = {p} ORDER BY k)
                         TO '{a.out}/sprava_{y}_{p:02d}.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 200000)""")
     con.execute(f"""COPY (SELECT doc_dbid, doc_id, day_file, court_code, case_number, k, proc_number, protocol_type,
-                                 distribution_start, entry_date, reporting_judge, uchasnyky
+                                 distribution_start, entry_date, doc_create_date, reporting_judge, uchasnyky
                           FROM r WHERE coalesce(uchasnyky, '') <> '' ORDER BY court_code, k)
                     TO '{a.out}/storony_{y}.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 200000)""")
     con.execute(f"COPY (SELECT doc_dbid, doc_id, day_file FROM r ORDER BY doc_dbid, doc_id) TO '{a.out}/kliuchi_{y}.parquet' (FORMAT parquet, COMPRESSION zstd)")
@@ -247,6 +265,9 @@ def cmd_rik(a):
              for f in sorted(glob.glob(os.path.join(a.out, f'*_{y}_*.parquet')) + glob.glob(os.path.join(a.out, f'*_{y}.parquet')))}
     meta = {'rik': int(y), 'protokoliv': vsogo, 'vidkynuto_bulo_v_ranishykh_rokakh': vidkynuto, 'zi_zvitom': zv,
             'z_uchasnykamy': uch, 'den_pershyi': d1, 'den_ostannii': d2, 'dniv': len(dni), 'shardiv': SHARDIV, 'grup': GRUP,
+            'kliuch_versiia': ks.KLIUCH_VERSIIA,
+            'konflikty_versii': {'protokoliv_z_kilkoma_publikatsiiamy': kv[0], 'z_riznym_vmistom': kv[1],
+                                 'zalysheno': 'пізніша версія'},
             'zibrano': time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime()), 'fajly': files}
     json.dump(meta, open(os.path.join(a.out, f'chastyna_{y}.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     con.close()

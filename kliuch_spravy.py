@@ -1,0 +1,102 @@
+"""Ключ справи — спільний для скриптів sdi-tools (ключ версії 2; незалежний аудит ЄДРСР № 10, рішення власника 20.12.2026).
+
+Автор: В'ячеслав Плескач. Версія 1.0.0 (20.12.2026). Сам не запускається: його імпортують protokoly_poshuk.py,
+protokoly_indeks.py, protokoly_portal.py, spisok_poshuk.py, ukhvaly_stan_sprav.py, stan_poshuk.py.
+
+Ключ справи: без усіх пробільних символів (зокрема нерозривних і нульової ширини) і м'якого переносу, усі види тире
+(‐ ‑ ‒ – — ― − ﹘ ﹣ －) → «-», нижній регістр, без кінцевого ЛІТЕРНОГО суфікса («757/28368/24–к» → «757/28368/24»);
+цифровий хвіст — частина номера («10/б-711»). Ключ версії 1 (до 20.12.2026) тире не нормалізував: «123/1/24–к» і
+«123/1/24-к» мали різні ключі, і справа з нестандартним тире випадала мовчки.
+
+Ключ — такий самий, як у edrsr.py 4.5.0 (case_key, case_key_sql); рівність перевіряє tests/test_audyt_edrsr_raund3.py.
+Зняття суфікса — для пошуку кандидатів, а не доказ, що це одна справа: різні суфікси під одним ключем ділить
+`superechlyvi_sufiksy`. Покажчики, зібрані з ключем 1, до перебудови читаються за обома ключами (`kliuchi(…, v1=True)`).
+"""
+import re
+
+VERSIIA = '1.0.0'
+KLIUCH_VERSIIA = 2
+PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u2060\ufeff'
+_PROBILY_RE = re.compile('[' + re.escape(PROBILY) + ']+')
+PROBILY_SQL = r'[\s\x{0B}\x{1C}-\x{1F}\x{85}\pZ\x{200B}\x{2060}\x{FEFF}]+'
+TYRE = '\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d'
+_TYRE_TR = {ord(c): '-' for c in TYRE}
+_TYRE_TR[0xAD] = None
+TYRE_SQL = r'[\x{2010}-\x{2015}\x{2212}\x{FE58}\x{FE63}\x{FF0D}]'
+SUFIKS = r'-[^/0-9-]{1,4}$'
+# літери-двійники (після lower()): латинська ↔ кирилична
+DVIINYKY = dict(zip('aceiopxykmhtb', 'асеіорхукмнтв'))
+DVIINYKY.update({v: k for k, v in DVIINYKY.items()})
+MEZHA_DVIINYKIV = 64
+
+
+def normalizuvaty(s):
+    return _PROBILY_RE.sub('', s or '').translate(_TYRE_TR).lower()
+
+
+def kliuch(s):
+    """Ключ версії 2."""
+    return re.sub(SUFIKS, '', normalizuvaty(s))
+
+
+def kliuch_v1(s):
+    """Ключ версії 1 (до 20.12.2026) — лише для читання покажчиків, зібраних раніше."""
+    return re.sub(SUFIKS, '', _PROBILY_RE.sub('', s or '').lower())
+
+
+def sufiks(s):
+    """Літерний суфікс номера («к», «ц», «а», …); '' — немає."""
+    m = re.search(r'-([^/0-9-]{1,4})$', normalizuvaty(s))
+    return m.group(1) if m else ''
+
+
+def sql(col):
+    """Ключ версії 2 у SQL DuckDB (RE2) — той самий, що kliuch()."""
+    return (f"regexp_replace(lower(regexp_replace(regexp_replace(regexp_replace(coalesce({col},''), '{PROBILY_SQL}', '', 'g'), "
+            f"'\\x{{00AD}}', '', 'g'), '{TYRE_SQL}', '-', 'g')), '{SUFIKS}', '')")
+
+
+def dviinyky(k, mezha=MEZHA_DVIINYKIV):
+    """→ (усі написання ключа з літерами-двійниками, обрізано?). Понад mezha — як є, усі латинські, усі кириличні."""
+    poz = [i for i, ch in enumerate(k) if ch in DVIINYKY]
+    if not poz:
+        return [k], False
+    if 2 ** len(poz) > mezha:
+        lat = ''.join(DVIINYKY[ch] if ch in DVIINYKY and ch >= 'а' else ch for ch in k)
+        kyr = ''.join(DVIINYKY[ch] if ch in DVIINYKY and ch < 'а' else ch for ch in k)
+        return list(dict.fromkeys([k, lat, kyr])), True
+    out = []
+    for m in range(2 ** len(poz)):
+        z = list(k)
+        for j, i in enumerate(poz):
+            if m >> j & 1:
+                z[i] = DVIINYKY[z[i]]
+        out.append(''.join(z))
+    return list(dict.fromkeys(out)), False
+
+
+def kliuchi(nomery, v1=False, mezha=MEZHA_DVIINYKIV):
+    """→ (ключі для пошуку: версії 2 з двійниками, з v1=True — і версії 1, попередження).
+    nomery — рядок через кому або перелік; шаблони LIKE (% чи _) пропускаються."""
+    if isinstance(nomery, str):
+        nomery = nomery.split(',')
+    res, uvagy = [], []
+    for c in (x.strip() for x in nomery):
+        if not c or '%' in c or '_' in c:
+            continue
+        for fn in ((kliuch, kliuch_v1) if v1 else (kliuch,)):
+            ks, obr = dviinyky(fn(c), mezha)
+            res += ks
+            if obr and fn is kliuch:
+                n = sum(ch in DVIINYKY for ch in fn(c))
+                uvagy.append(f'номер «{c}» має {n} літер, що пишуться і латиницею, і кирилицею: перевірено лише {len(ks)} '
+                             f'написання з {2 ** n} можливих — записи зі змішаним написанням можуть бути не знайдені')
+    return list(dict.fromkeys(res)), uvagy
+
+
+def superechlyvi_sufiksy(nomery):
+    """Ключі, під якими є різні літерні суфікси («-к» і «-ц»): {ключ: [написання]}."""
+    za_k = {}
+    for n in nomery:
+        za_k.setdefault(kliuch(n), set()).add(n)
+    return {k: sorted(v) for k, v in za_k.items() if len({sufiks(x) for x in v} - {''}) > 1}

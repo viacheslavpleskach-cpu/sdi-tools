@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Пошук протоколів автоматизованого розподілу прямо у відкритих даних (без покажчика на Диску).
 
-Автор: В'ячеслав Плескач. Версія 2.4 (13.12.2026): колонка uchasnyky — учасники справи з протоколу (як їх записав суд;
+Автор: В'ячеслав Плескач. Версія 2.5 (20.12.2026): --case — ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10).
+Версія 2.4 (13.12.2026): колонка uchasnyky — учасники справи з протоколу (як їх записав суд;
 у категоріях, де закон забороняє оприлюднення, їх немає); розбір дня — і для покажчика protokoly_indeks.py.
 Версія 2.3 (27.11.2026): --dzherelo auto — основне джерело сайт ДСА (повніший набір:
 28.04.2021 і далі, дозавантаження після 08.02.2026), data.gov.ua лише доповнює дні, яких немає на ДСА (напр. 18.07.2025);
@@ -41,6 +42,8 @@ from concurrent.futures import ThreadPoolExecutor
 PKG = '0eb7722b-2d0e-4d28-86b8-ba0a45cae12d'
 DSA_JSON = 'https://dsa.court.gov.ua/open_data_json.php?json=757'
 import base64, zipfile, io, re, html, datetime
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kliuch_spravy as ks  # noqa: E402  (аудит ЄДРСР № 10: ключ справи версії 2)
 from zoneinfo import ZoneInfo
 KYIV = ZoneInfo('Europe/Kyiv')
 
@@ -115,8 +118,8 @@ def in_brackets(t):
     return spans
 
 
-def case_key(s):
-    return re.sub(r'-[^/0-9-]{1,4}$', '', re.sub(r'\s+', '', s or '').lower())
+def case_key(s):                     # 2.5 (аудит № 10): ключ версії 2 — kliuch_spravy.py (тире нормалізуються)
+    return ks.kliuch(s)
 
 
 def fields(t):

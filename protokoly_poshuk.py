@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 2.2.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш і межі перевірки — через
+Автор: В'ячеслав Плескач. Версія 2.3.0 (20.12.2026; незалежний аудит ЄДРСР, № 10 і 23): --case — ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10), з
+літерами-двійниками (латинська «b» у запиті — кирилична «в» у покажчику); роки покажчика, зібрані до protokoly_indeks.py
+1.5, — шарди обох ключів, фільтр — і за збереженим k, і за ключем 2 з case_number; запасний Диск — та сама формула в SQL.
+date_any — ОДНА формула для фільтра, виводу й сортування в обох шляхах і у файлі учасників (--storona): розподіл →
+внесення → створення документа, порожній рядок = немає дати (раніше файл учасників брав іншу формулу, і протокол з
+порожніми датами розподілу й внесення випадав з фільтра за датою). Конфлікти версій протоколів — з опису року
+(konflikty_versii); роки без обліку — «не перевірено» в межах перевірки. Версія 2.2.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш і межі перевірки — через
 kesh_perevirka.py. Файл релізу покажчика: розмір і SHA-256 (digest, який повідомляє GitHub) звіряються після
 завантаження, формат parquet — на початку й у кінці; заміна — лише після перевірки тимчасового файла. Повторне
 використання — лише якщо запис версії поруч із файлом (тег, ID і digest файла релізу) збігається з поточним переліком
@@ -60,8 +66,9 @@ import argparse, csv, datetime, fcntl, json, os, re, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
+import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.2.0'
+VERSIIA = '2.3.0'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
              'не віддає (404), на data.gov.ua їх немає')
@@ -123,8 +130,8 @@ def fetch(fid, path):
     return path
 
 
-def case_key(s):
-    return re.sub(r'-[^/0-9-]{1,4}$', '', re.sub(r'\s+', '', s or '').lower())
+def case_key(s):                       # 2.3.0 (аудит № 10): ключ версії 2 — kliuch_spravy.py
+    return ks.kliuch(s)
 
 
 def iso(s, name):
@@ -265,7 +272,27 @@ def dodaty_zbig(a, cols, rows):
     return cols, rows
 
 
-CASE_SQL = "regexp_replace(lower(replace(coalesce(case_number,''),' ','')), '-[^/0-9-]{1,4}$', '')"
+CASE_SQL = ks.sql('case_number')        # 2.3.0 (аудит № 10): той самий ключ версії 2, що й у Python
+
+
+def date_any_sql(z_doc_create=True):
+    """2.3.0 (аудит ЄДРСР № 23): ОДНА формула дати протоколу — для фільтра --from/--to, виводу й сортування в обох
+    шляхах (покажчик і Диск): дата розподілу, якщо порожня — дата внесення, далі — дата створення документа; порожній
+    рядок = немає дати. До 2.3.0 файл учасників (--storona) брав інакшу формулу без дати створення і без nullif для
+    дати внесення: протокол з порожніми датами розподілу й внесення там випадав з фільтра за датою."""
+    return ("coalesce(nullif(trim(distribution_start),''), nullif(trim(entry_date),'')"
+            + (", nullif(trim(doc_create_date),''))" if z_doc_create else ')'))
+
+
+DATE_ANY = date_any_sql()
+
+
+def kliuchi_zapytu(case, v1=False):
+    """2.3.0 (аудит № 10): ключі версії 2 з літерами-двійниками (з v1 — і версії 1); попередження — у межі перевірки."""
+    kl, uvagy = ks.kliuchi(case or '', v1=v1)
+    for u in uvagy:
+        MEZHI.uvaga(u)
+    return kl
 
 
 def poshuk_dysk(a):
@@ -287,12 +314,13 @@ def poshuk_dysk(a):
     w = []
     esc = lambda s: s.replace("'", "''")
     if a.case:
-        w.append(f"case_number LIKE '{esc(a.case)}'" if '%' in a.case else f"{CASE_SQL} = '{esc(case_key(a.case))}'")
+        w.append(f"case_number LIKE '{esc(a.case)}'" if '%' in a.case else
+                 f"{CASE_SQL} IN ({','.join(chr(39) + esc(k) + chr(39) for k in kliuchi_zapytu(a.case))})")
     if a.court:
         w.append('court_code IN (' + ','.join(f"'{c.strip().lstrip('0') or '0'}'" for c in a.court.split(',') if c.strip()) + ')')
     if a.type:
         w.append(f"protocol_type ILIKE '%{esc(a.type)}%'")
-    dexpr = "coalesce(nullif(distribution_start,''), nullif(entry_date,''), doc_create_date)"
+    dexpr = DATE_ANY                              # 2.3.0 (№ 23): одна формула
     if a.dfrom: w.append(f"substr({dexpr},1,10) >= '{a.dfrom}'")
     if a.dto: w.append(f"substr({dexpr},1,10) <= '{a.dto}'")
     jw = f"(reporting_judge ILIKE '%{esc(a.judge)}%'" + (f" OR judges_field ILIKE '%{esc(a.judge)}%')" if a.details else ')') if a.judge else None
@@ -348,9 +376,8 @@ PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u
 
 
 def kliuch(s):
-    """Ключ справи як у покажчику й edrsr.py 3.11+: без усіх пробільних символів і регістру, без літерного суфікса."""
-    s = re.sub('[' + re.escape(PROBILY) + ']+', '', s or '').lower()
-    return re.sub(r'-[^/0-9-]{1,4}$', '', s)
+    """Ключ справи як у покажчику й edrsr.py: 2.3.0 — версія 2 (kliuch_spravy.py: тире нормалізуються)."""
+    return ks.kliuch(s)
 
 
 def shard(k):
@@ -481,16 +508,26 @@ def poshuk_indeks(a):
     esc = lambda x: x.replace("'", "''")
     tag = lambda y: meta['roky'][str(y)]['tag']
     sudy = [c.strip().lstrip('0') or '0' for c in a.court.split(',') if c.strip()] if a.court else []
-    kl = [kliuch(c) for c in a.case.split(',') if c.strip() and '%' not in c] if a.case else []
+    # 2.3.0 (аудит № 10): ключ версії 2 з літерами-двійниками; роки покажчика, зібрані з ключем 1 (kliuch_versiia
+    # немає чи 1), — ще й ключі версії 1 (шарди обох ключів); фільтр — і за збереженим k, і за ключем 2 з case_number
+    kl = kliuchi_zapytu(a.case) if a.case else []
+    kl_v1 = [k for k in kliuchi_zapytu(a.case, v1=True) if k not in kl] if a.case else []
+    stari_roky = [y for y in roky if int(meta['roky'][str(y)].get('kliuch_versiia') or 1) < ks.KLIUCH_VERSIIA]
+    if kl and stari_roky:
+        MEZHI.uvaga(f'роки покажчика {", ".join(map(str, stari_roky))} зібрано з ключем справи версії 1: прочитано шарди '
+                    'обох ключів; записи, номер яких у покажчику має інше тире, ніж у запиті, до перебудови року можуть '
+                    'бути не знайдені', druk=False)
+    kl_r = lambda y: kl + (kl_v1 if y in stari_roky else [])
     like = [c.strip() for c in a.case.split(',') if '%' in c] if a.case else []
     # які файли sud_РРРР_NN читати
     if kl or like:
         grupy = {}
         for y in roky:
-            names = sorted({f'sprava_{y}_{shard(k):02d}.parquet' for k in kl}) if not like else \
+            names = sorted({f'sprava_{y}_{shard(k):02d}.parquet' for k in kl_r(y)}) if not like else \
                 [f'sprava_{y}_{p:02d}.parquet' for p in range(SHARDIV)]
             fs = [ix_file(a, tag(y), n) for n in names]
-            cw = ([f"k IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl)})"] if kl else []) + \
+            cw = ([f"k IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl_r(y))})",
+                   f"{CASE_SQL} IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl)})"] if kl else []) + \
                  [f"case_number LIKE '{esc(c)}'" for c in like]
             for (c,) in con.execute(f"SELECT DISTINCT court_code FROM read_parquet({sql_lst(fs)}) WHERE {' OR '.join(cw)}").fetchall():
                 if not sudy or (c or '').lstrip('0') in sudy:
@@ -501,13 +538,14 @@ def poshuk_indeks(a):
         grupy = None                               # без справи й суду — усі групи (або storony для --storona)
     w = []
     if kl or like:
-        w.append('(' + ' OR '.join(([f"k IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl)})"] if kl else []) +
+        w.append('(' + ' OR '.join(([f"k IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl + kl_v1)})",
+                                     f"{CASE_SQL} IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl)})"] if kl else []) +
                                    [f"case_number LIKE '{esc(c)}'" for c in like]) + ')')
     if sudy:
         w.append('ltrim(court_code, \'0\') IN (' + ','.join(f"'{c}'" for c in sudy) + ')')
     if a.type:
         w.append(f"protocol_type ILIKE '%{esc(a.type)}%'")
-    dexpr = "coalesce(nullif(distribution_start,''), nullif(entry_date,''), doc_create_date)"
+    dexpr = DATE_ANY                              # 2.3.0 (№ 23): одна формула
     if a.dfrom: w.append(f"substr({dexpr},1,10) >= '{a.dfrom}'")
     if a.dto: w.append(f"substr({dexpr},1,10) <= '{a.dto}'")
     if a.storona:
@@ -528,13 +566,34 @@ def poshuk_indeks(a):
     if not fs:
         rows, cols = [], ['date_any']
     else:
-        tonkyi = os.path.basename(fs[0]).startswith('storony_')      # storony_РРРР: без doc_create_date
-        dx = "coalesce(nullif(distribution_start,''), entry_date)" if tonkyi else dexpr
+        tonkyi = os.path.basename(fs[0]).startswith('storony_')
+        # 2.3.0 (№ 23): та сама формула; storony_РРРР збірок до protokoly_indeks.py 1.5 не має doc_create_date —
+        # тоді без неї, і це — у межах перевірки
+        kolonky = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({sql_lst(fs)}, union_by_name=true)").fetchall()}
+        z_dc = 'doc_create_date' in kolonky
+        dx = date_any_sql(z_dc)
+        if not z_dc and (a.dfrom or a.dto):
+            MEZHI.ne('файл учасників покажчика (збірка до 1.5) не має дати створення документа: протоколи з порожніми '
+                     'датами розподілу й внесення фільтром за датою не охоплено')
         res = con.execute(f"SELECT *, {dx} AS date_any FROM read_parquet({sql_lst(fs)}, union_by_name=true)"
                           + (' WHERE ' + ' AND '.join(w).replace(dexpr, dx) if w else '')
-                          + (' ORDER BY date_any' if tonkyi else ' ORDER BY date_any, doc_create_date'))
+                          + (' ORDER BY date_any, doc_create_date' if z_dc else ' ORDER BY date_any'))
         cols = [c[0] for c in res.description]
         rows = res.fetchall()
+    bez_daty = sum(1 for r in rows if r[cols.index('date_any')] is None) if rows else 0
+    if bez_daty:
+        MEZHI.uvaga(f'{bez_daty} протоколів без жодної дати (розподілу, внесення, створення документа) — у виводі дата порожня')
+    # 2.3.0 (№ 23): конфлікти версій одного протоколу (той самий doc_dbid і doc_id у різні дні публікації з різним
+    # вмістом) — порахувано лише для років, зібраних protokoly_indeks.py 1.5+; старі роки — «не перевірено»
+    ne_perev = [str(y) for y in roky if 'konflikty_versii' not in meta['roky'][str(y)]]
+    if ne_perev:
+        MEZHI.ne(f'конфлікти версій протоколів (повторна публікація з іншим вмістом) у роках {", ".join(ne_perev)} не '
+                 f'перевірено: збірка до protokoly_indeks.py 1.5 лишала найранішу версію')
+    for y in roky:
+        kv = meta['roky'][str(y)].get('konflikty_versii')
+        if kv and kv.get('z_riznym_vmistom'):
+            MEZHI.perevireno(f'{y}: протоколів з кількома версіями різного вмісту — {kv["z_riznym_vmistom"]} '
+                             f'(у покажчику — пізніша версія)')
     cols, rows = dodaty_zbig(a, cols, rows)
     print(f'Знайдено {len(rows)} протоколів за {time.time() - t:.1f} с (покажчик {REPO}: '
           f'дні публікації {meta["den_pershyi"]}–{meta["den_ostannii"]}, оновлено {meta.get("onovleno", "—")})', file=sys.stderr)
