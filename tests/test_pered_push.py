@@ -154,6 +154,17 @@ class PeredPush(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("z.py", r.stdout)
 
+    def test_versiia_VERSIA(self):
+        # 1.4: константа VERSIA (hudoc.py) — як VERSION / VERSIIA / __version__: номер не порівнюється з main
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pered_push_t", SKIL / "pered_push.py")
+        pp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pp)
+        norm = pp.vyd_versii_skryptu("hudoc.py")
+        for konst in ("VERSIA", "VERSIIA", "VERSION", "__version__"):
+            self.assertEqual(norm(f'{konst} = "0.8.1"\n'), norm(f'{konst} = "0.9.0"\n'), konst)
+        self.assertNotEqual(norm('X = "0.8.1"\n'), norm('X = "0.9.0"\n'))
+
     def test_druhyi_push_toho_zh_chatu(self):
         # 1.1: другий коміт того самого чату змінює ті самі рядки, що й його попередній push, — не «чужі зміни»
         self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "перший")

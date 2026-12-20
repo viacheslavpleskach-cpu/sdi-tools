@@ -47,15 +47,15 @@
     {"plahin": "sdi-tools", "skil": "praktyka-cjeu", "kuda": "02_skily/praktyka-cjeu"},
     {"plahin": "", "skil": "praktyka-vrp-vp-vs", "kuda": "02_skily/praktyka-vrp-vp-vs"}
    ],
-   "sdi_tools": ["praktyka_poshuk.py", "smysl_poshuk.py", "publichni_indeksy.py", "vrp_vidkryti_dani.py", "ua_dysc.py", "ua_dodatky.py", "ua_rezyume.md", "README.md", "CHANGELOG.md", "Суд_ЄС_незалежність_суддів.csv", "Конституційні_суди_незалежність_суддів.csv", "tests/test_praktyka.py", "tests/zvirka_praktyky.py", "tests/test_vrp_kesh.py", "bezpechne_rozpakuvannia.py", "audyt_kontrol_praktyky.py"],
+   "sdi_tools": ["praktyka_poshuk.py", "smysl_poshuk.py", "publichni_indeksy.py", "vrp_vidkryti_dani.py", "ua_dysc.py", "ua_dodatky.py", "ua_rezyume.md", "README.md", "CHANGELOG.md", "Суд_ЄС_незалежність_суддів.csv", "Конституційні_суди_незалежність_суддів.csv", "tests/test_praktyka.py", "tests/zvirka_praktyky.py", "tests/test_vrp_kesh.py", "bezpechne_rozpakuvannia.py", "audyt_kontrol_praktyky.py", "Реєстр_рішень_ВРП.csv"],
    "kontrol": "audyt_kontrol_praktyky.py",
    "repo": {
     "case-law-supreme-court_lpd": {"repo": "viacheslavpleskach-cpu/case-law-supreme-court_lpd.court.gov.ua", "pryvatnyi": false, "klonuvaty": true, "faily": ["README.md", "Довідник_бази.md", "zminy/ZHURNAL.md"], "teky": ["scripts", "tests", ".github"]},
-    "espl-hudoc": {"repo": "viacheslavpleskach-cpu/espl-hudoc", "pryvatnyi": false, "klonuvaty": true, "faily": ["README.md", "hudoc.py", "pozytsii/pozytsii.csv", "kartky_zbir/README.md", "kartky_zbir/build.py", "kartky_zbir/perevir.py", "kartky_zbir/pereklady.py", "kartky_zbir/znaity.py"], "teky": [".github"]},
+    "espl-hudoc": {"repo": "viacheslavpleskach-cpu/espl-hudoc", "pryvatnyi": false, "klonuvaty": true, "faily": ["README.md", "hudoc.py", "pozytsii/pozytsii.csv", "kartky_zbir/README.md", "kartky_zbir/build.py", "kartky_zbir/perevir.py", "kartky_zbir/pereklady.py", "kartky_zbir/znaity.py", "tests/testy.sh"], "teky": [".github"]},
     "codices-indeks": {"repo": "viacheslavpleskach-cpu/codices-indeks", "pryvatnyi": false, "klonuvaty": true, "faily": [], "teky": ["."]},
     "cjeu-cellar": {"repo": "viacheslavpleskach-cpu/cjeu-cellar", "pryvatnyi": false, "klonuvaty": true, "faily": [], "teky": ["."]},
     "cjeu-indeks": {"repo": "viacheslavpleskach-cpu/cjeu-indeks", "pryvatnyi": true, "klonuvaty": false, "faily": [], "teky": ["."]},
-    "postanovi_VP-VS-monitoring": {"repo": "viacheslavpleskach-cpu/postanovi_VP-VS-monitoring", "pryvatnyi": true, "klonuvaty": false, "faily": ["README.md", "PROMT.md", "vpvs_daidzhest.py"], "teky": []}
+    "postanovi_VP-VS-monitoring": {"repo": "viacheslavpleskach-cpu/postanovi_VP-VS-monitoring", "pryvatnyi": true, "klonuvaty": false, "faily": ["README.md", "PROMT.md", "vpvs_daidzhest.py", "indeks/Реєстр_постанов_ВП_ВС.csv"], "teky": []}
    },
    "syri_faily": {},
    "dokumenty": ["ЄСПЛ_скіл_контекст_і_план", "CODICES_контекст_і_план", "Суд_ЄС_контекст_і_план", "Смисловий_пошук_контекст_і_план", "Довідник_відкритих_даних_ВРП", "Каталог_джерел", "Бібліотека_загальних_принципів"],
@@ -80,6 +80,26 @@
     {"id": "P17", "opys": "рішення ВРП з фільтрами кваліфікації й виду", "cmd": ["{T}/praktyka_poshuk.py", "навантаженн", "--qual", "п. 2", "--folder", "скасування", "--max", "8", "--reg", "{DYSK}/Реєстр_рішень_ВРП.csv"], "rezultat": "^Підсумок: у реєстрі", "pereviryty": "Фільтри кваліфікації й виду рішення за реєстром"},
     {"id": "P18", "opys": "смисловий пошук — регресійний приклад P1 sdi-poshuk", "cmd": ["{T}/smysl_poshuk.py", "--po-rishenniu", "--n", "20", "Справу загубили після того, як її здали до архіву суду"], "rezultat": "^ ?1\\. ", "pereviryty": "Очікуваний акт 2400/2дп/15-26 — 1-ше місце (межа 4); потребує підключення приватного sdi-poshuk для читання"},
     {"id": "P19", "opys": "смисловий пошук — регресійний приклад P3 sdi-poshuk", "cmd": ["{T}/smysl_poshuk.py", "--po-rishenniu", "--n", "20", "Суддя не позбавив водія права керування, бо так роблять інші судді цього суду"], "rezultat": "^ ?2\\. ", "pereviryty": "Очікувані акти 2149/1дп/15-26 або 2314/3дп/15-26 — еталон 2-ге місце (межа 5). Чутливість до формулювання: без слів «цього суду» і в режимі фрагментів ранги інші"}
+   ]
+  },
+  "praktyka_r3": {
+   "bazova": "praktyka",
+   "nazva": "Audyt_Praktyka_R3",
+   "zaholovok": "Аудит роботи з судовою практикою — раунд 3",
+   "shablon": "skily_audyt_praktyka_r3.md",
+   "testy_paketa": "audyt_testy_paketa.py",
+   "statusy": "audyt_praktyka_statusy.json",
+   "sdi_tools_dodatkovo": ["audyt_testy_paketa.py", "audyt_praktyka_statusy.json", "skily_audyt.py", "skily_audyt.json"],
+   "dokumenty_dodatkovo": ["Аудит_практики_раунд_1_звіт_аудитора", "Аудит_практики_раунд_1_відповідь_Claude", "Аудит_практики_раунд_2_рецензія", "Аудит_практики_контекст_і_план"],
+   "repo_dodatkovo": {
+    "sdi-poshuk": {"repo": "viacheslavpleskach-cpu/sdi-poshuk", "pryvatnyi": true, "klonuvaty": false, "faily": ["README.md", "otsinka/p19_protokol.py", "zbirka/pryklady.json", "zbirka/pryklady.py"], "teky": ["otsinka/p19"]}
+   },
+   "zapusky_zaminy": {
+    "P18": {"id": "P18", "opys": "смисловий пошук — регресійний приклад P1 sdi-poshuk (без текстів, з розбором оцінок)", "cmd": ["{T}/smysl_poshuk.py", "--po-rishenniu", "--n", "20", "--uryvok", "0", "--rozbir", "2400/2дп/15-26", "Справу загубили після того, як її здали до архіву суду"], "rezultat": "^ ?1\\. ", "pereviryty": "Очікуваний акт 2400/2дп/15-26 — 1-ше місце (межа 4); потребує підключення приватного sdi-poshuk для читання"},
+    "P19": {"id": "P19", "opys": "смисловий пошук — регресійний приклад P3 sdi-poshuk (без текстів, з розбором оцінок — протокол № 9)", "cmd": ["{T}/smysl_poshuk.py", "--po-rishenniu", "--n", "20", "--uryvok", "0", "--rozbir", "2149/1дп/15-26", "--rozbir", "2314/3дп/15-26", "Суддя не позбавив водія права керування, бо так роблять інші судді цього суду"], "rezultat": "^ ?2\\. ", "pereviryty": "Очікувані акти 2149/1дп/15-26 або 2314/3дп/15-26 — еталон 2-ге місце (межа 5); розбір: ранги BM25 і вектора, бали, штраф, внески RRF, місця до й після згортання; еталон — 03_kod/sdi-poshuk/otsinka/p19/"}
+   },
+   "zapusky_dodatkovo": [
+    {"id": "P19ф", "opys": "смисловий пошук — P19 у фрагментах (без --po-rishenniu), без текстів", "cmd": ["{T}/smysl_poshuk.py", "--n", "20", "--uryvok", "0", "--rozbir", "2149/1дп/15-26", "--rozbir", "2314/3дп/15-26", "Суддя не позбавив водія права керування, бо так роблять інші судді цього суду"], "rezultat": "^ ?2\\. ", "pereviryty": "Очікувані акти 2149/1дп/15-26 або 2314/3дп/15-26 — еталон 2-ге місце (межа 5); розбір: ранги BM25 і вектора, бали, штраф, внески RRF, місця до й після згортання; еталон — 03_kod/sdi-poshuk/otsinka/p19/"}
    ]
   }
  }

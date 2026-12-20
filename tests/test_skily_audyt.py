@@ -18,10 +18,11 @@ import skily_audyt as S  # noqa: E402
 class TestKonfig(unittest.TestCase):
     def setUp(self):
         self.cfg = S.konfig()
+        self.temy = {tema: S.tema_konfig(self.cfg, tema) for tema in self.cfg["temy"]}
 
     def test_temy_i_shablony(self):
-        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "praktyka"})
-        for tema, t in self.cfg["temy"].items():
+        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "praktyka", "praktyka_r3"})
+        for tema, t in self.temy.items():
             s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
             for k in ("{DATA}", "{VERSII}", "{TABLYTSIA_ZAPUSKIV}", "{NEMAIE}", "{POMICHENO}"):
                 self.assertIn(k, s, f"{tema}: {k}")
@@ -37,12 +38,15 @@ class TestKonfig(unittest.TestCase):
         self.assertIn("{KONTROL}", pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8"))
 
     def test_kolonka_perevirka(self):
-        for tema, t in self.cfg["temy"].items():
+        for tema, t in self.temy.items():
             s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
-            self.assertIn("| Перевірка |", s, tema)
+            if "testy_paketa" in t:          # раунд 3: позначки В / К / О в таблиці рішень за № 1–36
+                self.assertIn("**В**", s, tema)
+            else:
+                self.assertIn("| Перевірка |", s, tema)
 
     def test_zapusky(self):
-        for tema, t in self.cfg["temy"].items():
+        for tema, t in self.temy.items():
             ids = [z["id"] for z in t["zapusky"]]
             self.assertEqual(len(ids), len(set(ids)), tema)
             for z in t["zapusky"]:
@@ -51,21 +55,114 @@ class TestKonfig(unittest.TestCase):
                 self.assertIsInstance(z["cmd"], list)
 
     def test_faily_sdi_tools_isnuiut(self):
-        for tema, t in self.cfg["temy"].items():
+        for tema, t in self.temy.items():
             for f in t["sdi_tools"]:
                 self.assertTrue(pathlib.Path(KORIN, f).is_file(), f"{tema}: {f}")
 
     def test_pryvatni_ne_klonuiutsia(self):
-        for t in self.cfg["temy"].values():
+        for t in self.temy.values():
             for opys in t["repo"].values():
                 if opys["pryvatnyi"]:
                     self.assertFalse(opys["klonuvaty"], opys["repo"])
 
     def test_cjeu_lyshe_shar_cellar(self):
         # дані IUROPA (ліцензія CC BY-NC-SA) у пакет не потрапляють: cjeu.py — лише з публічним шаром CELLAR
-        for z in self.cfg["temy"]["praktyka"]["zapusky"]:
+        for z in self.temy["praktyka"]["zapusky"] + self.temy["praktyka_r3"]["zapusky"]:
             if "cjeu.py" in z["cmd"][0]:
                 self.assertEqual(z.get("env", {}).get("CJEU_DZHERELO"), "cellar", z["id"])
+
+
+class TestRaund3(unittest.TestCase):
+    """1.4 (20.12.2026; аудит практики, етап 5): успадкування теми, таблиця стану № 1–36, P18–P19 без текстів."""
+
+    def setUp(self):
+        self.cfg = S.konfig()
+
+    def test_bazova_tema(self):
+        t = S.tema_konfig(self.cfg, "praktyka_r3")
+        b = S.tema_konfig(self.cfg, "praktyka")
+        self.assertEqual(t["nazva"], "Audyt_Praktyka_R3")
+        self.assertEqual([z["id"] for z in t["zapusky"]], [z["id"] for z in b["zapusky"]] + ["P19ф"])
+        for z in t["zapusky"]:
+            if "smysl_poshuk.py" in z["cmd"][0]:          # без текстів фрагментів (ПІБ), з розбором оцінок
+                self.assertIn("--uryvok", z["cmd"]); self.assertEqual(z["cmd"][z["cmd"].index("--uryvok") + 1], "0")
+                self.assertIn("--rozbir", z["cmd"])
+        self.assertIn("audyt_testy_paketa.py", t["sdi_tools"]); self.assertIn("praktyka_poshuk.py", t["sdi_tools"])
+        self.assertIn("sdi-poshuk", t["repo"]); self.assertIn("espl-hudoc", t["repo"])
+        self.assertIn("Аудит_практики_раунд_2_рецензія", t["dokumenty"])
+        s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
+        for k in ("{STATUSY}", "{TESTY}", "{KONTROL}"):
+            self.assertIn(k, s)
+
+    def test_statusy_1_36(self):
+        d = json.loads(pathlib.Path(KORIN, "audyt_praktyka_statusy.json").read_text(encoding="utf-8"))
+        self.assertEqual([x["n"] for x in d["punkty"]], list(range(1, 37)))
+        import audyt_kontrol_praktyky as K
+        ids = {str(n) for n, *_ in K.PEREVIRKY}
+        for x in d["punkty"]:
+            for i in x["kontrol"]:
+                self.assertIn(str(i), ids, f"№ {x['n']}: перевірки {i} немає в контролі")
+            if not x["kontrol"]:
+                self.assertTrue(x.get("do") and x.get("pislia"), f"№ {x['n']}: без контролю потрібні do і pislia")
+        md, rez = S.statusy_tablytsia(pathlib.Path(KORIN, "audyt_praktyka_statusy.json"),
+                                      {"9а": ("симптому немає", "")}, {"9а": ("симптом", "старий порядок")}, "тест")
+        r9 = next(x for x in rez if x["n"] == 9)
+        self.assertIn("симптом (9а): старий порядок", r9["do_faktychno"])
+        self.assertIn("симптому немає (9а)", r9["pislia_faktychno"])
+        self.assertEqual(md.count("\n| "), 37)       # шапка таблиці + 36 рядків
+
+
+class TestTestyPaketa(unittest.TestCase):
+    """audyt_testy_paketa.py (№ 35): архів розпаковується в нову теку; тест, модуль якого не імпортується, —
+    «не завантажено», а не мовчки відсутній; пропуск — з причиною; обов'язкові тести мають пройти."""
+
+    def paket(self, t, z_modulem):
+        import zipfile
+        P = pathlib.Path(t, "src", "Audyt_X")
+        tests = P / "03_kod" / "sdi-tools" / "tests"
+        tests.mkdir(parents=True)
+        (P / "02_skily").mkdir()
+        (tests / "test_vrp_kesh.py").write_text(
+            "import unittest\nimport bezpechne_rozpakuvannia\n"
+            "class T(unittest.TestCase):\n    def test_kesh(self): pass\n", encoding="utf-8")
+        (tests / "test_praktyka.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n"
+            "    @unittest.skip('немає пакета')\n    def test_b(self): pass\n", encoding="utf-8")
+        if z_modulem:
+            (P / "03_kod" / "sdi-tools" / "bezpechne_rozpakuvannia.py").write_text("X = 1\n", encoding="utf-8")
+        zp = pathlib.Path(t, "p.zip")
+        with zipfile.ZipFile(zp, "w") as z:
+            for f in P.rglob("*"):
+                if f.is_file():
+                    z.write(f, f"Audyt_X/{f.relative_to(P).as_posix()}")
+        return zp
+
+    def zapusk(self, zp, t):
+        import subprocess
+        j = pathlib.Path(t, "r.json")
+        r = subprocess.run([sys.executable, "-I", os.path.join(KORIN, "audyt_testy_paketa.py"), "--arkhiv", str(zp),
+                            "--json", str(j)], capture_output=True, text=True, timeout=300)
+        return r.returncode, json.loads(j.read_text(encoding="utf-8"))
+
+    def test_ne_zavantazheno(self):
+        with tempfile.TemporaryDirectory() as t:
+            kod, d = self.zapusk(self.paket(t, False), t)
+        self.assertEqual(kod, 1)
+        kesh = next(n for n in d["nabory"] if n["nabir"] == "sdi-tools: test_vrp_kesh")
+        self.assertEqual(kesh["lichba"], {"не завантажено": 1})
+        o = next(o for o in d["oboviazkovi"] if o["kliuch"] == "test_vrp_kesh.")
+        self.assertEqual(o["proishly"], 0)
+
+    def test_usi_zavantazheni(self):
+        with tempfile.TemporaryDirectory() as t:
+            kod, d = self.zapusk(self.paket(t, True), t)
+        pr = next(n for n in d["nabory"] if n["nabir"] == "sdi-tools: test_praktyka")
+        self.assertEqual(pr["lichba"], {"пройдено": 1, "пропущено": 1})
+        self.assertIn("немає пакета", next(x["info"] for x in pr["testy"] if x["stan"] == "пропущено"))
+        kesh = next(n for n in d["nabory"] if n["nabir"] == "sdi-tools: test_vrp_kesh")
+        self.assertEqual(kesh["lichba"], {"пройдено": 1})
+        self.assertIn("arkhiv", d)
+        self.assertEqual(kod, 1)        # обов'язкових тестів cjeu-indeks (DuckDB) у штучному пакеті немає
 
 
 class TestZapusky(unittest.TestCase):

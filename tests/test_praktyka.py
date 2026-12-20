@@ -27,7 +27,9 @@ audyt_kontrol_praktyky.py 1.2.0 (p15 … p36b), тож тест і контро�
 audyt_kontrol_praktyky.py на пакеті аудиту.
 
 Класи HudocZbirDubli і HudocPoznachkyPerekladiv (з 20.12.2026) — hudoc.py 0.8.0, «Можливості покращення» етапу 3
-(реєстр пропозицій № 217, 216). Тести hudoc.py (класи Hudoc…, Daty, AudytRaund1, AudytEtap3) запускає й процес
+(реєстр пропозицій № 217, 216). Класи AudytEtap5Smysl і AudytEtap5Hudoc (з 20.12.2026) — етап 5: smysl_poshuk.py
+1.1.0 (№ 9 — протокол P19, № 32) і hudoc.py 0.9.0 (№ 32); для AudytEtap5Smysl потрібні numpy, bm25s, PyStemmer (без них
+— пропуск із причиною; у GitHub Actions ставляться окремим кроком). Тести hudoc.py (класи Hudoc…, Daty, AudytRaund1, AudytEtap3) запускає й процес
 «Тести hudoc.py» репозиторію espl-hudoc (tests/testy.sh) — на hudoc.py з push у джерело, до оновлення копії.
 """
 import argparse
@@ -317,8 +319,9 @@ class AudytEtap2(unittest.TestCase):
 
     def test_01_reiestr_vpvs_bez_konfliktiv(self):
         """На знімку 19.12.2026 — 180 рядків і 178 ID; після виправлення реєстру конфліктів немає."""
-        p = os.path.join(KORIN, "..", "postanovi_vp-vs-monitoring", "indeks", "Реєстр_постанов_ВП_ВС.csv")
-        if not os.path.exists(p):
+        p = next((x for x in (os.path.join(KORIN, "..", t, "indeks", "Реєстр_постанов_ВП_ВС.csv")   # клон поруч або пакет аудиту
+                              for t in ("postanovi_vp-vs-monitoring", "postanovi_VP-VS-monitoring")) if os.path.exists(x)), None)
+        if not p:
             self.skipTest("немає клону postanovi_vp-vs-monitoring поруч")
         import csv
         rows = [dict(r, _vpvs=1) for r in csv.DictReader(open(p, encoding="utf-8"))]
@@ -719,6 +722,74 @@ class AudytEtap4(unittest.TestCase):
     def test_34_codices_nul(self): self.perevir(kontrol.p34, codices)
 
 
+def _smysl_pakety():
+    try:
+        import numpy, bm25s, Stemmer  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+@unittest.skipUnless(_smysl_pakety(), "потрібні numpy, bm25s, PyStemmer (у GitHub Actions ставляться окремим кроком)")
+class AudytEtap5Smysl(unittest.TestCase):
+    """Аудит практики, етап 5 (20.12.2026): smysl_poshuk.py 1.1.0 — № 9 (протокол P19: стале сортування, JSON
+    відтворюваності, розбір місць еталонного акта) і № 32 (SHA-256, змінений файл, переопублікований тег, обрив між
+    частинами, похідний кеш). Перевірки спільні з audyt_kontrol_praktyky.py 1.4.0; модель запиту не потрібна."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.smysl = zavantazhyty("smysl_poshuk_e5", "smysl_poshuk.py")
+
+    def perevir(self, f):
+        symptom, vyvid = f(self.smysl)
+        self.assertFalse(symptom, vyvid)
+
+    def test_09_stalyi_poriadok_rivnykh(self): self.perevir(kontrol.p09a)
+    def test_09_json_vidtvoriuvanosti(self): self.perevir(kontrol.p09b)
+    def test_09_rozbir_etalona(self): self.perevir(kontrol.p09c)
+    def test_32_smysl_tsilisnist(self): self.perevir(kontrol.p32g)
+
+    def test_09_porivniaty(self):
+        """--porivniaty: та сама стабільна частина — код 0; інший порядок видачі — код 1."""
+        import json, tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as t:
+            a = {"vidtvoriuvanist": {"parametry": {"n": 2}}, "rezultaty": [
+                {"misce": 1, "nomer": "1", "punkt": "1", "komponenty": {"fragment": 5, "bal": 0.5}}],
+                "nestabilne": {"chas_s": 1}}
+            b = json.loads(json.dumps(a)); b["nestabilne"]["chas_s"] = 9
+            c = json.loads(json.dumps(a)); c["rezultaty"][0]["komponenty"]["fragment"] = 6
+            for n, d in (("a", a), ("b", b), ("c", c)):
+                with open(f"{t}/{n}.json", "w", encoding="utf-8") as f:
+                    json.dump(d, f)
+            self.assertEqual(self.smysl.porivniaty(f"{t}/a.json", f"{t}/b.json"), [])
+            self.assertTrue(self.smysl.porivniaty(f"{t}/a.json", f"{t}/c.json"))
+            with patch.object(sys, "argv", ["s", "--porivniaty", f"{t}/a.json", f"{t}/c.json"]), patch("sys.stdout"):
+                self.assertEqual(self.smysl.main(), 1)
+
+    def test_09_model_fiksovana_reviziia(self):
+        self.assertNotIn("/resolve/main/", self.smysl.HF)
+        self.assertIn(self.smysl.MODEL_REVISIIA, self.smysl.HF)
+        self.assertEqual(sorted(self.smysl.MODEL_FILES), sorted(["model.onnx", "model.onnx_data",
+                                                                  "Constant_7_attr__value", "tokenizer.json"]))
+
+
+class AudytEtap5Hudoc(unittest.TestCase):
+    """Аудит практики, етап 5 (20.12.2026): hudoc.py 0.9.0 — № 32 (індекс без SHA-256 не активується, змінена локальна
+    база виявляється, обрив між частинами — попередній цілий комплект)."""
+
+    def test_32_hudoc_tsilisnist(self):
+        symptom, vyvid = kontrol.p32v(hudoc)
+        self.assertFalse(symptom, vyvid)
+
+    def test_32_meta_zbirky_mae_sha_kozhnoho_failu(self):
+        """Збирання пише fajly.<файл>.sha256 для кожного файла випуску (клієнт без суми файл не бере)."""
+        import inspect
+        self.assertIn('meta["fajly"]', inspect.getsource(hudoc.zibraty_indeks))
+        self.assertEqual(hudoc.sha_vypusku({"fajly": {"slovnyky.json": {"sha256": "a" * 64}}}, "slovnyky.json"), "a" * 64)
+        self.assertIsNone(hudoc.sha_vypusku({}, "slovnyky.json"))
+
+
 class KontrolSymptomiv(unittest.TestCase):
     """audyt_kontrol_praktyky.py: механіка, а не стан вад (стан — у AudytRaund1)."""
 
@@ -736,7 +807,7 @@ class KontrolSymptomiv(unittest.TestCase):
         self.assertEqual([x["n"] for x in rez], [3, 10, 11, 17, 18, 26, 27, 1, "3б", 4, 5, "6б", 12, 13, 14,
                                                  15, 16, "17б", "18б", "18в", 20, "21а", "21б", "21в", "21г", "36а", "36б",
                                                  22, "23а", "23б", "26б", "26в", "26г", "27б", 28, "29а", "29б", 31, "32а",
-                                                 "32б", "33а", "33б", "34а", "34б"])
+                                                 "32б", "33а", "33б", "34а", "34б", "9а", "9б", "9в", "32в", "32г"])
         self.assertTrue(all(x["stan"] == "не перевірено" for x in rez))
         self.assertIsNone(l06)
 

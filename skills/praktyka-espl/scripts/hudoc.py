@@ -31,11 +31,16 @@ HUDOC віддає не більше 10 000 записів на запит — �
 пропозицій); лічильник dubli за причинами, подвійні записи HUDOC, добір зворотним порядком (№ 217).
 0.8.1 (20.12.2026) — povne таблиці в meta.json індексу враховує подвійні записи HUDOC (у випуску 0.8.0 EXEC мав
 nepoiasneno 0, але povne = false); порожній текст перекладу в таблиці позначок — помилка, а не «без номерів».
+=======
+0.9.0 (20.12.2026) — етап 5 аудиту практики, № 32: файл випуску без SHA-256 у meta.json не береться (база — відмова
+всього комплекту, словники — з HUDOC); meta.json збирання має fajly.<файл>.sha256 для кожного файла випуску; розпакована
+база звіряється з SHA-256, записаним під час завантаження, щоразу, коли змінилися її розмір чи час зміни (lokalni.json);
+новий комплект (база + словники) заміняє попередній лише після перевірки всіх частин, інакше — попередній цілий.
 """
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.8.1"
+VERSIA = "0.9.0"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -351,6 +356,13 @@ def rezultaty(zq, polia, sort="kpdate Descending", limit=None, baza=ECHR, filtr=
 
 
 # ---------- індекс ----------
+# Цілісність файлів релізу (аудит практики № 32, 0.9.0): кожен файл комплекту — лише з SHA-256 з meta.json релізу;
+# розпакований hudoc.sqlite перевіряється за SHA-256, записаним під час завантаження, щоразу, коли змінилися його розмір
+# чи час зміни; новий комплект (база + словники) заміняє попередній лише після перевірки всіх частин.
+class KomplektNeAktyvovano(Exception):
+    """Новий комплект індексу не перевірено повністю — не активується."""
+
+
 def indeks_teka():
     return os.path.join(KESH, "indeks")
 
@@ -360,9 +372,66 @@ def indeks_meta():
     return json.load(open(f, encoding="utf-8")) if os.path.exists(f) else None
 
 
+def sha_failu(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def vidbytok(p):
+    st = os.stat(p)
+    return [st.st_size, st.st_mtime_ns]
+
+
+def lok_stan():
+    p = os.path.join(indeks_teka(), "lokalni.json")
+    try:
+        return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+    except ValueError:
+        return {}
+
+
+def zapysaty_stan(st):
+    tmp = os.path.join(indeks_teka(), "lokalni.json.tmp")
+    json.dump(st, open(tmp, "w", encoding="utf-8"), indent=1)
+    os.replace(tmp, os.path.join(indeks_teka(), "lokalni.json"))
+
+
+def lok_tsilyi(nazva, sha256_gz=None):
+    """Локальний файл індексу nazva (hudoc.sqlite, slovnyky.json) цілий: SHA-256 = записаному під час завантаження
+    (перераховується, коли змінилися розмір чи час зміни) і, якщо задано sha256_gz, належить цьому випуску.
+    Кеш до 0.9.0 (немає lokalni.json): базу прийнято за умови, що meta.json має SHA-256 і файл не порожній, — відбиток
+    записується зараз, далі перевіряється."""
+    p = os.path.join(indeks_teka() if nazva == "hudoc.sqlite" else KESH, nazva)
+    if not os.path.isfile(p):
+        return False
+    st = lok_stan()
+    z = st.get(nazva)
+    if z is None and nazva == "hudoc.sqlite":
+        lok = indeks_meta() or {}
+        if not lok.get("sha256_gz") or os.path.getsize(p) == 0:
+            return False
+        z = st[nazva] = {"sha256_gz": lok["sha256_gz"], "sha256": sha_failu(p), "vidbytok": vidbytok(p)}
+        zapysaty_stan(st)
+    if not isinstance(z, dict) or not z.get("sha256"):
+        return False
+    if sha256_gz and z.get("sha256_gz") != sha256_gz:
+        return False
+    if z.get("vidbytok") == vidbytok(p):
+        return True
+    if sha_failu(p) != z["sha256"]:
+        log(f"Локальний файл індексу {nazva} змінено після завантаження (SHA-256 інший) — не використовую.")
+        return False
+    z["vidbytok"] = vidbytok(p)
+    zapysaty_stan(st)
+    return True
+
+
 def indeks_db():
     f = os.path.join(indeks_teka(), "hudoc.sqlite")
-    return f if os.path.exists(f) else None
+    return f if os.path.exists(f) and lok_tsilyi("hudoc.sqlite") else None
 
 
 def zavantazhyty(url, shliakh):
@@ -373,8 +442,67 @@ def zavantazhyty(url, shliakh):
     os.replace(tmp, shliakh)
 
 
+def sha_vypusku(viddal, nazva):
+    """Очікуваний SHA-256 файла випуску: sha256_gz (база) або fajly.<назва>.sha256 (з 0.9.0)."""
+    if nazva == "hudoc.sqlite.gz" and viddal.get("sha256_gz"):
+        return viddal["sha256_gz"]
+    return ((viddal.get("fajly") or {}).get(nazva) or {}).get("sha256")
+
+
+def aktyvuvaty_indeks(viddal):
+    """Завантажує й перевіряє всі частини випуску viddal у тимчасові файли; лише після перевірки всіх — заміняє базу,
+    словники й meta.json. Частина без SHA-256 у meta.json: база — відмова всього комплекту; словники — не беруться
+    з випуску (будуються з HUDOC на вимогу), про що сказано в журналі."""
+    teka = indeks_teka()
+    h_gz = sha_vypusku(viddal, "hudoc.sqlite.gz")
+    if not h_gz:
+        raise KomplektNeAktyvovano("у meta.json випуску немає SHA-256 бази (sha256_gz)")
+    gz, novyi = os.path.join(teka, "hudoc.sqlite.gz"), os.path.join(teka, "hudoc.sqlite.novyi")
+    sl_novyi = os.path.join(KESH, "slovnyky.json.novyi")
+    try:
+        try:
+            zavantazhyty(f"{RELIZ}/hudoc.sqlite.gz", gz)
+        except (OSError, urllib.error.URLError) as e:
+            raise KomplektNeAktyvovano(f"база не завантажилася ({e})")
+        if sha_failu(gz) != h_gz:
+            raise KomplektNeAktyvovano("база пошкоджена під час завантаження (SHA-256 не збігається)")
+        with gzip.open(gz, "rb") as fi, open(novyi + ".tmp", "wb") as fo:
+            shutil.copyfileobj(fi, fo, 1 << 20)
+        os.replace(novyi + ".tmp", novyi)
+        h_sl = sha_vypusku(viddal, "slovnyky.json")
+        sl_ok = False
+        if h_sl:
+            try:
+                zavantazhyty(f"{RELIZ}/slovnyky.json", sl_novyi)
+            except (OSError, urllib.error.URLError) as e:
+                raise KomplektNeAktyvovano(f"словники не завантажилися ({e})")
+            if sha_failu(sl_novyi) != h_sl:
+                raise KomplektNeAktyvovano("словники пошкоджені під час завантаження (SHA-256 не збігається)")
+            sl_ok = True
+        else:
+            log("У meta.json випуску немає SHA-256 словників — словники з випуску не беру (буду брати з HUDOC).")
+        # усі частини перевірено — заміна
+        os.replace(novyi, os.path.join(teka, "hudoc.sqlite"))
+        st = lok_stan()
+        p = os.path.join(teka, "hudoc.sqlite")
+        st["hudoc.sqlite"] = {"sha256_gz": h_gz, "sha256": sha_failu(p), "vidbytok": vidbytok(p)}
+        if sl_ok:
+            ps = os.path.join(KESH, "slovnyky.json")
+            os.replace(sl_novyi, ps)
+            st["slovnyky.json"] = {"sha256_gz": h_sl, "sha256": h_sl, "vidbytok": vidbytok(ps)}
+        zapysaty_stan(st)
+        tmp = os.path.join(teka, "meta.json.tmp")
+        json.dump(viddal, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        os.replace(tmp, os.path.join(teka, "meta.json"))
+    finally:
+        for x in (gz, novyi, novyi + ".tmp", sl_novyi, gz + ".tmp", sl_novyi + ".tmp"):
+            if os.path.exists(x):
+                os.remove(x)
+
+
 def onovyty_indeks(prymusovo=False, tykho=False):
-    """Завантажує індекс із релізу espl-hudoc, якщо локального немає або вийшов новіший. Повертає шлях або None."""
+    """Завантажує індекс із релізу espl-hudoc, якщо локального немає, він змінений або вийшов новіший. Повертає шлях
+    або None. Новий комплект, який не пройшов перевірки, не активується — лишається попередній цілий (з попередженням)."""
     os.makedirs(indeks_teka(), exist_ok=True)
     lok = indeks_meta()
     perevirka = os.path.join(indeks_teka(), ".perevireno")
@@ -389,26 +517,24 @@ def onovyty_indeks(prymusovo=False, tykho=False):
             log(f"Реліз індексу недоступний ({e}); працюю {'з локальним індексом' if indeks_db() else 'з HUDOC напряму'}.")
         return indeks_db()
     open(perevirka, "w").close()
-    if not prymusovo and lok and indeks_db() and lok.get("sha256_gz") == viddal.get("sha256_gz"):
+    h = sha_vypusku(viddal, "hudoc.sqlite.gz")
+    if not prymusovo and lok and h and lok_tsilyi("hudoc.sqlite", h) and lok.get("sha256_gz") == h:
         return indeks_db()
     log(f"Завантажую індекс HUDOC від {viddal.get('zibrano','?')} ({viddal.get('rozmir_gz',0)/1e6:.0f} МБ; одноразово, ≈5–30 с; "
         f"щоб це не сталося посеред роботи — на початку: indeks --onovyty)…")
-    gz = os.path.join(indeks_teka(), "hudoc.sqlite.gz")
-    zavantazhyty(f"{RELIZ}/hudoc.sqlite.gz", gz)
-    h = hashlib.sha256(open(gz, "rb").read()).hexdigest()
-    if viddal.get("sha256_gz") and h != viddal["sha256_gz"]:
-        os.remove(gz)
-        raise SystemExit("Індекс пошкоджено під час завантаження (SHA-256 не збігається) — повторіть пізніше.")
-    with gzip.open(gz, "rb") as fi, open(os.path.join(indeks_teka(), "hudoc.sqlite.tmp"), "wb") as fo:
-        shutil.copyfileobj(fi, fo, 1 << 20)
-    os.replace(os.path.join(indeks_teka(), "hudoc.sqlite.tmp"), os.path.join(indeks_teka(), "hudoc.sqlite"))
-    os.remove(gz)
-    for nazva in ("slovnyky.json",):
-        try:
-            zavantazhyty(f"{RELIZ}/{nazva}", os.path.join(KESH, nazva))
-        except Exception:
-            pass
-    json.dump(viddal, open(os.path.join(indeks_teka(), "meta.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    try:
+        aktyvuvaty_indeks(viddal)
+    except KomplektNeAktyvovano as e:
+        db = indeks_db()
+        if db:
+            log(f"УВАГА: новий випуск індексу від {viddal.get('zibrano', '?')} не активовано ({e}); працюю з попереднім "
+                f"від {(indeks_meta() or {}).get('zibrano', '?')}.")
+            return db
+        if tykho:
+            log(f"УВАГА: індекс не завантажено ({e}) — працюю з HUDOC напряму.")
+            return None
+        raise SystemExit(f"Індекс не завантажено: {e}. Назвіть користувачу дію (завантаження релізу espl-hudoc) і "
+                         "причину; повторіть пізніше або працюйте з HUDOC напряму (--dzherelo api).")
     return indeks_db()
 
 
@@ -2034,8 +2160,11 @@ def zibraty_indeks(teka, limit=None, poznachky=True, biudzhet_poznachok=80 * 60)
             "echr": zvit["echr"]["v_indeksi"], "exec": zvit["exec"]["v_indeksi"], "povnota": zvit,
             "povne_okhoplennia": all(z["povne"] for z in zvit.values()),
             "max_createddate": mx, "pozn_perekladiv": zvit_pozn, "rozmir_gz": os.path.getsize(gz),
-            "sha256_gz": hashlib.sha256(open(gz, "rb").read()).hexdigest(), "zapytiv": LICHYLNYK["zapyty"],
+            "sha256_gz": sha_failu(gz), "zapytiv": LICHYLNYK["zapyty"],
             "avtor": "В'ячеслав Плескач"}
+    # SHA-256 кожного файла випуску (аудит № 32): клієнт не бере файл без суми
+    meta["fajly"] = {os.path.basename(f): {"sha256": sha_failu(f), "bait": os.path.getsize(f)}
+                     for f in (gz, os.path.join(teka, "slovnyky.json"), os.path.join(teka, POZN_TSV)) if os.path.exists(f)}
     json.dump(meta, open(os.path.join(teka, "meta.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     os.remove(db)
     log(json.dumps(meta, ensure_ascii=False, indent=1))

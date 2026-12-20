@@ -15,11 +15,17 @@ skily_audyt_instruktsiia_proektu.md. 1.3 (20.12.2026; № 218 реєстру п�
 знеособлено, немає); у zapusky.json і таблиці окремо час запуску в секундах і кількість сторінок PDF / документів (раніше
 «99 с.» у підсумку можна було прочитати як тривалість); межі даних запуску (рядки «Індекс охоплює», «Межі», «НЕ
 підтверджено») — окремою колонкою з виводу, а не з опису запуску. Схожий скрипт для ресурсу «Judex» — judex_audyt.py.
+1.5 (20.12.2026; аудит практики, етап 5, № 35 і пакет раунду 3): тема з ключем bazova успадковує склад іншої теми (zapusky_zaminy — заміна
+запусків за id, *_dodatkovo — доповнення переліків); ключ testy_paketa — тести на ЗАНОВО РОЗПАКОВАНОМУ архіві пакета
+(audyt_testy_paketa.py з самого пакета, без сусідніх репозиторіїв і мережі) → 05_kontrolni_zapusky/testy_paketa.*,
+{TESTY} у завданні, архів і версія одним файлом перескладаються зі звітом; ключ statusy — таблиця стану знахідок
+(audyt_praktyka_statusy.json) з фактичними «до» (контроль на пакеті попереднього раунду, --poperednii <zip>) і «після»
+(контроль на цьому пакеті) → {STATUSY} і 05_kontrolni_zapusky/statusy_1_36.*.
 
 Запуск (з будь-якої теки, окрім теки скрипта; спершу — скіл «sdi-tools», get.sh):
   python3 -I <sdi-tools>/skily_audyt.py zibraty --tema edrsr|praktyka|vsi --out /home/claude/audyt \
       [--kloni /home/claude/repos:/home/claude] [--dokumenty /mnt/project] [--bez-zapuskiv] [--pomicheno <файл .md>]
-      [--data РРРР-ММ-ДД] [--biudzhet 300000]
+      [--data РРРР-ММ-ДД] [--biudzhet 300000] [--poperednii <ZIP пакета попереднього раунду>]
 
 Що робить для кожної теми:
   1. 02_ — скіли: теки скілів плагінів (edrsr-court-decisions, sdi-tools) і скілів-карток (за koreni_skiliv).
@@ -66,7 +72,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty  # noqa: E402,F401
-VERSIIA = "1.4"
+VERSIIA = "1.5"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -461,8 +467,101 @@ def kontrol_symptomiv(skrypt, P, K, nenul):
     return (K / "kontrol_symptomiv.md").read_text(encoding="utf-8").strip()
 
 
+def tema_konfig(cfg, tema):
+    """Конфіг теми; bazova — успадкувати склад іншої теми (1.4): zapusky_zaminy — заміна запусків за id,
+    ключі *_dodatkovo — доповнення переліків і словників базової теми."""
+    t = dict(cfg["temy"][tema])
+    if "bazova" not in t:
+        return t
+    b = json.loads(json.dumps(cfg["temy"][t["bazova"]]))
+    zaminy = t.pop("zapusky_zaminy", {})
+    b["zapusky"] = [zaminy.get(z["id"], z) for z in b.get("zapusky", [])]
+    for k in [k for k in t if k.endswith("_dodatkovo")]:
+        osn = k[:-len("_dodatkovo")]
+        if isinstance(t[k], dict):
+            b[osn] = {**b.get(osn, {}), **t[k]}
+        else:
+            b[osn] = list(b.get(osn, [])) + [x for x in t[k] if x not in b.get(osn, [])]
+        del t[k]
+    t.pop("bazova")
+    b.update(t)
+    return b
+
+
+def kontrol_poperednii(skrypt, arkhiv_zip):
+    """Контроль симптомів на пакеті попереднього раунду (розпакованому в тимчасову теку). → {n: (stan, vyvid)}."""
+    import tempfile
+    import zipfile
+    with tempfile.TemporaryDirectory() as t:
+        with zipfile.ZipFile(arkhiv_zip) as z:
+            for i in z.infolist():
+                pp = pathlib.PurePosixPath(i.filename)
+                if pp.is_absolute() or ".." in pp.parts:
+                    raise SystemExit(f"Небезпечний шлях в архіві {arkhiv_zip}: {i.filename}")
+            z.extractall(t)
+        korin = next(d for d in pathlib.Path(t).iterdir() if d.is_dir())
+        jf = pathlib.Path(t) / "k.json"
+        zapusk([sys.executable, "-I", str(skrypt), str(korin), "--json", str(jf)], cwd=t, timeout=600)
+        if not jf.is_file():
+            return {}
+        return {str(x["n"]): (x["stan"], x["vyvid"]) for x in json.loads(jf.read_text(encoding="utf-8"))["perevirky"]}
+
+
+def statusy_tablytsia(shliakh, pislia, do, do_dzherelo):
+    """Таблиця стану знахідок (Markdown) і JSON з фактичними «до» і «після» контролю."""
+    dani = json.loads(pathlib.Path(shliakh).read_text(encoding="utf-8"))
+
+    def stan(slovnyk, ids):
+        if not ids:
+            return None
+        chastyny = []
+        for i in ids:
+            st, vyv = slovnyk.get(str(i), ("не перевірено", "перевірки немає в контролі цієї версії"))
+            chastyny.append(f"{st} ({i})" + (f": {vyv[:90]}" if st != "симптому немає" else ""))
+        return "; ".join(chastyny)
+    ryadky = ["| № | Статус | Етап, версія / коміт | Файл і функція | Вхід | Очікувано | До | Після | Тести | Залишок, неперевірене, рішення власника |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    rez = []
+    for x in dani["punkty"]:
+        d = stan(do, x.get("kontrol")) if do else None
+        pis = stan(pislia, x.get("kontrol"))
+        d = d or x.get("do") or ("контроль на пакеті попереднього раунду не запускався" if x.get("kontrol") else "—")
+        pis = pis or x.get("pislia") or "—"
+        y = dict(x, do_faktychno=d, pislia_faktychno=pis)
+        rez.append(y)
+        kom = [str(c).replace("|", "¦").replace("\n", " ") for c in
+               (x["n"], x["status"], f"{x.get('etap', '')}: {x.get('versii', '')}", x.get("fail", ""), x.get("vkhid", ""),
+                x.get("ochikuvano", ""), d, pis, x.get("testy", ""), x.get("zalyshok", ""))]
+        ryadky.append("| " + " | ".join(kom) + " |")
+    shapka = (f"Джерело «до» для перевірок контролю: {do_dzherelo}." if do else
+              "Контроль на пакеті попереднього раунду не запускався (--poperednii не задано): «до» — з журналів етапів.")
+    return shapka + "\n\n" + "\n".join(ryadky), rez
+
+
+def testy_paketa(skrypt, arkhiv_zip, K, nenul):
+    """Тести на заново розпакованому архіві (audyt_testy_paketa.py; № 35) → Markdown; проблеми — у nenul."""
+    if not skrypt.is_file():
+        nenul.append(f"тести пакета: немає {skrypt.name}")
+        return f"- тести не запускалися: немає `{skrypt.name}`"
+    r = zapusk([sys.executable, "-I", str(skrypt), "--arkhiv", str(arkhiv_zip), "--do-zvitu",
+                "--md", str(K / "testy_paketa.md"), "--json", str(K / "testy_paketa.json")], cwd=str(K), timeout=3600)
+    jf = K / "testy_paketa.json"
+    if r.returncode == 2 or not jf.is_file():
+        nenul.append(f"тести пакета: код {r.returncode} — {(r.stderr or r.stdout).strip()[-200:]}")
+        return f"- тести не виконано (код {r.returncode})"
+    d = json.loads(jf.read_text(encoding="utf-8"))
+    for n in d["nabory"]:
+        if n.get("stan") not in ("добре",):
+            nenul.append(f"тести пакета, {n['nabir']}: {n.get('stan')} {n.get('lichba', '')}")
+    for o in d["oboviazkovi"]:
+        if not o["testiv"] or o["ne_proishly"]:
+            nenul.append(f"тести пакета, обов'язкові {o['kliuch']}: тестів {o['testiv']}, не пройшли {len(o['ne_proishly'])}")
+    print(f"  тести на розпакованому архіві: код {r.returncode}; {d['usogo']}")
+    return (K / "testy_paketa.md").read_text(encoding="utf-8").strip()
+
+
 def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
-    t = cfg["temy"][tema]
+    t = tema_konfig(cfg, tema)
     data = a.data or datetime.date.today().isoformat()
     dd = datetime.date.fromisoformat(data).strftime("%d.%m.%Y")
     P = out / t["nazva"]
@@ -590,6 +689,27 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     kontrol_md = ""
     if t.get("kontrol"):
         kontrol_md = kontrol_symptomiv(TUT / t["kontrol"], P, K, nenul)
+    # 4б. стан знахідок з фактичними «до» і «після» (1.4)
+    statusy_md = ""
+    if t.get("statusy"):
+        pislia = {}
+        if (K / "kontrol_symptomiv.json").is_file():
+            pislia = {str(x["n"]): (x["stan"], x["vyvid"]) for x in
+                      json.loads((K / "kontrol_symptomiv.json").read_text(encoding="utf-8"))["perevirky"]}
+        do, do_dz = {}, ""
+        if a.poperednii and t.get("kontrol"):
+            do = kontrol_poperednii(TUT / t["kontrol"], a.poperednii)
+            hsh = hashlib.sha256(pathlib.Path(a.poperednii).read_bytes()).hexdigest()
+            do_dz = (f"`{t['kontrol']}` поточної версії на пакеті `{pathlib.Path(a.poperednii).name}` "
+                     f"(SHA-256 {hsh[:16]}…)")
+            (K / "kontrol_do.json").write_text(json.dumps({"arkhiv": pathlib.Path(a.poperednii).name, "sha256": hsh,
+                                                          "perevirky": {k: list(v) for k, v in do.items()}},
+                                                         ensure_ascii=False, indent=1), encoding="utf-8")
+            if not do:
+                nenul.append("контроль на пакеті попереднього раунду не дав результату")
+        statusy_md, rez = statusy_tablytsia(TUT / t["statusy"], pislia, do, do_dz)
+        (K / "statusy_1_36.md").write_text(statusy_md + "\n", encoding="utf-8")
+        (K / "statusy_1_36.json").write_text(json.dumps(rez, ensure_ascii=False, indent=1), encoding="utf-8")
     # 5. завдання
     shablon = (TUT / t["shablon"]).read_text(encoding="utf-8")
     pomicheno = pathlib.Path(a.pomicheno).read_text(encoding="utf-8").strip() if a.pomicheno else "- нічого"
@@ -597,7 +717,10 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     nemaie_md = "\n".join(f"- {x[:1].upper()}{x[1:]}." for x in vse_nemaie) if vse_nemaie else "- Нічого з того, що збирає скрипт, не бракує."
     zavd = (shablon.replace("{DATA}", dd).replace("{VERSII}", "; ".join(versii) or "—")
             .replace("{TABLYTSIA_ZAPUSKIV}", tablytsia(rezultaty)).replace("{POMICHENO}", pomicheno)
-            .replace("{NEMAIE}", nemaie_md).replace("{KONTROL}", kontrol_md or "- контроль симптомів для цієї теми не передбачено"))
+            .replace("{NEMAIE}", nemaie_md).replace("{KONTROL}", kontrol_md or "- контроль симптомів для цієї теми не передбачено")
+            .replace("{STATUSY}", statusy_md or "- таблицю стану для цієї теми не передбачено"))
+    if not t.get("testy_paketa"):
+        zavd = zavd.replace("{TESTY}", "- тести пакета для цієї теми не передбачено")
     (P / "00_ЗАВДАННЯ_АУДИТОРУ.md").write_text(zavd, encoding="utf-8")
     # 6. адреси, секрети, суми, архів, версія одним файлом
     sekrety, _ = znaity(P, zaminyty_noreply=True, rozshyrennia=TEKSTOVI, propustyty=())
@@ -614,6 +737,37 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     if pomylka:
         print(f"ПОМИЛКА: {pomylka}", file=sys.stderr)
         return 2, None
+    if t.get("testy_paketa"):
+        # 6а. тести на заново розпакованому архіві (1.4; № 35) — скрипт із самого пакета; звіт додається в пакет,
+        # архів і версія одним файлом перескладаються (інші файли ті самі — SHA256SUMS.txt)
+        sk = P / "03_kod" / "sdi-tools" / t["testy_paketa"]
+        nenul_do = len(nenul)
+        testy_md = testy_paketa(sk if sk.is_file() else TUT / t["testy_paketa"], arkhiv, K, nenul)
+        nove = nenul[nenul_do:]
+        vse_nemaie = nemaie + nenul
+        nemaie_md = "\n".join(f"- {x[:1].upper()}{x[1:]}." for x in vse_nemaie) if vse_nemaie else \
+            "- Нічого з того, що збирає скрипт, не бракує."
+        zavd = (P / "00_ЗАВДАННЯ_АУДИТОРУ.md").read_text(encoding="utf-8")
+        zavd = zavd.replace("{TESTY}", testy_md)
+        if nove:
+            zavd = zavd.replace("- Нічого з того, що збирає скрипт, не бракує.", nemaie_md)
+            for x in nove:
+                if f"- {x[:1].upper()}{x[1:]}." not in zavd:
+                    zavd = zavd.replace("## Помічено під час збирання", f"- {x[:1].upper()}{x[1:]}.\n\n## Помічено під час збирання", 1)
+        (P / "00_ЗАВДАННЯ_АУДИТОРУ.md").write_text(zavd, encoding="utf-8")
+        for f in odn:
+            (P / f.name).unlink(missing_ok=True)
+            f.unlink(missing_ok=True)
+        arkhiv.unlink()
+        sumy = spilni_sumy(P)
+        odn = odnym_failom(P, t["zaholovok"], str(base), a.biudzhet or cfg["biudzhet_tokeniv_chastyny"])
+        for f in odn:
+            shutil.copy2(f, P / f.name)
+        pomylka = spilnyi_arkhiv(P, arkhiv, t["nazva"], sumy)
+        if pomylka:
+            print(f"ПОМИЛКА: {pomylka}", file=sys.stderr)
+            return 2, None
+
     shutil.copy2(P / "00_ЗАВДАННЯ_АУДИТОРУ.md", out / f"00_Завдання_аудитору_{tema}.md")
     vsogo = sum(1 for x in P.rglob("*") if x.is_file())
     print(f"ПАКЕТ {tema}: {arkhiv} ({arkhiv.stat().st_size // 1024} КБ, файлів {vsogo}); одним файлом: "
@@ -626,6 +780,9 @@ def zibraty(a):
     cfg = konfig()
     out = pathlib.Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if a.tema != "vsi" and a.tema not in cfg["temy"]:
+        print(f"Немає теми {a.tema} у {KONFIG.name}: {', '.join(cfg['temy'])}", file=sys.stderr)
+        return 2
     temy = list(cfg["temy"]) if a.tema == "vsi" else [a.tema]
     kody, nemaie = [], []
     for tema in temy:
@@ -642,7 +799,7 @@ def main():
     ap = argparse.ArgumentParser(description="Пакет для зовнішнього аудиту скілів СДІ (sdi-tools skily_audyt.py " + VERSIIA + ")")
     sp = ap.add_subparsers(dest="komanda", required=True)
     z = sp.add_parser("zibraty", help="скласти пакет")
-    z.add_argument("--tema", required=True, choices=["edrsr", "praktyka", "vsi"])
+    z.add_argument("--tema", required=True, help="тема зі skily_audyt.json (edrsr, praktyka, praktyka_r3) або vsi")
     z.add_argument("--out", required=True, help="тека результату (пакети, zip, версії одним файлом)")
     z.add_argument("--kloni", help="теки з готовими клонами через «:» (назва теки = назва репозиторію)")
     z.add_argument("--dokumenty", default="/mnt/project", help="тека документів проєкту (claude_*.md), типово /mnt/project")
@@ -650,6 +807,7 @@ def main():
     z.add_argument("--pomicheno", help="файл .md із зауваженнями агента для розділу «Помічено під час збирання»")
     z.add_argument("--data", help="дата пакета РРРР-ММ-ДД (типово — сьогодні)")
     z.add_argument("--biudzhet", type=int, help="бюджет токенів однієї частини версії одним файлом")
+    z.add_argument("--poperednii", help="ZIP пакета попереднього раунду: контроль симптомів на ньому — колонка «до» (1.4)")
     z.add_argument("--z-uchasnykamy", action="store_true",
                    help="не знеособлювати результати запусків (лише для внутрішньої перевірки)")
     a = ap.parse_args()

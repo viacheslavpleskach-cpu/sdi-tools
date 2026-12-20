@@ -5,6 +5,11 @@
 27б, 28, 29а, 29б, 31, 32а, 32б, 33а, 33б, 34а, 34б; критерії закриття раунду 2), спільні з tests/test_praktyka.py
 (клас AudytEtap4). Модулі: codices-indeks (codices.py, zbir.py), cjeu-cellar (cjeu.py, cellar/zbir.py, cellar/judex.py),
 cjeu-indeks/zbir.py (потрібен duckdb; без нього — «не перевірено»).
+Версія 1.4.0 (20.12.2026): перевірки етапу 5 — № 9 (09а стале сортування рівних оцінок і межа K; 09б JSON
+відтворюваності: ревізія й SHA-256 моделі, SHA-256 файлів індексу, параметри, компоненти оцінки, два запуски — та сама
+стабільна частина; 09в розбір місць еталонного акта) і № 32 для hudoc.py (32в) і smysl_poshuk.py (32г: файл без
+SHA-256, змінений локальний файл, переопублікований тег, обрив між частинами, похідний кеш). Для smysl потрібні numpy,
+bm25s, PyStemmer (без них — «не перевірено»); модель запиту не потрібна (методи slova і vektory зі штучним вектором).
 Версія 1.2.0 (20.12.2026): перевірки етапу 3 — ЄСПЛ, hudoc.py (№ 15, 16, 17б, 18б, 18в, 20,
 21а–21г, 36а, 36б; критерії закриття раунду 2), спільні з tests/test_praktyka.py (клас AudytEtap3).
 Версія 1.1.0 (20.12.2026): перевірки етапу 2 плану виправлень — № 1, 3б, 4, 5, 6 (praktyka_poshuk),
@@ -52,6 +57,7 @@ cjeu-indeks/zbir.py (потрібен duckdb; без нього — «не пе�
 """
 import argparse
 import contextlib
+import os
 import csv
 import importlib.util
 import io
@@ -63,7 +69,7 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 sys.dont_write_bytecode = True   # код пакета імпортується: __pycache__ не має з'явитися в теці пакета й архіві
 
 MODULI = {
@@ -78,6 +84,7 @@ MODULI = {
     "cellar_zbir": "cjeu-cellar/cellar/zbir.py",
     "judex_cj": "cjeu-cellar/cellar/judex.py",
     "cjeu_indeks_zbir": "cjeu-indeks/zbir.py",
+    "smysl": "sdi-tools/smysl_poshuk.py",
 }
 
 
@@ -939,6 +946,361 @@ def p34(m):
     return not any("disciplin*" in z for _, z in v), v
 
 
+# ---------- етап 5: смисловий пошук (№ 9, 32) і hudoc.py (№ 32) ----------
+SMYSL_TEKSTY = [
+    "суддя не позбавив права керування водія",                 # 0
+    "суддя не позбавив права керування водія",                 # 1 — той самий текст в іншому акті
+    "суддя раніше не притягалася до відповідальності",          # 2
+    "строк розгляду справи порушено суддею",                    # 3
+    "суддя раніше не притягалася до відповідальності",          # 4 — той самий текст
+    "позбавлення права керування не застосовано",               # 5
+]
+
+
+def _smysl_paket():
+    import numpy as np
+    import bm25s
+    import Stemmer
+    return np, bm25s, Stemmer
+
+
+def _smysl_reliz(m, teka, teg="indeks-test", teksty=None, vektory=None, bez_sha=()):
+    """Штучний реліз індексу смислового пошуку в теці teka (файли й meta.json зі справжніми SHA-256)."""
+    import gzip as _gz
+    import hashlib
+    import shutil
+    import tarfile as _tar
+    np, bm25s, Stemmer = _smysl_paket()
+    teka = pathlib.Path(teka)
+    teka.mkdir(parents=True, exist_ok=True)
+    teksty = teksty or SMYSL_TEKSTY
+    fr = []
+    for i, t in enumerate(teksty):
+        nomer = f"{100 + i}/1дп/15-26"
+        fr.append({"id": f"k{i}#0", "kliuch": f"k{i}", "dzherelo": "vrp", "organ": "1дп", "nomer": nomer,
+                   "data": "01.12.2026", "rik": "2026", "kvalif": "п. 4", "rezultat": "притягнуто", "dolia_vrp": "",
+                   "folder": "", "temy": "", "provadzhennia": "", "posylannia": "", "punkt": str(i + 1), "chastyna": 0,
+                   "rozdil": "otsinka", "tekst": t, "slova": len(t.split()), "koryst": 1})
+    with _gz.open(teka / "fragmenty.jsonl.gz", "wt", encoding="utf-8") as f:
+        for x in fr:
+            f.write(json.dumps(x, ensure_ascii=False) + "\n")
+    V = np.asarray(vektory if vektory is not None else np.ones((len(fr), 4)) / 2, dtype=np.float16)
+    np.save(teka / "vektory_bge_m3.npy", V)
+    tok = bm25s.tokenize([m.norm(t) for t in teksty], stopwords=list(m.STOP), stemmer=Stemmer.Stemmer("ukrainian"),
+                         show_progress=False)
+    bm = bm25s.BM25()
+    bm.index(tok, show_progress=False)
+    tmpd = teka / "_bm"
+    bm.save(str(tmpd / "bm25_stem"))
+    with _tar.open(teka / "bm25_stem.tar.gz", "w:gz") as tf:
+        tf.add(tmpd / "bm25_stem", arcname="bm25_stem")
+    shutil.rmtree(tmpd)
+    fajly = {}
+    for n in ("fragmenty.jsonl.gz", "vektory_bge_m3.npy", "bm25_stem.tar.gz"):
+        fajly[n] = {"bait": (teka / n).stat().st_size}
+        if n not in bez_sha:
+            fajly[n]["sha256"] = hashlib.sha256((teka / n).read_bytes()).hexdigest()
+    meta = {"teg": teg, "zibrano": "2026-12-20T00:00:00", "fragmentiv": len(fr), "dokumentiv": len(fr),
+            "persha_data": "01.12.2026", "ostannia_data": "01.12.2026", "tokenizatsiia": m.TOKENIZATSIIA, "fajly": fajly}
+    (teka / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return meta
+
+
+def _a(**kw):
+    d = dict(organ=None, vid=None, do=None, kvalifikatsiia=None, rezultat=None, tema=None, rozdil=None, metod="slova",
+             n=10, po_rishenniu=False, shtraf=0.06, zapyt="")
+    d.update(kw)
+    return SimpleNamespace(**d)
+
+
+def _smysl_ix(m, reliz, kesh):
+    with patch.object(m, "CACHE", str(kesh)), patch.dict(os.environ, {"SDI_POSHUK_DIR": str(reliz)}), \
+            contextlib.redirect_stderr(io.StringIO()):
+        d, meta = m.indeks()
+        return m.Indeks(d, meta)
+
+
+def p09a(m):
+    """smysl_poshuk: рівні оцінки (однакові вектори) — порядок сталий: менший номер фрагмента перший; межа K так само."""
+    np, _, _ = _smysl_paket()
+    with tempfile.TemporaryDirectory() as t:
+        n = 40
+        teksty = [f"фрагмент номер {i} про строк розгляду" for i in range(n)]
+        V = np.zeros((n, 4)); V[::3, 0] = 1; V[1::3, 1] = 1; V[2::3, 2] = 1      # кожен третій — рівна найвища оцінка
+        _smysl_reliz(m, f"{t}/r", teksty=teksty, vektory=V)
+        ix = _smysl_ix(m, f"{t}/r", f"{t}/k")
+        q = np.array([1, 0, 0, 0], dtype=np.float32)
+        a = _a(metod="vektory", n=n, shtraf=0)
+        with patch.object(m, "CACHE", f"{t}/k"):
+            if hasattr(ix, "ranzhuvaty"):
+                with patch.object(m, "K_KANDYDATIV", 10):
+                    r = ix.ranzhuvaty("", a, q)
+                ids = [i for i, _ in ix.vydacha(r, False)]
+            else:
+                ids = [i for i, _ in ix.shukaty("", a, q)]
+    rivni = [i for i in ids if i % 3 == 0]
+    ochik = sorted(rivni)
+    vidbir_k = [i for i in ids if i % 3 == 0][:4]
+    return rivni != ochik or (hasattr(m, "K_KANDYDATIV") and vidbir_k != [0, 3, 6, 9]), \
+        {"poriadok_rivnykh": rivni[:8], "ochikuvano": ochik[:8]}
+
+
+def _smysl_main(m, reliz, kesh, argv):
+    out = io.StringIO()
+    with patch.object(m, "CACHE", str(kesh)), patch.dict(os.environ, {"SDI_POSHUK_DIR": str(reliz)}), \
+            patch.object(sys, "argv", ["smysl_poshuk.py", *argv]), contextlib.redirect_stdout(out), \
+            contextlib.redirect_stderr(io.StringIO()):
+        try:
+            kod = m.main()
+        except SystemExit as e:
+            kod = e.code
+    return kod, out.getvalue()
+
+
+def p09b(m):
+    """smysl_poshuk --json: ревізія й SHA-256 моделі, SHA-256 файлів індексу, параметри, компоненти; два запуски з
+    порожнім похідним кешем — однакова стабільна частина, час і шляхи — окремо."""
+    with tempfile.TemporaryDirectory() as t:
+        _smysl_reliz(m, f"{t}/r")
+        rez = []
+        for k in ("k1", "k2"):
+            kod, _ = _smysl_main(m, f"{t}/r", f"{t}/{k}", ["--metod", "slova", "--json", f"{t}/{k}.json",
+                                                          "позбавив права керування"])
+            rez.append(json.loads(pathlib.Path(f"{t}/{k}.json").read_text(encoding="utf-8")) if kod in (0, None) else {})
+    v = (rez[0] or {}).get("vidtvoriuvanist") or {}
+    hf = getattr(m, "HF", "")
+    vady = []
+    if "/resolve/main/" in hf or not getattr(m, "MODEL_REVISIIA", ""):
+        vady.append("модель з main без фіксованої ревізії")
+    mf = getattr(m, "MODEL_FILES", None)
+    if not isinstance(mf, dict) or not all(len(str(h or "")) == 64 for h in mf.values()):
+        vady.append("немає SHA-256 файлів моделі")
+    for kl in ("zapyt_normovanyi", "tokeny_bm25", "parametry", "indeks", "biblioteky", "poriadok", "tochnist"):
+        if kl not in v:
+            vady.append(f"немає vidtvoriuvanist.{kl}")
+    if v and not all(len(h or "") == 64 for h in v.get("indeks", {}).get("fajly", {}).values()):
+        vady.append("немає SHA-256 файлів індексу")
+    if not all("komponenty" in x for x in (rez[0] or {}).get("rezultaty", [{}])):
+        vady.append("немає компонентів оцінки")
+    st = [{k: x for k, x in r.items() if k != "nestabilne"} for r in rez]
+    if st[0] != st[1]:
+        vady.append("стабільні частини двох запусків різні")
+    if any("chas" in json.dumps(x.get("vidtvoriuvanist", {})) for x in st):
+        vady.append("час у стабільній частині")
+    return bool(vady), vady or {"parametry": v.get("parametry"), "indeks": v.get("indeks", {}).get("teg")}
+
+
+def p09c(m):
+    """smysl_poshuk --rozbir: для еталонного акта — ранги BM25 і вектора, бали, штраф, місця до й після згортання,
+    за актом і за номером; акт з однаковим текстом — у takozh_u."""
+    with tempfile.TemporaryDirectory() as t:
+        _smysl_reliz(m, f"{t}/r")
+        kod, out = _smysl_main(m, f"{t}/r", f"{t}/k", ["--metod", "slova", "--rozbir", "101/1дп/15-26", "--json",
+                                                       f"{t}/r.json", "позбавив права керування"])
+        if kod not in (0, None):
+            return True, f"--rozbir не підтримано (код {kod})"
+        d = json.loads(pathlib.Path(f"{t}/r.json").read_text(encoding="utf-8"))
+    rz = (d.get("rozbir") or [{}])[0]
+    k = (rz.get("naikrashchi") or [{}])[0]
+    potribni = ("fragment", "rang_bm25", "bal_bm25", "misce_do_zghortannia", "misce_fragmenta", "misce_akta", "takozh_u")
+    brak = [x for x in potribni if x not in k]
+    zghort = k.get("zghornuto_v") or {}
+    pershyi = next((x for x in d.get("rezultaty") or [] if x.get("nomer") == "100/1дп/15-26"), {})
+    vady = brak + ([] if zghort.get("nomer") == "100/1дп/15-26" else ["згорнутий фрагмент без акта, в який згорнуто"]) \
+        + ([] if "101/1дп/15-26" in (pershyi.get("takozh_u") or []) else ["takozh_u не називає акт з тим самим текстом"])
+    return bool(vady), vady or {"rozbir": rz.get("nomer"), "misce_za_nomerom": rz.get("misce_za_nomerom"),
+                                "zghornuto_v": zghort.get("nomer")}
+
+
+class _GhRelizy:
+    """Підміна gh для smysl_poshuk: релізи — теки {тег: тека}; fail — назви файлів, завантаження яких обривається."""
+
+    def __init__(self, relizy, latest):
+        self.relizy, self.latest, self.fail, self.ids = relizy, latest, set(), {}
+
+    def rel_json(self):
+        teka = pathlib.Path(self.relizy[self.latest])
+        assets = []
+        for n, f in enumerate(sorted(teka.iterdir())):
+            aid = abs(hash((self.latest, f.name))) % 10 ** 9
+            self.ids[aid] = f
+            assets.append({"name": f.name, "id": aid})
+        return json.dumps({"tag_name": self.latest, "assets": assets}).encode()
+
+    def gh(self, *args):
+        if args[:2] == ("api", "repos/viacheslavpleskach-cpu/sdi-poshuk/releases/latest"):
+            return self.rel_json()
+        raise RuntimeError(f"неочікуваний виклик gh {args}")
+
+    def run(self, cmd, *a, **kw):
+        aid = int(cmd[2].rsplit("/", 1)[1])
+        f = self.ids[aid]
+        if f.name in self.fail:
+            return SimpleNamespace(returncode=1, stderr=b"obryv", stdout=b"")
+        kw["stdout"].write(f.read_bytes())
+        return SimpleNamespace(returncode=0, stderr=b"", stdout=b"")
+
+
+def _smysl_vyklyk(m, g, kesh):
+    with patch.object(m, "CACHE", str(kesh)), patch.dict(os.environ, {}, clear=False), \
+            patch.object(m, "gh", g.gh), patch.object(m.subprocess, "run", g.run), \
+            contextlib.redirect_stderr(io.StringIO()) as err:
+        os.environ.pop("SDI_POSHUK_DIR", None)
+        try:
+            d, meta = m.indeks()
+            return d, meta, err.getvalue()
+        except (SystemExit, Exception) as e:  # noqa: BLE001
+            return None, None, f"{type(e).__name__}: {e}"
+
+
+def _sha_teky(d, meta):
+    import hashlib
+    return all(pathlib.Path(d, n).is_file() and hashlib.sha256(pathlib.Path(d, n).read_bytes()).hexdigest() == v.get("sha256")
+               for n, v in meta.get("fajly", {}).items())
+
+
+def p32g(m):
+    """smysl_poshuk: SHA-256 обов'язковий; змінений файл виявляється; переопублікований тег — новий комплект і новий
+    похідний кеш; обрив між частинами — попередній цілий комплект."""
+    vady = {}
+    with tempfile.TemporaryDirectory() as t:
+        # 1) тека SDI_POSHUK_DIR без SHA-256 одного файла
+        _smysl_reliz(m, f"{t}/d1", bez_sha=("bm25_stem.tar.gz",))
+        try:
+            _smysl_ix(m, f"{t}/d1", f"{t}/k0")
+            vady["bez_sha_dir"] = "прийнято"
+        except SystemExit:
+            pass
+        # 2) тека SDI_POSHUK_DIR зі зміненим файлом
+        _smysl_reliz(m, f"{t}/d2")
+        _smysl_ix(m, f"{t}/d2", f"{t}/k0")
+        with open(f"{t}/d2/vektory_bge_m3.npy", "r+b") as f:
+            f.seek(-2, 2); f.write(b"\x01\x02")
+        try:
+            _smysl_ix(m, f"{t}/d2", f"{t}/k0")
+            vady["zminenyi_dir"] = "прийнято"
+        except SystemExit:
+            pass
+        # 3) реліз: перше завантаження, змінений файл у кеші, той самий тег з іншим вмістом, обрив
+        _smysl_reliz(m, f"{t}/A", teg="indeks-T1")
+        _smysl_reliz(m, f"{t}/B", teg="indeks-T1", teksty=SMYSL_TEKSTY[::-1])
+        _smysl_reliz(m, f"{t}/C", teg="indeks-T2", teksty=SMYSL_TEKSTY[:3])
+        g = _GhRelizy({"indeks-T1": f"{t}/A"}, "indeks-T1")
+        kesh = pathlib.Path(t, "kesh")
+        d, meta, log_ = _smysl_vyklyk(m, g, kesh)
+        if not d or not _sha_teky(d, meta):
+            vady["pershe"] = log_[-200:]
+        else:
+            with open(pathlib.Path(d, "fragmenty.jsonl.gz"), "r+b") as f:
+                f.seek(-5, 2); b = f.read(1); f.seek(-5, 2); f.write(bytes([b[0] ^ 0xFF]))
+            os.utime(pathlib.Path(d, "fragmenty.jsonl.gz"), ns=(1, 1))
+            d2, meta2, log_ = _smysl_vyklyk(m, g, kesh)
+            if not d2 or not _sha_teky(d2, meta2):
+                vady["zminenyi_v_keshi"] = "змінений файл кешу прийнято або не відновлено"
+            g.relizy["indeks-T1"] = f"{t}/B"                 # той самий тег, інший вміст
+            d3, meta3, log_ = _smysl_vyklyk(m, g, kesh)
+            if not d3 or meta3 != json.loads(pathlib.Path(t, "B", "meta.json").read_text(encoding="utf-8")) \
+                    or not _sha_teky(d3, meta3):
+                vady["toi_samyi_teg"] = "лишився старий комплект під тим самим тегом"
+            else:
+                try:
+                    with patch.object(m, "CACHE", str(kesh)), contextlib.redirect_stderr(io.StringIO()):
+                        ix = m.Indeks(d3, meta3)
+                    if ix.F[0]["tekst"] != SMYSL_TEKSTY[::-1][0]:
+                        vady["pokhidnyi_kesh"] = "похідний кеш (fragmenty.pkl) від попереднього вмісту тегу"
+                except SystemExit as e:
+                    vady["pokhidnyi_kesh"] = str(e)[:150]
+            g.relizy["indeks-T2"] = f"{t}/C"; g.latest = "indeks-T2"; g.fail = {"vektory_bge_m3.npy"}
+            d4, meta4, log_ = _smysl_vyklyk(m, g, kesh)
+            if not d4 or not _sha_teky(d4, meta4) or (meta4 or {}).get("teg") != "indeks-T1":
+                vady["obryv"] = f"обрив між частинами: {log_[-160:]}"
+            elif os.path.isdir(kesh / "indeks-T2") and not _sha_teky(kesh / "indeks-T2", json.loads(
+                    pathlib.Path(t, "C", "meta.json").read_text(encoding="utf-8"))):
+                vady["obryv"] = "лишилася неповна тека нового комплекту"
+    return bool(vady), vady or "усі сценарії: відмова без SHA-256, змінений файл, тег, обрив — правильно"
+
+
+def p32v(m):
+    """hudoc.py: індекс без SHA-256 не активується; змінена локальна база виявляється; обрив між частинами (база є,
+    словники — ні) не активує нового комплекту."""
+    import gzip as _gz
+    import hashlib
+    import shutil
+    import sqlite3
+    vady = {}
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+
+        def vypusk(nazva, mitka, sha_gz=True, sha_sl=True):
+            d = t / nazva
+            d.mkdir()
+            db = d / "x.sqlite"
+            con = sqlite3.connect(db); con.execute("CREATE TABLE echr(itemid TEXT)")
+            con.execute("INSERT INTO echr VALUES (?)", (mitka,)); con.commit(); con.close()
+            with open(db, "rb") as fi, _gz.open(d / "hudoc.sqlite.gz", "wb") as fo:
+                fo.write(fi.read())
+            db.unlink()
+            (d / "slovnyky.json").write_text(json.dumps({"mitka": mitka}), encoding="utf-8")
+            meta = {"zibrano": f"2026-12-{mitka}", "echr": 1, "exec": 0}
+            if sha_gz:
+                meta["sha256_gz"] = hashlib.sha256((d / "hudoc.sqlite.gz").read_bytes()).hexdigest()
+            if sha_sl:
+                meta["fajly"] = {"slovnyky.json": {"sha256": hashlib.sha256((d / "slovnyky.json").read_bytes()).hexdigest()}}
+            (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+            return d
+
+        stan = {"reliz": None, "fail": set()}
+
+        def zav(url, sh):
+            f = stan["reliz"] / url.rsplit("/", 1)[1]
+            if f.name in stan["fail"] or not f.exists():
+                raise OSError(f"obryv {f.name}")
+            shutil.copy(f, sh)
+
+        def urlopen(req, timeout=None):
+            return _V((stan["reliz"] / "meta.json").read_bytes())
+
+        def zapusk(kesh):
+            with patch.object(m, "KESH", str(kesh)), patch.object(m, "zavantazhyty", zav), \
+                    patch.object(m.urllib.request, "urlopen", urlopen), contextlib.redirect_stderr(io.StringIO()) as e:
+                try:
+                    return m.onovyty_indeks(prymusovo=False, tykho=False), e.getvalue()
+                except SystemExit as x:
+                    return None, f"SystemExit: {x}"
+
+        def mitka(db):
+            if not db:
+                return None
+            con = sqlite3.connect(db); v = con.execute("SELECT itemid FROM echr").fetchone()[0]; con.close()
+            return v
+
+        # 1) без SHA-256 бази
+        stan["reliz"] = vypusk("bez", "01", sha_gz=False)
+        db, _ = zapusk(t / "k1")
+        if db:
+            vady["bez_sha"] = "індекс без SHA-256 активовано"
+        # 2) змінена локальна база (той самий випуск)
+        stan["reliz"] = vypusk("v10", "10")
+        db, _ = zapusk(t / "k2")
+        if mitka(db) != "10":
+            vady["pershe"] = "перший випуск не активовано"
+        else:
+            con = sqlite3.connect(db); con.execute("UPDATE echr SET itemid='PIDMINA'"); con.commit(); con.close()
+            os.utime(db, ns=(1, 1))
+            db2, _ = zapusk(t / "k2")
+            if mitka(db2) == "PIDMINA":
+                vady["zminena_baza"] = "змінену локальну базу прийнято"
+            # 3) обрив: новий випуск, база завантажилась, словники — ні
+            stan["reliz"] = vypusk("v11", "11"); stan["fail"] = {"slovnyky.json"}
+            (t / "k2" / "indeks" / ".perevireno").unlink(missing_ok=True)
+            db3, log_ = zapusk(t / "k2")
+            if mitka(db3) == "11":
+                vady["obryv"] = "новий комплект активовано без словників"
+            elif mitka(db3) != "10":
+                vady["obryv"] = f"після обриву немає попереднього цілого комплекту: {log_[-120:]}"
+    return bool(vady), vady or "відмова без SHA-256, змінена база, обрив між частинами — правильно"
+
+
 PEREVIRKY = [
     (3, "praktyka_poshuk", "номери пунктів «2.1.» і «3.Текст»", p03),
     (10, "lpd", "друге рішення позиції за --sprava", p10),
@@ -984,6 +1346,11 @@ PEREVIRKY = [
     ("33б", "codices", "zhyvo: 429 і блокування", p33b),
     ("34а", "cjeu", "нуль збігів — ширші варіанти (Суд ЄС)", p34),
     ("34б", "codices", "нуль збігів — ширші варіанти (CODICES)", p34),
+    ("9а", "smysl", "смисловий пошук: стале сортування рівних оцінок і межа K", p09a),
+    ("9б", "smysl", "смисловий пошук: JSON відтворюваності (модель, хеші, параметри, компоненти)", p09b),
+    ("9в", "smysl", "смисловий пошук: розбір місць еталонного акта і спільний текст", p09c),
+    ("32в", "hudoc", "індекс HUDOC: без SHA-256, змінена база, обрив між частинами", p32v),
+    ("32г", "smysl", "індекс смислового пошуку: SHA-256, змінений файл, тег, обрив, похідний кеш", p32g),
 ]
 
 
