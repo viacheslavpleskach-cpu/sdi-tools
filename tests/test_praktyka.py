@@ -576,6 +576,26 @@ class HudocZbirDubli(unittest.TestCase):
         _, z = self.zibraty()
         self.assertEqual(z.get("dobrano_zvorotnym"), 1, z)
 
+    def test_povne_v_meta_indeksu(self):
+        """Випуск 20.12.2026 (0.8.0): EXEC nepoiasneno 0, але povne = false — zibraty_indeks порівнював записи індексу
+        з лічильником HUDOC без подвійних записів HUDOC."""
+        import json, tempfile
+        from unittest.mock import patch
+
+        def zbir(zq, polia, sort, baza, obrobka=None, limit_chastyn=None, **k):
+            ids = ["a", "b"] if baza == hudoc.ECHR else ["x", "y"]
+            obrobka([{hudoc.ID_POLE[baza]: i} for i in ids])
+            pod = 0 if baza == hudoc.ECHR else 1
+            return [], {"hudoc": 2 + pod, "unikalnykh": 2, "dubli": pod, "podviini_zapysy_hudoc": pod,
+                        "nepoiasneno": 0, "povne": True, "nepovni_chastyny": [], "perepovnennia": [], "riadkiv": 2 + pod,
+                        "bez_daty": 0, "dubli_prychyny": {}}
+        with tempfile.TemporaryDirectory() as t, patch.object(hudoc, "zbir_chastyn", zbir), \
+                patch.object(hudoc, "zibraty_slovnyky", lambda: {}), patch("sys.stderr"):
+            hudoc.zibraty_indeks(t, poznachky=False)
+            m = json.load(open(os.path.join(t, "meta.json"), encoding="utf-8"))
+        self.assertTrue(m["povnota"]["exec"]["povne"], m["povnota"]["exec"])
+        self.assertTrue(m["povne_okhoplennia"])
+
 
 class HudocPoznachkyPerekladiv(unittest.TestCase):
     """Позначки нумерації перекладів Мін'юсту (з 20.12.2026, реєстр пропозицій № 216): після збирання індексу —
@@ -636,6 +656,17 @@ class HudocPoznachkyPerekladiv(unittest.TestCase):
         self.assertIn("HTTP 500", r["001-5"]["pomylka"])
         self.assertTrue(os.path.exists(os.path.join(self.t.name, "pereklady_poznachky.tsv")))
         self.assertEqual((zv["perekladiv"], zv["pereviryno"], zv["pomylok"], zv["z_poznachkamy"]), (4, 3, 1, 3), zv)
+
+    def test_porozhnii_tekst_ne_bez_nomeriv(self):
+        """Випуск 20.12.2026 (0.8.0): 001-221420 — HUDOC віддав порожній текст, а таблиця записала «без номерів пунктів»
+        замість помилки (порожній розбір мав bez_nomeriv = 1)."""
+        import sqlite3
+        self.html["001-3"] = ""
+        self.zibraty()
+        con = sqlite3.connect(self.db); con.row_factory = sqlite3.Row
+        r = dict(con.execute("SELECT * FROM pozn_perekladiv WHERE itemid='001-3'").fetchone())
+        self.assertIn("порожн", r["pomylka"], r)
+        self.assertNotEqual(r["bez_nomeriv"], "1", r)
 
     def test_poperedni_ne_perechytuiutsia(self):
         self.zibraty()

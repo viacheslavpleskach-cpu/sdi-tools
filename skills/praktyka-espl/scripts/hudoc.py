@@ -29,11 +29,13 @@ HUDOC віддає не більше 10 000 записів на запит — �
 0.8.0 (20.12.2026) — «Можливості покращення» етапу 3: таблиця позначок нумерації перекладів Мін'юсту в індексі
 (pozn_perekladiv, pereklady_poznachky.tsv; pereklad і punkt --pereklad показують її до цитування — № 216 реєстру
 пропозицій); лічильник dubli за причинами, подвійні записи HUDOC, добір зворотним порядком (№ 217).
+0.8.1 (20.12.2026) — povne таблиці в meta.json індексу враховує подвійні записи HUDOC (у випуску 0.8.0 EXEC мав
+nepoiasneno 0, але povne = false); порожній текст перекладу в таблиці позначок — помилка, а не «без номерів».
 """
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.8.0"
+VERSIA = "0.8.1"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -1415,12 +1417,16 @@ def zibraty_poznachky(db, teka, poperedni=None, biudzhet_s=None):
             rr.update(pomylka="HUDOC не відповідав на 20 запитів поспіль — перевірити наступного тижня"); mezha += 1
         else:
             try:
-                rr.update(poznachky_dokumenta(tekst(r["itemid"])))
-                novi += 1; pidriad = 0
+                p = tekst(r["itemid"])
+                if p:
+                    rr.update(poznachky_dokumenta(p))
+                    novi += 1
+                else:   # порожній текст — помилка, а не «без номерів» (з 0.8.1: 001-221420 у випуску 20.12.2026)
+                    rr.update(pomylka="HUDOC віддав порожній текст (порожня відповідь конвертера чи розбір)")
+                    pomylky += 1
+                pidriad = 0
             except SystemExit as e:
                 rr.update(pomylka=str(e)[:200]); pomylky += 1; pidriad += 1
-            if not rr.get("pomylka") and not rr.get("punktiv") and not rr.get("bez_nomeriv"):
-                rr.update(pomylka="порожній розбір")
         rows.append({k: rr.get(k, "") for k in POZN_POLIA})
         if i % 100 == 0:
             log(f"  позначки перекладів: {i}/{len(pereklady)} (нових {novi}, з попереднього випуску {z_pop})")
@@ -1996,7 +2002,8 @@ def zibraty_indeks(teka, limit=None, poznachky=True, biudzhet_poznachok=80 * 60)
                             limit_chastyn=limit)
         con.commit()
         z["v_indeksi"] = con.execute(f"SELECT COUNT(*) FROM {tabl}").fetchone()[0]
-        z["povne"] = z["povne"] and z["v_indeksi"] >= z["hudoc"]
+        # подвійні записи самого HUDOC (той самий ID двічі в лічильнику) — не нестача індексу (з 0.8.1; № 217)
+        z["povne"] = z["povne"] and z["v_indeksi"] + z.get("podviini_zapysy_hudoc", 0) >= z["hudoc"]
         zvit[tabl] = z
         log(f"{tabl}: {'повне охоплення' if z['povne'] else 'НЕПОВНЕ охоплення — ' + opys_nepovnoty(z)}")
     con.commit(); con.close()
@@ -2033,7 +2040,7 @@ def zibraty_indeks(teka, limit=None, poznachky=True, biudzhet_poznachok=80 * 60)
     os.remove(db)
     log(json.dumps(meta, ensure_ascii=False, indent=1))
     for t, z in zvit.items():   # непояснений залишок до 0,1 % — випуск із позначкою povne=false, більший — помилка
-        if z["v_indeksi"] < z["hudoc"] * 0.999:
+        if z["v_indeksi"] + z.get("podviini_zapysy_hudoc", 0) < z["hudoc"] * 0.999:
             raise SystemExit(f"Неповний індекс {t}: {z['v_indeksi']} з {z['hudoc']}")
 
 
