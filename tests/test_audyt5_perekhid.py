@@ -109,6 +109,7 @@ class Porivniannia12(unittest.TestCase):
         self.assertIn("V;змінено;pred_org;ВРП;ВРЮ", csvt); self.assertIn("V;змінено;predu;;u", csvt)
         self.assertIn("N;новий: поле;kvnr", csvt)
         self.assertIn("до 1, після 1", out)                                 # фактичний фільтр лічильника
+        self.assertEqual(csvt.count("V;змінено;pred_org"), 1)              # поле — один раз
 
 
 if __name__ == "__main__":

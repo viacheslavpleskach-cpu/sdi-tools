@@ -139,7 +139,7 @@ def main():
             for k in sorted(set(B[i]) - {"id"}):
                 rows.append((i, "новий: поле", k, "", kh(B[i][k]) if k in KHESH else zn(B[i][k])))
             continue
-        for k in POLIA + KHESH + tuple(sorted(set(A[i]) | set(B[i]) - set(POLIA) - set(KHESH) - {"id"})):
+        for k in POLIA + KHESH + tuple(sorted((set(A[i]) | set(B[i])) - set(POLIA) - set(KHESH) - {"id"})):
             x, y = (kh(A[i].get(k)), kh(B[i].get(k))) if k in KHESH else (zn(A[i].get(k)), zn(B[i].get(k)))
             if x != y:
                 rows.append((i, "змінено", k, x, y)); st[f"поле {k}"] += 1

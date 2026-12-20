@@ -1003,7 +1003,7 @@ def main():
             old = prev[r["id"]]
             if old.get("pt") and r["ptd"] != "текст":
                 r["pt"], r["ptd"] = old["pt"], old.get("ptd") or "попередній файл"
-            for k in ("pred", "zg"):
+            for k in ("predd", "pred", "zg"):     # з 1.13: і походження предмета (порядок ключів — як у запуску з текстами)
                 if old.get(k):
                     r[k] = old[k]
             if old.get("vrp") in rec:
@@ -1217,10 +1217,25 @@ def main():
         if not bulo_zbihaietsia(z["bulo"], r.get(z["pole"])):
             nezbih.append(f"{z['id']}.{z['pole']}: очікувалося «{z['bulo']}», є «{r.get(z['pole'])}»")
             continue
+        stare = r.get(z["pole"])
         if z["z"] is None:
             r.pop(z["pole"], None)
         else:
             r[z["pole"]] = z["z"]
+        # з 1.13 (раунд 5): зворотні зв'язки — без завислих посилань (додаткова постанова 11-386сап18 від 18.10.2018 лишала
+        # vp у ВРП:795/0/15-18 після зміни vrp → ∅)
+        zvor = {"vrp": "vp", "dpx": "vpx"}.get(z["pole"]) if r["o"] == "ВП ВС" else None
+        if zvor:
+            for stara in ([stare] if isinstance(stare, str) else stare or []):
+                v = rec.get(stara)
+                if v and v.get(zvor):
+                    zz = [x for x in ([v[zvor]] if isinstance(v[zvor], str) else v[zvor]) if x != r["id"]]
+                    if zz:
+                        v[zvor] = zz[0] if len(zz) == 1 and zvor == "vp" else zz
+                    else:
+                        v.pop(zvor)
+            if z["z"] and rec.get(z["z"]):
+                dodaty_vp(rec[z["z"]], r["id"]) if zvor == "vp" else rec[z["z"]].setdefault("vpx", []).append(r["id"])
         zmineno.append(f"{z['id']}.{z['pole']}" + ("" if z["pohodzheno"] else " (не погоджено)"))
         if z["pole"] in ("vrp", "vp", "dp", "dpx", "vpx", "dod"):
             zminy_zviazkiv.add(z["id"])
