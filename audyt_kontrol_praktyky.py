@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Контроль відомих симптомів у коді скілів практики на пакеті зовнішнього аудиту.
 
-Автор: В'ячеслав Плескач. Версія 1.2.0 (20.12.2026): перевірки етапу 3 — ЄСПЛ, hudoc.py (№ 15, 16, 17б, 18б, 18в, 20,
+Автор: В'ячеслав Плескач. Версія 1.3.0 (20.12.2026): перевірки етапу 4 — CODICES і Суд ЄС (№ 22, 23а, 23б, 26б–26г,
+27б, 28, 29а, 29б, 31, 32а, 32б, 33а, 33б, 34а, 34б; критерії закриття раунду 2), спільні з tests/test_praktyka.py
+(клас AudytEtap4). Модулі: codices-indeks (codices.py, zbir.py), cjeu-cellar (cjeu.py, cellar/zbir.py, cellar/judex.py),
+cjeu-indeks/zbir.py (потрібен duckdb; без нього — «не перевірено»).
+Версія 1.2.0 (20.12.2026): перевірки етапу 3 — ЄСПЛ, hudoc.py (№ 15, 16, 17б, 18б, 18в, 20,
 21а–21г, 36а, 36б; критерії закриття раунду 2), спільні з tests/test_praktyka.py (клас AudytEtap3).
 Версія 1.1.0 (20.12.2026): перевірки етапу 2 плану виправлень — № 1, 3б, 4, 5, 6 (praktyka_poshuk),
 12, 13, 14 (lpd) і лічба дублів ID реєстру ВП ВС у пакеті (пропозиція «Можливості покращення» з чату етапу 2).
@@ -59,7 +63,7 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 sys.dont_write_bytecode = True   # код пакета імпортується: __pycache__ не має з'явитися в теці пакета й архіві
 
 MODULI = {
@@ -68,6 +72,12 @@ MODULI = {
     "hudoc": "espl-hudoc/hudoc.py",
     "punkty": "cjeu-cellar/cellar/punkty.py",
     "punkty_iuropa": "cjeu-indeks/iuropa/punkty_iuropa.py",
+    "codices": "codices-indeks/codices.py",
+    "codices_zbir": "codices-indeks/zbir.py",
+    "cjeu": "cjeu-cellar/cjeu.py",
+    "cellar_zbir": "cjeu-cellar/cellar/zbir.py",
+    "judex_cj": "cjeu-cellar/cellar/judex.py",
+    "cjeu_indeks_zbir": "cjeu-indeks/zbir.py",
 }
 
 
@@ -615,6 +625,320 @@ def p36b(m):
     return 216 not in n or "216199" not in pozn, {"§ 216": skorotyty(p216, 200)}
 
 
+# ---------- з 1.3.0: етап 4 — CODICES і Суд ЄС (штучні дані; мережу підмінено) ----------
+def _prostir(**kw):
+    return SimpleNamespace(**kw)
+
+
+def p22(m):
+    """codices-indeks/zbir.py: розбіжність переліку з лічильником сайту — у повноті; текст за тим самим шляхом
+    після зміни картки — до повторного завантаження."""
+    if not hasattr(m, "povnota_zboru") or not hasattr(m, "teksty_do_onovlennia"):
+        return True, {"povnota_zboru / teksty_do_onovlennia": "немає (повноту визначає лише опрацювання відомих ID)"}
+    import gzip as _gz
+    with tempfile.TemporaryDirectory() as kesh:
+        f = m.shliakh_kartky(kesh, "a1")
+        pathlib.Path(f).parent.mkdir(parents=True)
+        with _gz.open(f, "wt", encoding="utf-8") as fo:
+            json.dump({"id": "a1", "lastModifiedDate": "2026-12-10T08:00:00",
+                       "fullTexts": [{"fullTextTranslations": {"eng": {"filePath": "x/a.htm"}}}]}, fo)
+        t = m.shliakh_tekstu(kesh, "x/a.htm")
+        pathlib.Path(t).parent.mkdir(parents=True)
+        with _gz.open(t, "wb") as fo:
+            fo.write(b"old")
+        onov = m.teksty_do_onovlennia(kesh, m.tekst_zapysy(kesh, ["a1"], ["eng"]),
+                                      {"x/a.htm": {"zavantazheno": "2026-01-02", "kartka_zmineno": "2026-01-01T00:00:00"}})
+        p = m.povnota_zboru({"ger": ["a1"]}, {"ger": 2}, 0, 0, kesh, ["a1"], {})
+    return onov != ["x/a.htm"] or p["perelik"]["povne"] or m.povnyi_indeks(p), {"onovyty": onov, "perelik": p["perelik"]}
+
+
+def _codices_baza(m, t):
+    import sqlite3
+    sys.path.insert(0, str(pathlib.Path(m.__file__).parent))
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript("CREATE TABLE precis(id TEXT, kod TEXT, krajina TEXT, data TEXT, sud TEXT, nomer TEXT, url TEXT);"
+                      "CREATE TABLE espl_posylannia(precis_id TEXT, nomer TEXT, nazva TEXT, data TEXT, kod_ech TEXT, "
+                      "sposib TEXT, riadok TEXT);")
+    con.executemany("INSERT INTO precis VALUES (?,?,?,?,?,?,?)", [(p, p.upper(), "ger", "2001-01-01", "C", "1", "u")
+                                                                   for p in ("p1", "p2", "p3")])
+    con.executemany("INSERT INTO espl_posylannia VALUES (?,?,?,NULL,NULL,'blok','')", [
+        ("p1", "28541/95", "Pellegrin v. France"), ("p2", None, "Pellegrin v. France"), ("p3", "1/99", "Other v. X")])
+    return con
+
+
+def p23a(m):
+    """codices.py: посилання лише за назвою справи не входять у точну вибірку за номером заяви."""
+    con = _codices_baza(m, None)
+    u, pr = m.umova_espl("28541/95")
+    ids = sorted({r[0] for r in con.execute(f"SELECT e.precis_id FROM espl_posylannia e JOIN precis p ON p.id = "
+                                            f"e.precis_id WHERE {u}", pr)})
+    return ids != ["p1"], {"точна вибірка": ids, "припущення окремо": hasattr(m, "prypushchennia_za_nazvoiu")}
+
+
+def p23b(m):
+    """codices.py zhyvo: код, що є префіксом іншого коду, не відкриває чужої картки (раніше — перший startswith)."""
+    zapyty = []
+
+    def api_get(shliakh, dani=None):
+        zapyty.append(shliakh)
+        if shliakh == "search":
+            return {"searchResult": [{"id": "id-0012", "type": "PRECIS", "title": "GER-2010-1-0012 a) b)"},
+                                     {"id": "id-001", "type": "PRECIS", "title": "GER-2010-1-001 a) b)"}]}
+        pid = shliakh.split("/")[1]
+        return {"id": pid, "referenceCode": "GER-2010-1-0012" if pid == "id-0012" else "GER-2010-1-001",
+                "country": "ger", "decisionDate": "2010-01-01", "precisTranslations": {"eng": {"title": "T"}},
+                "thesaurus": [], "alphaIndex": [], "fullTexts": []}
+    with tempfile.TemporaryDirectory() as t, patch.object(m, "api_get", api_get), patch.object(m.time, "sleep", lambda s: None), \
+            patch.object(m, "KESH", t), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            m.k_zhyvo(_prostir(kod="GER-2010-1-001", mova="eng"))
+        except SystemExit:
+            pass
+    return "precis/id-0012" in zapyty, zapyty
+
+
+def p26b(m):
+    """cjeu-cellar punkty: резолютивна частина довша за 6 000 знаків — повністю (раніше обрізалася без позначки)."""
+    di = "On those grounds, the Court hereby: " + "declares " * 800
+    r = m.rozbyty(f'<html><body><a name="MO"></a><p>1 First.</p><p>2 Second.</p><a name="DI"></a><p>{di}</p>'
+                  '</body></html>'.encode())
+    return len(r["rezoliutyvna"]) <= 6000, {"довжина": len(r["rezoliutyvna"]), "очікувано": len(di)}
+
+
+def p26c(m):
+    """cjeu-cellar punkty: пункти резюме («Summary of the Judgment») — не пункти рішення 1, 2, 3…"""
+    t = ('<html><body><p class="S40Titre">Summary of the Judgment</p><p class="S01PointAltN"><a name="point1">1</a>. '
+         'Summary proposition.</p><p class="C75Debutdesmotifs">Judgment</p><p class="C01PointnumeroteAltN">'
+         '<a name="point1">1</a> By decision.</p><p class="C01PointnumeroteAltN"><a name="point2">2</a> Next.</p></body></html>')
+    r = m.rozbyty(t.encode())
+    return [x["n"] for x in r["punkty"]] != [1, 2] or "Summary" in r["punkty"][0]["tekst"], \
+        [(x["n"], x["tekst"][:30]) for x in r["punkty"]]
+
+
+def p26d(m):
+    """cjeu-cellar punkty: пропуск без «…» — «propusk», з «…» — витяг; резюме — «nema» (розрізнення № 26)."""
+    a = m.rozbyty(b'<html><body><a name="MO"></a><p>1 A.</p><p>3 C.</p></body></html>')
+    b = m.rozbyty('<html><head><meta charset="utf-8"></head><body><a name="MO"></a><p>1 A.</p><p>…</p><p>5 E.</p>'
+                  '</body></html>'.encode())
+    c = m.rozbyty(b'<html><body><p>Summary only.</p></body></html>')
+    stany = [x.get("rozbir") for x in (a, b, c)]
+    return stany != ["propusk", "vytiah", "nema"], {"1,3 / 1,…,5 / резюме": stany}
+
+
+def p27b(m):
+    """cjeu-indeks zbir: придатний французький текст CELLAR не заміняється англійським IUROPA з пропуском номерів
+    (раніше досить трьох пунктів від першого — zbir.py:340–356)."""
+    if not hasattr(m, "vybraty_tekst_iuropa"):
+        return True, "немає vybraty_tekst_iuropa: умова заміни — ≥ 3 пункти й перший — 1"
+    zips = ["1 One.", "2 Two.", "3 Three.", "5 Five.", "6 Six.", "On those grounds, the Court hereby rules:", "x"]
+    dobr = [f"{i} P{i}." for i in range(1, 7)] + ["On those grounds, the Court hereby rules:", "x"]
+    a = m.vybraty_tekst_iuropa({"en": zips}, "ok", 5)
+    b = m.vybraty_tekst_iuropa({"en": dobr}, "ok", 6)
+    return a is not None or b is None or b[0] != "en", {"зіпсований": a and a[0], "справний": b and b[0]}
+
+
+def p28(m):
+    """cjeu.py: зшивка не за ECLI і різний суддя-доповідач — у рядку реєстру й консолі (поле konflikt), а не лише в картці."""
+    if not hasattr(m, "iuropa_poznachky") or "konflikt" not in m.KOLONKY:
+        return True, {"konflikt у колонках реєстру": "konflikt" in m.KOLONKY}
+    import sqlite3
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE iuropa(celex TEXT, kliuch TEXT, dopovidach TEXT, dopovidach_rozbizhnist INTEGER, kandydativ INTEGER)")
+    con.execute("INSERT INTO iuropa VALUES ('62003CJ0042', 'celex', 'Timmermans', 1, 2)")
+    zv, k = m.iuropa_poznachky(con, "62003CJ0042", "Puissochet")
+    return "ECLI не збігся" not in zv or "різний" not in k or "2" not in zv, {"zviazok": zv, "konflikt": k}
+
+
+def p29a(m):
+    """cjeu-cellar zbir: зникла група переліку (немає в COUNT) не зникає мовчки — записи збережено з позначкою."""
+    if not hasattr(m, "zberehty_znykli"):
+        return True, "немає zberehty_znykli: попередні записи років ≥ --z-roku відкидаються"
+    zapysy, poperedni = {"62024TJ0001": {"celex": "62024TJ0001"}}, {"62024CJ0001": {"celex": "62024CJ0001"},
+                                                                     "62024TJ0001": {"celex": "62024TJ0001"}}
+    h = m.zberehty_znykli(zapysy, poperedni)
+    return "62024CJ0001" not in zapysy or not zapysy["62024CJ0001"].get("zbereheno"), {"групи": h}
+
+
+def p29b(m):
+    """cjeu-cellar zbir: текст документа, зміненого в CELLAR після завантаження, отримується знову."""
+    z = {"celex": "62020CJ0001", "formaty_en": ["xhtml", "xml"], "formaty_fr": [], "zmineno": "2026-12-18T10:00:00"}
+    zh = {"62020CJ0001": {"stan": "ok", "mova": "eng", "sproba": "2026-12-14", "plan": m.PLAN_VERSIIA}}
+    return not m.potribno(z, zh), {"potribno": m.potribno(z, zh)}
+
+
+def p31(m):
+    """cjeu-cellar judex.py: змішана база (таблиця IUROPA, приватне поле у звичайній таблиці) — відмова."""
+    import sqlite3
+    rez = {}
+    for nazva, dod in (("таблиця iuropa", "CREATE TABLE iuropa(celex TEXT);"),
+                       ("поле palata в rishennia", "ALTER TABLE rishennia ADD COLUMN palata TEXT;")):
+        with tempfile.TemporaryDirectory() as t:
+            db, mj = f"{t}/m.sqlite", f"{t}/meta.json"
+            con = sqlite3.connect(db)
+            con.executescript(
+                "CREATE TABLE rishennia(celex TEXT, ecli TEXT, sprava TEXT, data TEXT, sklad TEXT, provadzhennia TEXT, "
+                "dopovidach TEXT, gen_advokat TEXT, derzhava TEXT, storony TEXT, kliuchovi_slova TEXT, tekst_mova TEXT, "
+                "tekst_stan TEXT, vytiah INTEGER, rezoliutyvna TEXT, spravy TEXT, haluzi TEXT, znachennia_ua TEXT, "
+                "tekst_format TEXT); CREATE TABLE haluzi(kod TEXT, nazva TEXT, znachennia INTEGER); "
+                "CREATE TABLE posylannia(z TEXT, na TEXT); INSERT INTO rishennia(celex, sprava, data) "
+                "VALUES ('62019CJ0791', 'C-791/19', '2021-07-15');" + dod)
+            con.commit()
+            con.close()
+            pathlib.Path(mj).write_text('{"zibrano": "2026-12-20"}', encoding="utf-8")
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    m.zibraty(db, mj)
+                rez[nazva] = "прийнято"
+            except SystemExit:
+                rez[nazva] = "відмова"
+    return any(v == "прийнято" for v in rez.values()), rez
+
+
+def p32a(m):
+    """cjeu.py: файл релізу без SHA-256 у meta.json не береться (раніше перевірку пропускали)."""
+    with tempfile.TemporaryDirectory() as t:
+        def aktyv(nazva, kintsevyi):
+            import gzip as _gz
+            with _gz.open(kintsevyi, "wb") as g:
+                g.write(b"PIDMINENYI")
+        try:
+            with patch.object(m, "vidkryty_aktyv", aktyv):
+                m.zavantazhyty_gz("cellar-meta.sqlite", None, f"{t}/x.sqlite")
+            pryiniato = pathlib.Path(f"{t}/x.sqlite").exists()
+        except (SystemExit, Exception) as e:  # noqa: BLE001
+            pryiniato = False
+            return False, f"відмова: {type(e).__name__}: {e}"
+    return pryiniato, "файл без хешу прийнято"
+
+
+def p32b(m):
+    """codices.py: індекс без SHA-256 у meta.json релізу не активується."""
+    import lzma
+    with tempfile.TemporaryDirectory() as t:
+        reliz = pathlib.Path(t) / "reliz"
+        reliz.mkdir()
+        with lzma.open(reliz / "codices.sqlite.xz", "wb") as f:
+            f.write(b"DB")
+        (reliz / "meta.json").write_text('{"zibrano": "2026-12-19", "precis": 1}', encoding="utf-8")
+
+        class V:
+            def __init__(self, d): self.d = d
+            def read(self): return self.d
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        kesh = pathlib.Path(t) / "kesh"
+        try:
+            with patch.object(m, "KESH", str(kesh)), \
+                    patch.object(m, "zavantazhyty", lambda url, sh: __import__("shutil").copy(reliz / url.rsplit("/", 1)[1], sh)), \
+                    patch.object(m.urllib.request, "urlopen", lambda req, timeout=None: V((reliz / "meta.json").read_bytes())), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                m.onovyty(prymusovo=True)
+        except SystemExit as e:
+            return False, f"відмова: {e}"
+        return (kesh / "codices.sqlite").exists(), "індекс без хешу активовано" if (kesh / "codices.sqlite").exists() else "—"
+
+
+class _V:
+    def __init__(self, d):
+        self.d = d
+
+    def read(self):
+        return self.d
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _http(kod, zag=None, tilo=b""):
+    import urllib.error
+    return urllib.error.HTTPError("u", kod, "x", zag or {}, io.BytesIO(tilo))
+
+
+def _godynnyk(m, vidpovidi):
+    """Підміна мережі й часу модуля m: urlopen за чергою vidpovidi; час — штучний, сон його зсуває. → (zapyty, patchi)."""
+    chas, zapyty = [1000.0], []
+
+    def urlopen(req, timeout=None):
+        zapyty.append((getattr(req, "full_url", str(req)), chas[0]))
+        v = vidpovidi.pop(0)
+        if isinstance(v, Exception):
+            raise v
+        return _V(v)
+
+    def spaty(s):
+        chas[0] += s
+    p = [patch.object(m.urllib.request, "urlopen", urlopen), patch.object(m.time, "sleep", spaty),
+         patch.object(m.time, "monotonic", lambda: chas[0])]
+    for imia, f in (("_chas", lambda: chas[0]), ("_spaty", spaty)):
+        if hasattr(m, imia):
+            p.append(patch.object(m, imia, f))
+    return zapyty, p
+
+
+def p33a(m):
+    """cjeu.py zhyvo: пауза перед кожним запитом до домену (і файлом після HTTP 300) та повтор на 429."""
+    if hasattr(m, "KLIENT"):
+        m.KLIENT.skynuty()
+    sp = json.dumps({"results": {"bindings": [{"d": {"value": "2025-05-01"}}]}}).encode()
+    v = [_http(429, {"Retry-After": "1"}), sp,
+         _http(300, tilo=b'<a href="https://publications.europa.eu/resource/cellar/abc/DOC_1">1</a>'),
+         b"<html><body>" + b"<p>Judgment.</p>" * 300 + b"</body></html>"]
+    zapyty, p = _godynnyk(m, v)
+    with tempfile.TemporaryDirectory() as t, contextlib.ExitStack() as st:
+        for x in p:
+            st.enter_context(x)
+        st.enter_context(patch.object(m, "KESH", t))
+        st.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        st.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        try:
+            m.k_zhyvo(_prostir(ident="C-1/25", mova="eng", shukaty=None, vyvid=None))
+        except SystemExit as e:
+            return True, f"зупинка на 429 без повтору: {e}"
+    chasy = [c for _, c in zapyty]
+    intervaly = [round(b - a, 2) for a, b in zip(chasy, chasy[1:])]
+    return len(zapyty) != 4 or any(x < 0.5 for x in intervaly), {"запитів": len(zapyty), "інтервали, с": intervaly}
+
+
+def p33b(m):
+    """codices.py zhyvo: повтор на 429 з паузою і зупинка на блокуванні (403) без нових запитів."""
+    if hasattr(m, "KLIENT"):
+        m.KLIENT.skynuty()
+    sr = json.dumps({"searchResult": [{"id": "id1", "type": "PRECIS", "title": "GER-2010-1-001 a) b)"}]}).encode()
+    kartka = json.dumps({"id": "id1", "referenceCode": "GER-2010-1-001", "country": "ger", "decisionDate": "2010-01-01",
+                         "precisTranslations": {"eng": {"title": "T"}}, "thesaurus": [], "alphaIndex": [],
+                         "fullTexts": []}).encode()
+    rez = {}
+    for nazva, v in (("429", [_http(429, {"Retry-After": "2"}), sr, kartka]), ("403", [_http(403), sr, kartka])):
+        if hasattr(m, "KLIENT"):
+            m.KLIENT.skynuty()
+        zapyty, p = _godynnyk(m, v)
+        with tempfile.TemporaryDirectory() as t, contextlib.ExitStack() as st:
+            for x in p:
+                st.enter_context(x)
+            st.enter_context(patch.object(m, "KESH", t))
+            st.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            st.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            try:
+                m.k_zhyvo(_prostir(kod="GER-2010-1-001", mova="eng"))
+                rez[nazva] = f"виконано, запитів {len(zapyty)}"
+            except (SystemExit, Exception) as e:  # noqa: BLE001
+                rez[nazva] = f"зупинка ({type(e).__name__}), запитів {len(zapyty)}"
+    return rez.get("429", "").startswith("зупинка") or rez.get("403") != "зупинка (SystemExit), запитів 1", rez
+
+
+def p34(m):
+    """cjeu.py і codices.py: для нуля збігів є ширші варіанти запиту (основи слів), а не лише «знайдено 0»."""
+    if not hasattr(m, "rozshyrennia"):
+        return True, "немає rozshyrennia"
+    v = m.rozshyrennia('"disciplinary regimes for judge"')
+    return not any("disciplin*" in z for _, z in v), v
+
+
 PEREVIRKY = [
     (3, "praktyka_poshuk", "номери пунктів «2.1.» і «3.Текст»", p03),
     (10, "lpd", "друге рішення позиції за --sprava", p10),
@@ -643,6 +967,23 @@ PEREVIRKY = [
     ("21г", "hudoc", "стан виконання: новіші документи й дата стану", p21d),
     ("36а", "hudoc", "злитий § 151", p36a),
     ("36б", "hudoc", "зіпсований маркер § 216", p36b),
+    (22, "codices_zbir", "повнота переліку проти лічильника сайту; текст після зміни картки", p22),
+    ("23а", "codices", "точні посилання на ЄСПЛ окремо від припущень за назвою", p23a),
+    ("23б", "codices", "zhyvo: префікс коду не відкриває чужої картки", p23b),
+    ("26б", "punkty", "резолютивна частина понад 6 000 знаків", p26b),
+    ("26в", "punkty", "пункти резюме «legacy» — не пункти рішення", p26c),
+    ("26г", "punkty", "пропуск, витяг і резюме розрізняються", p26d),
+    ("27б", "cjeu_indeks_zbir", "умова заміни французького тексту CELLAR текстом IUROPA", p27b),
+    (28, "cjeu", "конфлікт доповідачів і зшивка не за ECLI — у реєстрі й консолі", p28),
+    ("29а", "cellar_zbir", "зникла група переліку", p29a),
+    ("29б", "cellar_zbir", "змінений у CELLAR текст отримується знову", p29b),
+    (31, "judex_cj", "змішана база CELLAR + IUROPA для Judex", p31),
+    ("32а", "cjeu", "файл релізу без SHA-256", p32a),
+    ("32б", "codices", "індекс CODICES без SHA-256", p32b),
+    ("33а", "cjeu", "zhyvo: пауза перед кожним запитом, 300, 429", p33a),
+    ("33б", "codices", "zhyvo: 429 і блокування", p33b),
+    ("34а", "cjeu", "нуль збігів — ширші варіанти (Суд ЄС)", p34),
+    ("34б", "codices", "нуль збігів — ширші варіанти (CODICES)", p34),
 ]
 
 

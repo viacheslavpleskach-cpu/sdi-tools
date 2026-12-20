@@ -214,8 +214,10 @@ class Codices(unittest.TestCase):
         for z in ("21722/11", "21722-11", "21722/2011", "no. 21722/11"):
             u, p = codices.umova_espl(z)
             self.assertIn("e.nomer IN", u, z)
-            self.assertIn("e.nomer IS NULL", u, z)   # посилання без номера — за назвою справи
-            self.assertEqual(p, ["21722/11", "21722/11"], z)
+            # з codices.py 1.6.0 (аудит № 23): лише точні посилання; посилання без номера — окремо, як припущення
+            self.assertNotIn("e.nomer IS NULL", u, z)
+            self.assertEqual(p, ["21722/11"], z)
+            self.assertEqual(codices.nomery_zaiav(z), ["21722/11"], z)
         u, p = codices.umova_espl("Ástráðsson")
         self.assertEqual(p, ["%astradsson%"])
 
@@ -666,6 +668,24 @@ class HudocPoznachkyPerekladiv(unittest.TestCase):
                     patch.object(hudoc, "zapysaty", lambda r, *a, **k: ryadky.extend(r)):
                 hudoc.cmd_pereklad(SimpleNamespace(sprava="12345/10", vyvid=None, bez_nazv=True))
             self.assertIn("§ 6 (у джерелі «6199»)", ryadky[0].get("poznachky", ""), ryadky)
+class AudytEtap4(unittest.TestCase):
+    """Аудит практики, етап 4 (20.12.2026): CODICES і Суд ЄС — копії codices.py і cjeu.py (№ 23, 28, 32, 33, 34).
+    Перевірки спільні з audyt_kontrol_praktyky.py 1.3.0; № 22, 26, 27, 29, 31 стосуються збирачів і перевіряються в
+    репозиторіях-джерелах (codices-indeks, cjeu-cellar, cjeu-indeks) і в контролі на пакеті аудиту."""
+
+    def perevir(self, f, m):
+        symptom, vyvid = f(m)
+        self.assertFalse(symptom, vyvid)
+
+    def test_23_tochni_posylannia_espl(self): self.perevir(kontrol.p23a, codices)
+    def test_23_zhyvo_tochnyi_kod(self): self.perevir(kontrol.p23b, codices)
+    def test_28_konflikt_u_reiestri(self): self.perevir(kontrol.p28, cjeu)
+    def test_32_cjeu_bez_khesha(self): self.perevir(kontrol.p32a, cjeu)
+    def test_32_codices_bez_khesha(self): self.perevir(kontrol.p32b, codices)
+    def test_33_cjeu_kliient(self): self.perevir(kontrol.p33a, cjeu)
+    def test_33_codices_kliient(self): self.perevir(kontrol.p33b, codices)
+    def test_34_cjeu_nul(self): self.perevir(kontrol.p34, cjeu)
+    def test_34_codices_nul(self): self.perevir(kontrol.p34, codices)
 
 
 class KontrolSymptomiv(unittest.TestCase):
@@ -683,7 +703,9 @@ class KontrolSymptomiv(unittest.TestCase):
             (pathlib.Path(t) / "03_kod").mkdir()
             rez, l06 = kontrol.vykonaty(pathlib.Path(t))
         self.assertEqual([x["n"] for x in rez], [3, 10, 11, 17, 18, 26, 27, 1, "3б", 4, 5, "6б", 12, 13, 14,
-                                                 15, 16, "17б", "18б", "18в", 20, "21а", "21б", "21в", "21г", "36а", "36б"])
+                                                 15, 16, "17б", "18б", "18в", 20, "21а", "21б", "21в", "21г", "36а", "36б",
+                                                 22, "23а", "23б", "26б", "26в", "26г", "27б", 28, "29а", "29б", 31, "32а",
+                                                 "32б", "33а", "33б", "34а", "34б"])
         self.assertTrue(all(x["stan"] == "не перевірено" for x in rez))
         self.assertIsNone(l06)
 
