@@ -83,5 +83,16 @@ class PoliaSaitu(unittest.TestCase):
         self.assertEqual(r["kvnn"], ["п. 4 ч. 1 ст. 106"])
 
 
+class OsobyImena(unittest.TestCase):
+    """Синтетичні ПІБ: подвійне ім'я через дефіс і по батькові «-славн…» (раунд 5, покриття діагностики осіб)."""
+
+    def test_formy_imeni(self):
+        for pib in ("Тестенко Анна-Марія Петрівна", "Тестенко Ольга Ярославна", "Тестенко Ольгу Ярославну"):
+            with self.subTest(pib=pib):
+                t = ("ВИРІШИЛА: відмовити у притягненні до дисциплінарної відповідальності судді Тестового районного суду "
+                     f"{pib}. Рішення може бути оскаржено.")
+                self.assertEqual(len(UD.rezultaty_osib(t)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
