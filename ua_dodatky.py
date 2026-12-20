@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки ресурсу «Judex» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.7 (08.12.2026): стягнення не визначається за словами «переведена шляхом відрядження» і за назвою суду після «застосувати до судді». Версія 1.6 (08.12.2026): якщо копії рішення на Диску немає (рішення додано з відкритих даних, а не з реєстру), текст береться з архіву текстів набору ВРП на data.gov.ua (16a4fb23, через vrp_vidkryti_dani.py; ~570 МБ, завантажується лише тоді, коли такий текст потрібен). Версія 1.5 (08.12.2026): ідентифікатор файла на Диску береться з Реєстр_рішень_ВРП.csv за id запису (у ua/dani.json посилань на Диск більше немає).
+Автор: В'ячеслав Плескач. Версія 1.8 (20.12.2026; аудит Judex, другий раунд, п. 4): команда osoby — результати
+резолютивної частини за особами («суддя N» у межах акта; імен і ключів у файлі немає) для рішень ДП і переглядів ВРП
+(особи перегляду — за нумерацією рішення ДП); резолютивна частина — після останнього «вирішила» (не «ухвалила»: ухвала
+про виправлення описки, доклеєна до рішення); тимчасове відсторонення «на строк чотири місяці» / «строком на шість
+місяців»; кваліфікація: речення із запереченням («не встановила ознак …») не дають пунктів, kvalifikatsiia_stadii —
+пункти за стадіями. Версія 1.7 (08.12.2026): стягнення не визначається за словами «переведена шляхом відрядження» і за назвою суду після «застосувати до судді». Версія 1.6 (08.12.2026): якщо копії рішення на Диску немає (рішення додано з відкритих даних, а не з реєстру), текст береться з архіву текстів набору ВРП на data.gov.ua (16a4fb23, через vrp_vidkryti_dani.py; ~570 МБ, завантажується лише тоді, коли такий текст потрібен). Версія 1.5 (08.12.2026): ідентифікатор файла на Диску береться з Реєстр_рішень_ВРП.csv за id запису (у ua/dani.json посилань на Диск більше немає).
 
 ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}}; ua_dysc.py (--dodatky) додає ці поля до записів.
   stj — дисциплінарні стягнення з резолютивної частини рішень ДП і ВРП (скриптом, без моделі);
@@ -42,7 +47,8 @@ def klas(s):
     if "звільнен" in s: return "подання про звільнення"
     if "переведен" in s: return "подання про переведення до суду нижчого рівня"
     if "відсторонен" in s or "тимчасов" in s:
-        m = re.search(r"на\s+([\w'’]+)\s+місяц", s) or re.search(r"на\s+(\d)\s*\(?\w*\)?\s*місяц", s)
+        m = (re.search(r"на\s+(?:строк\s+)?([\w'’]+)\s+місяц", s) or re.search(r"на\s+(?:строк\s+)?(\d)\s*\(?\w*\)?\s*місяц", s)
+             or re.search(r"строком\s+на\s+([\w'’]+)\s+місяц", s))
         n = (int(m[1]) if m[1].isdigit() else NUM.get(m[1])) if m else None
         return f"тимчасове відсторонення ({n} міс.)" if n else "тимчасове відсторонення"
     if re.search(r"сувор\w*\s+доган", s): return "сувора догана"
@@ -52,8 +58,13 @@ def klas(s):
 
 
 def rezolutyvna(t):
+    """Резолютивна частина: після останнього «вирішила» (рішення); «ухвалила» — лише якщо «вирішила» немає.
+    До 20.12.2026 бралося останнє з обох слів, і там, де до тексту рішення доклеєно ухвалу про виправлення описки
+    (1651/1дп/15-18, 3836/3дп/15-18), резолютивною ставала частина ухвали — стягнення не знаходилося."""
     t = re.sub(r"\s+", " ", t)
     ms = list(VYRISH.finditer(t))
+    vyr = [m for m in ms if not re.match(r"(?i)ухвал", m[0])]
+    ms = vyr or ms
     return t[ms[-1].end():] if ms else ""
 
 
@@ -69,6 +80,271 @@ def stjahnennia(t):
         k = klas(txt)
         if k and k not in out:
             out.append(k)
+    return out
+
+
+# ---------- результати за особами (резолютивна частина) — аудит Judex 20.12.2026, другий раунд, п. 4 ----------
+# Імена суддів у текстах рішень повні; назовні йде лише локальна позначка «суддя N» у межах одного акта
+# (порядок першої згадки в резолютивній частині). Внутрішній ключ особи (основа прізвища + ініціали) не публікується.
+_UP, _LO = "А-ЯІЇЄҐ", "а-яіїєґ'’"
+_PATR = r"(?:ович|евич|йович|івн|ївн|овн|евн|ічн|инічн)[а-яіїєґ]*"
+_OSOBA_PIB = re.compile(rf"(?<![{_UP}{_LO}])([{_UP}][{_LO}]+(?:-[{_UP}][{_LO}]+)?)(?:\s+\([{_UP}][{_LO}]+(?:-[{_UP}][{_LO}]+)?\))?"
+                        rf"\s+([{_UP}][{_LO}]+)\s+([{_UP}][{_LO}]+{_PATR})")
+_OSOBA_INI = re.compile(rf"(?<![{_UP}{_LO}.])([{_UP}][{_LO}]{{2,}}(?:-[{_UP}][{_LO}]+)?)\s+([{_UP}])\.\s?([{_UP}])\.(?!\s?[{_UP}][{_LO}])")
+
+
+class _Zbih:
+    def __init__(self, m):
+        self.m = m
+    def __getitem__(self, k):
+        return self.m[k]
+    def start(self):
+        return self.m.start()
+
+
+class OSOBA:
+    """Ім'я судді в резолютивній частині: «Прізвище Ім'я По батькові» (зокрема «Прізвище (Дівоче) Ім'я По батькові»)
+    або «Прізвище І.Б.» (з 20.12.2026, раунд 3: 1418/3дп/15-17, 2432/1дп/15-18 раніше давали порожній результат)."""
+    @staticmethod
+    def finditer(t):
+        zb = [_Zbih(m) for m in _OSOBA_PIB.finditer(t)]
+        zajn = [(m.m.start(), m.m.end()) for m in zb]
+        zb += [_Zbih(m) for m in _OSOBA_INI.finditer(t) if not any(a <= m.start() < b for a, b in zajn)]
+        return sorted(zb, key=lambda m: m.start())
+
+    @staticmethod
+    def search(t):
+        z = OSOBA.finditer(t)
+        return z[0] if z else None
+REC_RZ = re.compile(r"(?<=[.;])\s+(?=[А-ЯІЇЄҐ])|;\s+(?=(?:[Пп]ритягнути|[Вв]ідмовити|[Зз]астосувати|[Дд]исциплінарне\s+провадження)\b)")
+_NEG_PRYT = re.compile(r"відмов\w*\s+(?:у|в)\s+притягненн\w*", re.I)
+
+
+_ZAKIN = re.compile(r"(?:ового|евого|ові|еві|ого|ому|ою|ею|ом|ем|ям|ій|ої|ий|им|ім|а|я|у|ю|і|ї|и|е|о|ь|й)$")
+
+
+def _osnova(prizv):
+    """Основа прізвища без відмінкового закінчення: «Петренко», «Петренка», «Петренком» → «петренк»;
+    «Іванова», «Іванової» → «іванов». Подвійне прізвище — кожна частина окремо."""
+    return "-".join(_ZAKIN.sub("", c) or c for c in prizv.lower().replace("’", "").replace("'", "").split("-"))
+
+
+def _kliuch(prizv, imia, pob):
+    """Внутрішній ключ особи: основа прізвища (без відмінкового закінчення) + ініціали. Не публікується.
+    До 20.12.2026 (раунд 3 аудиту) — перші 4 літери прізвища: «Петренко І.П.» і «Петриченко І.П.» зливалися в одну особу."""
+    return (_osnova(prizv), imia[0], pob[0])
+
+
+def _blyzki(k1, k2):
+    """Можливо та сама особа або легко сплутати: ті самі ініціали і спільний початок основи ≥ 4 літер."""
+    if k1[1:] != k2[1:] or k1 == k2:
+        return False
+    n = 0
+    for a, b in zip(k1[0], k2[0]):
+        if a != b:
+            break
+        n += 1
+    return n >= 4
+
+
+def _doplaty(seg):
+    m = re.search(r"позбавленням\s+права\s+на\s+отримання\s+доплат[^.;]{0,80}?протягом\s+([\w'’]+)\s+(?:\(?\d*\)?\s*)?місяц", seg, re.I)
+    if not m:
+        return "на строк відсторонення" if re.search(r"позбавленням\s+права\s+на\s+отримання\s+доплат", seg, re.I) else ""
+    n = int(m[1]) if m[1].isdigit() else NUM.get(m[1].lower())
+    return f"{n} міс." if n else "так"
+
+
+def _stj_seg(seg):
+    """Вид стягнення в сегменті «… у виді …» (з уточненням строку відсторонення і доплат)."""
+    v = re.search(r"(?:у|в)\s+(?:виді|вигляді)\s+(.{0,220})", seg, re.I)
+    if not v:
+        v = re.search(r"(подання\s+про\s+(?:звільнення|тимчасове|переведення).{0,160})", seg, re.I)
+    if not v:      # «застосувати до неї тимчасове, строком на два місяці, відсторонення …» (без «у виді»; раунд 3)
+        v = re.search(r"застосувати\s+до\s+(?:нього|неї|них|судд\w*)\s+(.{0,250})", seg, re.I)
+        if v and not klas(v[1]):
+            v = None
+    if not v:
+        return "", ""
+    return klas(v[1]), _doplaty(v[1])
+
+
+DII = (  # (дія, шаблон) — порядок важливий: відмова й закриття перевіряються раніше за «притягнути»
+    ("відмова у притягненні", re.compile(r"відмов\w*\s+(?:у|в)\s+притягненн\w*|(?:у|в)\s+притягненн\w*\b.{0,200}?\bвідмовити\b|^\s*(?:\d+[.)]\s*)?відмовити\b", re.I | re.S)),
+    ("справу закрито", re.compile(r"\bзакрити\s+(?:дисциплінарн\w*\s+)?(?:справ\w*|провадженн\w*)|(?:дисциплінарн\w*\s+)?(?:справ\w*|провадженн\w*)\s+(?:стосовно|щодо)\b.{0,250}?\bзакрити\b|\bприпинити\s+(?:дисциплінарн\w*\s+)?провадженн\w*|провадженн\w*\s+(?:у\s+справі\s+)?припинити", re.I)),
+    ("притягнення", re.compile(r"\bпритягнути\b|^\s*(?:\d+[.)]\s*)?застосувати\b.{0,400}стягненн", re.I | re.S)),
+)
+# межа дій у реченні: «…, а …», «…; …», «… та/і відмовити|закрити|притягнути …», «…, а у притягненні … відмовити»
+MEZHA_DII = re.compile(r",\s+а\s+|;\s+(?!до\s+судд)|\s+(?:та|і)\s+(?=(?:відмовити|закрити|припинити|притягнути|у\s+притягненні|в\s+притягненні)\b)", re.I)
+
+
+ROL = re.compile(r"\b(судд\w*|застосувати\s+до|адвокат\w*|скаржни\w*|представник\w*|прокурор\w*|особ[іиуа]\b|особою|заявник\w*|"
+                 r"скарг\w*|громадян\w*|позивач\w*)", re.I)
+
+
+def _suddi(cl):
+    """Особи частини, які є суддями: найближче попереднє слово ролі — «суддя/судді/суддів…», а не «адвокат», «скаргою»,
+    «в особі», «представник» тощо (раунд 3: у 917/2дп/15-19 імена адвокатів-скаржників ставали суддями)."""
+    out = []
+    for m in OSOBA.finditer(cl):
+        rol = [q for q in ROL.finditer(cl[:m.start()])]
+        if rol and re.match(r"судд|застосувати", rol[-1][1].lower()):
+            out.append(m)
+    return out
+
+
+def _dii(cl):
+    return [d for d, rx in DII if rx.search(cl)]
+
+
+def rezultaty_osib(t):
+    """Результати резолютивної частини рішення ДП за особами:
+    [{"k": ключ, "diia": "притягнення"|"відмова у притягненні"|"справу закрито"|"", "stj": вид, "doplaty": "…",
+      "prypyneno": bool, "neodn": bool}].
+    З 20.12.2026 (раунд 3 аудиту): речення ділиться на частини за діями («Притягнути A …, а у притягненні B відмовити»,
+    «…, а щодо B закрити справу», «… та відмовити у притягненні B»), і особи частини отримують дію саме цієї частини
+    (частина без власної дії — дію попередньої частини того самого речення). «Закрити дисциплінарну справу» — окрема дія.
+    Стягнення: у частині «… у виді X» — її особам; якщо в частині притягнення виду немає, а в реченні рівно один вид — його.
+    neodn — особа з тими самими ініціалами і схожою основою прізвища, що й інша в акті (можливе злиття чи розщеплення) —
+    потребує ручної перевірки. Порядок — перша згадка. Порожній список — резолютивної частини чи осіб не знайдено."""
+    rz = re.sub(r"\([^()]{0,300}відрядж[^()]{0,300}\)", "", rezolutyvna(t))
+    rz = re.split(r"(?i)Рішення\s+(?:\S+\s+){0,4}?може\s+бути\s+оскаржен|Головуючий\s+на\s+засіданні", rz)[0]
+    os_, por = {}, []
+
+    def osoba(m):
+        k = _kliuch(m[1], m[2], m[3])
+        if k not in os_:
+            os_[k] = {"k": k, "diia": "", "stj": "", "doplaty": "", "prypyneno": False, "neodn": False}
+            por.append(k)
+        return os_[k]
+
+    def daty(o, diia):
+        if diia == "справу закрито":
+            o["prypyneno"] = True
+            o["diia"] = o["diia"] or "справу закрито"
+        elif diia == "відмова у притягненні":
+            o["diia"] = "відмова у притягненні" if o["diia"] in ("", "справу закрито") else o["diia"]
+        elif diia == "притягнення":
+            o["diia"] = "притягнення"
+
+    for rech in REC_RZ.split(rz):
+        if not _suddi(rech):
+            continue
+        stj_rech = {v for v in (_stj_seg(q)[0] for q in re.split(r";\s*(?=до\s+судд)", rech)) if v}
+        chastyny, poch = [], 0
+        for m in MEZHA_DII.finditer(rech):
+            chastyny.append(rech[poch:m.start()]); poch = m.end()
+        chastyny.append(rech[poch:])
+        poperedni = []
+        for cl in chastyny:
+            dii = _dii(cl) or poperedni
+            poperedni = dii
+            osoby_c = _suddi(cl)
+            if not osoby_c or not dii:
+                continue
+            if "притягнення" in dii and len(dii) == 1:
+                segs = re.split(r";\s*(?=до\s+судд)", cl)
+                rozpod = len(segs) > 1 or re.search(r"стягнення\s*:\s*до\s+судд", cl, re.I)
+                if rozpod:      # «… стягнення: до суддів A, B – у виді X; до судді C – у виді Y»
+                    golov = re.split(r"(?i)стягнення\s*:", cl)[0]
+                    for m in _suddi(golov):
+                        daty(osoba(m), "притягнення")
+                    for q in re.split(r";\s*(?=до\s+судд)", re.split(r"(?i)стягнення\s*:", cl, maxsplit=1)[-1]):
+                        stj, dop = _stj_seg(q)
+                        for m in _suddi(q) or OSOBA.finditer(q):
+                            o = osoba(m); daty(o, "притягнення")
+                            if stj and not o["stj"]:
+                                o["stj"], o["doplaty"] = stj, dop
+                    continue
+                stj, dop = _stj_seg(cl)
+                if not stj and len(stj_rech) == 1:
+                    stj, dop = _stj_seg(rech)
+                for m in osoby_c:
+                    o = osoba(m); daty(o, "притягнення")
+                    if stj and not o["stj"]:
+                        o["stj"], o["doplaty"] = stj, dop
+                continue
+            for m in osoby_c:
+                o = osoba(m)
+                for d in dii:
+                    if d != "притягнення":
+                        daty(o, d)
+    ks = [k for k in por if os_[k]["diia"] or os_[k]["prypyneno"]]
+    for a in ks:
+        for b in ks:
+            if _blyzki(a, b):
+                os_[a]["neodn"] = True
+    return [os_[k] for k in ks]
+
+
+def rezultaty_perehliadu(t):
+    """Результати рішення ВРП за скаргою на рішення ДП — за особами, яких стосується резолютивна частина:
+    [{"k": ключ, "diia": "без змін"|"змінено"|"скасовано", "stj": новий вид (для «змінено»), "doplaty": …}].
+    «залишити без змін рішення … про притягнення суддів A, B … та відмову … C» — «без змін» для всіх названих;
+    «змінити рішення … (у частині) … X» + «застосувати до судді X … у виді …» — X «змінено» з новим стягненням;
+    «… у частині притягнення … X скасувати» / «скасувати рішення … у частині … X» / «Відмовити у притягненні X» — X «скасовано»."""
+    rz = re.split(r"(?i)Рішення\s+(?:\S+\s+){0,4}?може\s+бути\s+оскаржен|Голова\s+Вищої\s+ради|Заступник\s+Голови|Головуючий",
+                  rezolutyvna(t))[0]
+    os_, por = {}, []
+
+    def osoba(m):
+        k = _kliuch(m[1], m[2], m[3])
+        if k not in os_:
+            os_[k] = {"k": k, "diia": "", "stj": "", "doplaty": ""}
+            por.append(k)
+        return os_[k]
+
+    rech_ = [q for q in re.split(r"(?<=[.;])\s+(?=(?:\d\)\s*)?[А-ЯІЇЄҐа-яіїєґ])", rz) if q.strip()]
+    for rech in rech_:
+        low = rech.lower()
+        osoby_r = list(OSOBA.finditer(rech))
+        if not osoby_r:
+            continue
+        if re.search(r"залишити\s+без\s+змін", low):
+            for m in osoby_r:
+                o = osoba(m); o["diia"] = o["diia"] or "без змін"
+        elif re.search(r"\bскасувати\b", low) or _NEG_PRYT.search(low) or re.search(r"закрити\s+дисциплінарн", low):
+            for m in osoby_r:
+                o = osoba(m); o["diia"] = "скасовано"; o["stj"] = ""
+        elif re.search(r"\bзмінити\b", low):
+            for m in osoby_r:
+                o = osoba(m); o["diia"] = "змінено"
+        if re.search(r"застосувати\b", low) and "стягнен" in low:
+            stj, dop = _stj_seg(rech)
+            for m in osoby_r:
+                o = osoba(m)
+                if o["diia"] in ("", "змінено"):
+                    o["diia"] = "змінено"; o["stj"], o["doplaty"] = stj, dop
+    return [os_[k] for k in por if os_[k]["diia"]]
+
+
+def poznachky_perehliadu(t_vrp, t_dp):
+    """Особи рішення ВРП з позначками «суддя N» за нумерацією рішення ДП (тексти обох рішень; ключі — лише в пам’яті)."""
+    dp = rezultaty_osib(t_dp)
+    nomer = {o["k"]: n for n, o in enumerate(dp, 1)}
+    out = []
+    for o in rezultaty_perehliadu(t_vrp):
+        x = {"o": f"суддя {nomer[o['k']]}" if o["k"] in nomer else "суддя (не знайдено в рішенні ДП)", "diia": o["diia"]}
+        if o.get("stj"):
+            x["stj"] = o["stj"]
+        if o.get("doplaty"):
+            x["doplaty"] = o["doplaty"]
+        out.append(x)
+    return out
+
+
+def osoby_publ(rez):
+    """Публічна форма: локальні позначки «суддя 1…N» в межах акта, без ключів і без імен."""
+    out = []
+    for n, o in enumerate(rez, 1):
+        x = {"o": f"суддя {n}", "diia": o["diia"] or "провадження припинено"}
+        if o.get("neodn"):
+            x["perevirka"] = "можливий збіг осіб — звірити вручну"
+        if o.get("stj"):
+            x["stj"] = o["stj"]
+        if o.get("doplaty"):
+            x["doplaty"] = o["doplaty"]
+        out.append(x)
     return out
 
 
@@ -268,6 +544,51 @@ KV_VIDKR = re.compile(r"відкри\w*\s+(?:\S+\s+){0,3}?дисциплінар
 KV_CHUZH = re.compile(r"скаржни|на\s+(?:думку|переконання)\s+(?:скарж|автор|заявник|ОСОБ|адвокат|представник)|стверджу|"
                       r"у\s+скарзі|у\s+дисциплінарній\s+скарзі|просить|просив|просила|апелянт|стягнен", re.I)
 KV_REC = re.compile(r"(?<=[.;])\s+(?=[А-ЯІЄЇҐ0-9])")
+# Речення про пункти, які орган НЕ встановив («не встановила ознак проступку, передбаченого пунктом 3 …»), — не кваліфікація
+# (аудит Judex 20.12.2026, другий раунд, § 1.3: до 1.8 функція повертала п. 3 і для заперечення).
+KV_NEG = re.compile(r"\bне\s+(?:встанови\w*|встановлен\w*|вбача\w*|підтвердж\w*|доведен\w*|доведе\w*|містить|містять|"
+                    r"знайшл\w*|виявил\w*|відкри\w*)|\bвідсутн\w*\s+(?:\S+\s+){0,5}?(?:ознак|підстав|склад)|"
+                    r"\bнемає\s+(?:\S+\s+){0,3}?(?:ознак|підстав)|\bвідмов\w*\s+(?:у|в)\s+відкритт|"
+                    r"\bне\s+можуть\s+бути\s+кваліфікован|\bне\s+є\s+дисциплінарним", re.I)
+
+
+KV_CLAUSE = re.compile(r",\s+(?:але|проте|однак|втім|натомість|а)\s+|;\s+|\s+водночас\s+|\.\s+")
+
+
+def kvalifikatsiia_stadii(t):
+    """Пункти ч. 1 ст. 106 за стадіями (взаємовиключні групи):
+    {"vidkryttia": [...], "zgadano": [...], "vidkhyleno": [...]}.
+    vidkryttia — лише з речень про відкриття справи без заперечення («не відкрила», «відмовила у відкритті» — не відкриття);
+    vidkhyleno — пункти в частині речення із запереченням («не встановила ознак …», «про відсутність у діях судді ознак …»);
+    zgadano — інші пункти в мотивуванні (не означає «встановлено»). Речення ділиться на частини («…, але …», «…; …»),
+    тож різні пункти з протилежними висновками в одному реченні потрапляють у різні групи. З 20.12.2026 (раунд 3):
+    пункт відкриття не дублюється серед згаданих; речення про відкриття в мотивуванні не перелічується вдруге."""
+    t = _bez_duzhok(re.sub(r"\s+", " ", t).replace('"', "«").replace("“", "«").replace("”", "»").replace("„", "«"))
+    kv, dz = kvalifikatsiia(t)
+    vidkr = set(kv) if dz == "відкриття" else set()
+    z, n = set(), set()
+    for se in KV_REC.split(t):
+        if not re.search(KV_ZAK, se, re.I) or KV_CHUZH.search(se):
+            continue
+        if KV_VIDKR.search(se) and not KV_NEG.search(se) and vidkr:
+            continue                 # речення про відкриття — уже враховане у vidkryttia
+        chastyny = [c for c in KV_CLAUSE.split(se) if c.strip()]
+        if len(chastyny) == 1:
+            _kv_z(se, n if KV_NEG.search(se) else z)
+            continue
+        for c in chastyny:          # частини одного речення: закон названо в одній із них — стосується всіх
+            dodaty = set()
+            if re.search(KV_ZAK, c, re.I):
+                _kv_z(c, dodaty)
+            elif not re.search(r"статт\w*\s+(?!106\b)\d+", c):
+                _punkty(c, dodaty)
+            (n if KV_NEG.search(c) else z).update(dodaty)
+    z -= vidkr | n
+    n -= vidkr
+    if any(x.startswith("п. 1 «") for x in z):
+        z.discard("п. 1")
+    por = lambda xs: [x for x in KV_POR if x in xs]
+    return {"vidkryttia": por(vidkr), "zgadano": por(z), "vidkhyleno": por(n)}
 
 
 def _bez_duzhok(s):
@@ -298,8 +619,8 @@ def kvalifikatsiia(t):
     t = _bez_duzhok(re.sub(r"\s+", " ", t).replace('"', "«").replace("“", "«").replace("”", "»").replace("„", "«"))
     s = set()
     for m in KV_VIDKR.finditer(t):
-        if re.search(r"відмов\w*\s+(?:у|в)\s*$", t[max(0, m.start() - 25):m.start()]):
-            continue
+        if re.search(r"відмов\w*\s+(?:у|в)\s*$|\bне\s*$", t[max(0, m.start() - 25):m.start()]):
+            continue                 # «відмовила у відкритті», «не відкрила» — не відкриття (раунд 3)
         rest = t[m.end():m.end() + 1500]
         end = re.search(r"(?<=[.;])\s+(?=[А-ЯІЄЇҐ0-9])|відмов|залиш\w+ без розгляду|поверн\w+ скарг", rest)
         seg = rest[:end.start()] if end else rest
@@ -312,7 +633,7 @@ def kvalifikatsiia(t):
     if not s:
         dz = "висновки"
         for se in KV_REC.split(t):
-            if re.search(KV_ZAK, se, re.I) and not KV_CHUZH.search(se):
+            if re.search(KV_ZAK, se, re.I) and not KV_CHUZH.search(se) and not KV_NEG.search(se):
                 _kv_z(se, s)
     if any(x.startswith("п. 1 «") for x in s):
         s.discard("п. 1")
@@ -332,6 +653,7 @@ def cmd_kvalifikatsii(a):
             bez_tekstu.append(r["id"]); continue
         kv, dz = kvalifikatsiia(t)
         d = dod.setdefault(r["id"], {})
+        d["kvs"] = kvalifikatsiia_stadii(t)       # з 20.12.2026: стадії зберігаються (раунд 3 аудиту, Б)
         d["kv"] = kv
         if dz:
             d["kvd"] = dz; st[dz] += 1
@@ -340,6 +662,37 @@ def cmd_kvalifikatsii(a):
     save(a.dodatky, dod)
     print(f"кваліфікація: з речень про відкриття справи {st['відкриття']}, з висновків органу {st['висновки']}; "
           f"пунктів у тексті не знайдено (лишається реєстр): {len(porozh)}; без тексту (немає файлу на Диску): {len(bez_tekstu)} {bez_tekstu[:10]}")
+
+
+def cmd_osoby(a):
+    """Результати за особами (поле osoby) для рішень ДП і переглядів ВРП; --id — лише ці записи (через кому),
+    інакше — записи, яким osoby ще не визначено. Імен у dodatky.json немає — лише «суддя N»."""
+    recs = {r["id"]: r for r in load(a.dani, {}).get("rishennia", [])}
+    dod = load(a.dodatky, {})
+    ids = [i.strip() for i in (a.id or "").split(",") if i.strip()] or \
+          [i for i, r in recs.items() if r["o"] != "ВП ВС" and "osoby" not in dod.get(i, {})]
+    st = {"ДП": 0, "ВРП": 0, "без тексту": [], "без осіб": []}
+    for i in ids:
+        r = recs.get(i)
+        if not r or r["o"] == "ВП ВС":
+            continue
+        t = tekst(r, a.teksty)
+        if not t:
+            st["без тексту"].append(i); continue
+        if r["o"] == "ВРП":
+            dp = recs.get(r.get("dp") or "")
+            td = tekst(dp, a.teksty) if dp else ""
+            os_ = poznachky_perehliadu(t, td) if td else []
+        else:
+            os_ = osoby_publ(rezultaty_osib(t))
+        if not os_:
+            st["без осіб"].append(i); continue
+        d = dod.setdefault(i, {})
+        d["osoby"] = os_
+        st["ВРП" if r["o"] == "ВРП" else "ДП"] += 1
+    save(a.dodatky, dod)
+    print(f"osoby: ДП {st['ДП']}, ВРП {st['ВРП']}; без тексту {len(st['без тексту'])} {st['без тексту'][:10]}; "
+          f"осіб у резолютивній частині не знайдено {len(st['без осіб'])} {st['без осіб'][:10]}")
 
 
 def cmd_nazvy(a):
@@ -445,7 +798,7 @@ def main():
     pd = sp.add_parser("dajdzhest")
     pd.add_argument("--zapysy", required=True)
     pd.add_argument("--hub", required=True)
-    for n in ("stjahnennia", "kvalifikatsii", "nazvy", "pozytsii", "tekst"):
+    for n in ("stjahnennia", "kvalifikatsii", "nazvy", "pozytsii", "tekst", "osoby"):
         p = sp.add_parser(n)
         p.add_argument("--dani", required=True)
         p.add_argument("--teksty", default=os.path.expanduser("~/.cache/ua_teksty"))
@@ -455,9 +808,10 @@ def main():
     sp.choices["kvalifikatsii"].add_argument("--usi", action="store_true")
     sp.choices["pozytsii"].add_argument("--indeks", required=True)
     sp.choices["tekst"].add_argument("--id", required=True)
+    sp.choices["osoby"].add_argument("--id", default="", help="id записів через кому; без нього — усі ДП і ВРП без osoby")
     a = ap.parse_args()
     {"stjahnennia": cmd_stjahnennia, "kvalifikatsii": cmd_kvalifikatsii, "nazvy": cmd_nazvy, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst,
-     "dajdzhest": cmd_dajdzhest}[a.cmd](a)
+     "dajdzhest": cmd_dajdzhest, "osoby": cmd_osoby}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Крок «Сайт» завдання «Українська дисциплінарна практика і ВП ВС» двома командами замість 8–10 окремих.
 
-Автор: В'ячеслав Плескач. Версія 1.2 (20.12.2026): вилучення записів, названих у реєстрі виправлень ua_vypravlennia.csv
+Автор: В'ячеслав Плескач. Версія 1.4 (20.12.2026, раунд 3): персональні дані — в усіх полях, у поясненнях перенаправлень
+і в дайджесті, діагностика без фрагментів (id, поле, тип); дайджест — порівняння id, а не кількості.
+Версія 1.3 (20.12.2026, гілка audyt-2-p1): імена в усіх полях нових і змінених записів;
+зникнення запису — лише через ua/perenapravlennia.json; підміна акта під тим самим id і повтор id зупиняють С5.
+Версія 1.2 (20.12.2026): вилучення записів, названих у реєстрі виправлень ua_vypravlennia.csv
 (ua_dysc.py 1.10), — дозволені: не рахуються в межі «записів поменшало на понад 5» і не зупиняють С5 як «зникли записи ВП ВС»;
 у звіті — окремо «вилучено за реєстром виправлень»; стягнення в рядках звіту — з ua/dani.json (набір 305877d5), а не лише
 з ua/dodatky.json. Версія 1.1 (19.12.2026; 1.0 — 17.12.2026). Пропозиція «Можливості покращення» запуску 17.12.2026:
@@ -31,21 +35,25 @@
 і ручний push не робити); 2 — перевірка С5 не пройшла (коміту немає); 3 — конфлікт під час push (потрібні fetch,
 reset у частковому клоні й повтор С3–С6).
 """
-import argparse, ast, datetime as dt, glob, json, os, re, shutil, subprocess, sys
+import argparse, ast, collections, csv, datetime as dt, glob, json, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 AVTOR = "В'ячеслав Плескач <viacheslavpleskach-cpu@users.noreply.github.com>"
-FAILY = ("ua/dani.json", "ua/dodatky.json", "vpvs/dajdzhest.json")
+FAILY = ("ua/dani.json", "ua/dodatky.json", "vpvs/dajdzhest.json", "ua/perenapravlennia.json")
 BEZ_TEKSTU_NIDE = {"ВРП:936/0/15-26"}       # тексту немає ні на Диску, ні в наборі — у звіті не називати
 DP = ("1дп", "2дп", "3дп")
 
 U, L = "А-ЯІЇЄҐ", "а-яіїєґ'’ʼ\\-"
 PII = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\+?380[0-9]{9}|(РНОКПП|ІПН|паспорт)[^0-9]{0,20}[0-9]{6,10}")
-R_INI = re.compile(rf"(?<![{U}{L}])([{U}][{L}]+)\s+[{U}]\.\s?[{U}]\.")
+LL = "а-яіїєґ'’ʼ"           # без дефіса: подвійне прізвище — дві частини через дефіс (з 1.3; у 1.2 «Вербицький-Коваль І.П.» не ловилося)
+R_INI = re.compile(rf"(?<![{U}{LL}])([{U}][{LL}]+(?:-[{U}][{LL}]+)?)\s+[{U}]\.\s?[{U}]\.")
+R_INI_PISLIA = re.compile(rf"(?<![{U}{LL}.])[{U}]\.\s?[{U}]\.\s?([{U}][{LL}]{{2,}}(?:-[{U}][{LL}]+)?)(?![{LL}{U}])")   # «І.П. Прізвище»
+R_ZNEOS = re.compile(rf"(?<![{U}{LL}])[{U}]\. (?:\([{U}]\.\) )?[{U}]\.\s?[{U}]\.|[{U}]\.\s?[{U}]\. [{U}]\.(?![{LL}])")   # уже знеособлене
 R_INI_MALI = re.compile(r"(?<![\w’'-])([а-яіїєґ'’-]{3,})\s+([а-яіїєґ])\.\s?([а-яіїєґ])\.(?!\w)")
 R_PIB = re.compile(rf"(?<![{U}{L}])[{U}][{L}]+\s+[{U}][{L}]+\s+[{U}][{L}]+(?:ович|евич|йович|івн|ївн|овн|евн|ічн|инічн)[{L}]*")
+R_PIB_IMIA = re.compile(rf"(?<![{U}{L}])[{U}][{LL}]+\s+[{U}][{LL}]+(?:ович|евич|йович|івна|ївна|овна|евна|ічна|инічна)\s+[{U}][{LL}]{{2,}}")   # «Ім'я По батькові Прізвище»
 R_OSOBA = re.compile(r"(?i)особа_")
 R_TEL = re.compile(r"(?<!\d)(?:\+?38)?\(?0\d{2}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)")
 R_106 = re.compile(r"ст(?:\.|атт\w*)\s*106")
@@ -115,7 +123,7 @@ def cmd_args(a):
     H = os.path.join(a.hub, "ua")
     dysc = [os.path.join(HERE, "ua_dysc.py"), "--vpvs", os.path.join(a.vpvs_repo, "indeks", "Реєстр_постанов_ВП_ВС.csv"),
             "--poperedni", os.path.join(a.robota, "poperedni_dani.json"), "--dodatky", os.path.join(H, "dodatky.json"),
-            "--out", os.path.join(H, "dani.json")]
+            "--out", os.path.join(H, "dani.json"), "--zvit", os.path.join(a.robota, "zvit_ua")]   # внутрішні звіти — не на сайт
     if a.vpvs_teksty and os.path.isdir(a.vpvs_teksty):
         dysc += ["--vpvs-teksty", a.vpvs_teksty]
     return H, dysc
@@ -201,6 +209,57 @@ def cmd_zbir(a):
     print("Далі: " + ("агенти пишуть резюме, потім " if hrupy else "") + "ua_sait.py zavershennia")
 
 
+# ---------------------------------------------------------------- перевірка імен у всіх полях
+def sudw_z_sudiv():
+    sp = os.path.join(HERE, "Суди_ЄДР.csv")
+    if not os.path.exists(sp):
+        return frozenset()
+    t = " ".join(r["назва"] for r in csv.DictReader(open(sp, encoding="utf-8-sig"), delimiter=";"))
+    return frozenset(re.findall(rf"[{LL}{U}]+", t.lower()))
+
+
+def pd_typy(t, sudw=frozenset()):
+    """Типи збігів персональних даних у тексті (без самих фрагментів)."""
+    typy = []
+    if PII.search(t):
+        typy.append("e-mail, телефон, РНОКПП чи паспорт")
+    for m in R_INI.finditer(t):
+        if not re.match(rf"\s?[{U}]\.", t[m.end():m.end() + 3]) and m[1].lower() not in sudw:
+            typy.append("Прізвище І.Б."); break
+    if any(m[1].lower() not in sudw for m in R_INI_PISLIA.finditer(R_ZNEOS.sub("▪", t))):
+        typy.append("І.Б. Прізвище")
+    instyt = {"велика", "палата", "верховного", "верховний", "вищої", "вища", "ради", "рада", "дисциплінарна"}
+    for nazva, rx in (("Прізвище Ім'я По батькові", R_PIB), ("Ім'я По батькові Прізвище", R_PIB_IMIA)):
+        if any(not any(w.lower() in sudw or w.lower() in instyt for w in m[0].split()) for m in rx.finditer(t)):
+            typy.append(nazva)
+    return typy
+
+
+def pd_diahnostyka(obiekty, sudw=frozenset()):
+    """[(файл, id, запис)] → ["файл id поле: тип", …] — без фрагментів тексту."""
+    out = []
+    for f, i, x in obiekty:
+        for k, v in (x.items() if isinstance(x, dict) else [("", x)]):
+            for t in pd_typy(json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v, sudw):
+                out.append(f"{f} {i} {k}: {t}")
+    return out
+
+
+def perevirka_imen(t, sudw=frozenset()):
+    """Імена в довільному тексті (JSON записів): «Прізвище І.Б.» (крім «місто Х. А.М.» і слів з назв судів),
+    «І.Б. Прізвище» (поза вже знеособленими формами) і повне ПІБ."""
+    out = []
+    for m in R_INI.finditer(t):
+        if re.match(rf"\s?[{U}]\.", t[m.end():m.end() + 3]) or m[1].lower() in sudw:
+            continue
+        out.append(m[0])
+    out += [m[0] for m in R_INI_PISLIA.finditer(R_ZNEOS.sub("▪", t)) if m[1].lower() not in sudw]
+    instyt = {"велика", "палата", "верховного", "верховний", "вищої", "вища", "ради", "рада", "дисциплінарна"}
+    out += [m[0] for rx in (R_PIB, R_PIB_IMIA) for m in rx.finditer(t)
+            if not any(w.lower() in sudw or w.lower() in instyt for w in m[0].split())]
+    return out
+
+
 # ---------------------------------------------------------------- перевірка резюме
 def perevirka_rez(rez, sudw=frozenset()):
     """Причини, з яких резюме не можна записати (порожній список — гаразд)."""
@@ -212,6 +271,9 @@ def perevirka_rez(rez, sudw=frozenset()):
         if re.match(rf"\s?[{U}]\.", dali) or m[1].lower() in sudw:      # «Харкова Х. А.М.» — місто перед знеособленим суддею
             continue
         p.append(f"«Прізвище І.Б.»: {m[0]}")
+    for m in R_INI_PISLIA.finditer(R_ZNEOS.sub("▪", rez)):
+        if m[1].lower() not in sudw:
+            p.append(f"«І.Б. Прізвище»: {m[0]}")
     for m in R_INI_MALI.finditer(rez):
         if (m[2] + m[3]) != "во":
             p.append(f"прізвище з ініціалами малими літерами: {m[0]}")
@@ -330,8 +392,10 @@ def porivniannia_i_perevirka(a, zvit):
     dod_ids = [i for i in nr if i not in sr]
     zmin_ids = [i for i in nr if i in sr and nr[i] != sr[i]]
     vyl_ids = [i for i in sr if i not in nr]
-    import ua_dysc
-    dozv = set(ua_dysc.vypravlennia()[0])          # вилучення з реєстру виправлень — дозволені
+    # з 1.3: запис може зникнути лише через таблицю перенаправлень ua/perenapravlennia.json (її пише ua_dysc.py 1.11 з реєстру
+    # виправлень); будь-яке інше зникнення — навіть одного запису — зупиняє С5
+    per = (jl(os.path.join(hub, "ua", "perenapravlennia.json"), {}) or {}).get("perenapravlennia", {})
+    dozv = {i for i, v in per.items() if v.get("do") in nr}
     vyl_dozv = [i for i in vyl_ids if i in dozv]
     novi_vp = [i for i in nd if i not in sd]
     rez_novi = [i for i, x in ndod.items() if x.get("rez") and not (sdod.get(i) or {}).get("rez")]
@@ -349,22 +413,33 @@ def porivniannia_i_perevirka(a, zvit):
     vydal = sh(["git", "diff", "--cached", "--diff-filter=D", "--name-only"], cwd=hub).stdout.split()
     if vydal:
         problemy.append(f"видалено файли: {vydal}")
-    if len(sr) - len(nr) - len(vyl_dozv) > 5:
-        problemy.append(f"ua/dani.json: записів поменшало на {len(sr) - len(nr)} (за реєстром виправлень — {len(vyl_dozv)})")
-    vp_znyk = [i for i in vyl_ids if sr[i].get("o") == "ВП ВС" and i not in dozv]
-    if vp_znyk:
-        problemy.append(f"ua/dani.json: зникли записи ВП ВС {vp_znyk[:10]}")
-    if len(nd) < len(sd):
-        problemy.append(f"vpvs/dajdzhest.json: записів поменшало ({len(sd)} → {len(nd)})")
+    nedozv = [i for i in vyl_ids if i not in dozv]
+    if nedozv:
+        problemy.append(f"ua/dani.json: зникли записи без перенаправлення {nedozv[:10]} (усього {len(nedozv)})")
+    pidmina = [i for i in nr if i in sr and any(nr[i].get(k) != sr[i].get(k) for k in ("o", "n", "d"))]
+    if pidmina:
+        problemy.append(f"ua/dani.json: під тим самим id інший акт (орган, номер чи дата) {pidmina[:10]}")
+    dubli = [i for i, k in collections.Counter(x["id"] for x in nv["ua/dani.json"].get("rishennia", [])).items() if k > 1]
+    if dubli:
+        problemy.append(f"ua/dani.json: повтор id {dubli[:10]}")
+    mertvi = [i for i, v in per.items() if v.get("do") not in nr]
+    if mertvi:
+        problemy.append(f"ua/perenapravlennia.json: ціль перенаправлення відсутня {mertvi[:10]}")
+    znyk_vp = sorted(set(sd) - set(nd))          # з 1.4 (раунд 3): порівняння id, а не лише кількості
+    if znyk_vp:
+        problemy.append(f"vpvs/dajdzhest.json: зникли записи {znyk_vp[:10]} (усього {len(znyk_vp)})")
     rez_zm = [i for i, x in sdod.items() if x.get("rez") and (ndod.get(i) or {}).get("rez") != x["rez"]]
     if rez_zm:
         problemy.append(f"ua/dodatky.json: зникло чи змінилося наявне rez {rez_zm[:10]}")
-    blob = json.dumps([nr[i] for i in dod_ids + zmin_ids]
-                      + [ndod[i] for i in ndod if ndod[i] != sdod.get(i)]
-                      + [nd[i] for i in nd if nd[i] != sd.get(i)], ensure_ascii=False)
-    pii = [m[0] for m in PII.finditer(blob)]
-    if pii:
-        problemy.append(f"персональні дані (e-mail, телефон, РНОКПП, паспорт): {pii[:5]}")
+    # з 1.4 (раунд 3): персональні дані — в усіх полях нових і змінених записів, у поясненнях перенаправлень і в дайджесті;
+    # діагностика — id, поле й тип збігу, без самого фрагмента
+    obiekty = ([("ua/dani.json", i, nr[i]) for i in dod_ids + zmin_ids]
+               + [("ua/dodatky.json", i, ndod[i]) for i in ndod if ndod[i] != sdod.get(i)]
+               + [("vpvs/dajdzhest.json", i, nd[i]) for i in nd if nd[i] != sd.get(i)]
+               + [("ua/perenapravlennia.json", i, v) for i, v in per.items()])
+    pd = pd_diahnostyka(obiekty, sudw_z_sudiv())
+    if pd:
+        problemy.append(f"персональні дані ({len(pd)}): " + "; ".join(pd[:10]))
     osoba = [i for i in nd if nd[i] != sd.get(i) and ("ОСОБА_" in nd[i].get("n", "") or "ОСОБА_" in nd[i].get("x", ""))]
     if osoba:
         problemy.append(f"«ОСОБА_» у полях n чи x vpvs/dajdzhest.json: {osoba[:10]}")

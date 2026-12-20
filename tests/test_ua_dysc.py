@@ -31,7 +31,7 @@ ZMISHANI = [  # назви з вкладки (знеособлені): набі�
 class TestVyd(unittest.TestCase):
     def test_zmishani(self):
         for t in ZMISHANI:
-            self.assertEqual(U.vyd("3дп", t), "притягнення", t[:60])
+            self.assertEqual(U.vyd("3дп", t), "змішане", t[:60])          # з 1.11 (аудит, другий раунд, § 1.1)
             self.assertTrue(U.zmishane("3дп", t))
 
     def test_vidmova(self):
@@ -48,7 +48,9 @@ class TestVyd(unittest.TestCase):
         self.assertFalse(U.zmishane("1дп", t))
 
     def test_inshe(self):
-        self.assertEqual(U.vyd("1дп", "Про внесення подання про звільнення судді К. В.П."), "інше")
+        self.assertEqual(U.vyd("1дп", "Про звільнення судді у відставку"), "інше")
+        # з 1.12 (раунд 3, А.1): «Про внесення подання про звільнення судді» — рішення ДП про стягнення, вид за назвою
+        self.assertEqual(U.vyd("1дп", "Про внесення подання про звільнення судді К. В.П."), "притягнення")
 
     def test_vrp_skasuvannia(self):
         # ВРП:2494/0/15-24 — назва з тексту рішення; до 1.10 вид лишався «інше» з назви реєстру
@@ -60,28 +62,30 @@ class TestVyd(unittest.TestCase):
 
 def csv_tmp(riadky):
     f = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8-sig")
-    f.write("id;dia;pole;znachennia;pidstava;dzherelo;data\n" + "\n".join(riadky) + "\n")
+    f.write("id;dia;pole;bulo;znachennia;do_id;pidstava;dzherelo;data;skhvalyv\n" + "\n".join(riadky) + "\n")
     f.close()
     return f.name
 
 
 class TestVypravlennia(unittest.TestCase):
+    """Реєстр виправлень 2 (з 1.11): perenapravyty / obiednaty / zminyty з очікуваним попереднім значенням."""
     def test_reiestr_repozytoriiu(self):
-        vyl, zm = U.vypravlennia()
+        per, zm, prop = U.vypravlennia(nepohodzheni=True)       # з раунду 3 перенаправлення ще не погоджено
         for i in ("3дп:2426/3дп/15-18", "1дп:344/1дп/15-17", "2дп:488/2дп/15-26", "3дп:299/3дп/15-21",
                   "ВП ВС:11-201сап23:2024-07-04", "ВП ВС:11-71сап24:2024-06-13"):
-            self.assertIn(i, vyl)
-        self.assertIn(("ВП ВС:9901/251/19:2020-07-08", "dv", "скасовано"), zm)
+            self.assertIn(i, per)
+        self.assertIn(("ВП ВС:9901/251/19:2020-07-08", "dv", "скасовано"), [(z["id"], z["pole"], z["z"]) for z in zm])
 
     def test_spysok(self):
-        p = csv_tmp(["x;zminyty;stj;догана | попередження;підстава;джерело;2026-12-20"])
+        p = csv_tmp(["x;zminyty;stj;догана;догана | попередження;;підстава;джерело;2026-12-20;власник"])
         try:
-            self.assertEqual(U.vypravlennia(p)[1], [("x", "stj", ["догана", "попередження"])])
+            self.assertEqual([(z["id"], z["pole"], z["z"]) for z in U.vypravlennia(p)[1]],
+                             [("x", "stj", ["догана", "попередження"])])
         finally:
             os.unlink(p)
 
     def test_bez_pidstavy(self):
-        p = csv_tmp(["x;vyluchyty;;;;джерело;2026-12-20"])
+        p = csv_tmp(["x;perenapravyty;;;;y;;джерело;2026-12-20;власник"])
         try:
             with self.assertRaises(SystemExit):
                 U.vypravlennia(p)
@@ -89,7 +93,8 @@ class TestVypravlennia(unittest.TestCase):
             os.unlink(p)
 
     def test_nevidoma_diia_i_zaboronene_pole(self):
-        for r in ("x;vydalyty;;;підстава;джерело;2026-12-20", "x;zminyty;id;y;підстава;джерело;2026-12-20"):
+        for r in ("x;vydalyty;;;;;підстава;джерело;2026-12-20;власник",
+                  "x;zminyty;id;x;y;;підстава;джерело;2026-12-20;власник"):
             p = csv_tmp([r])
             try:
                 with self.assertRaises(SystemExit):
@@ -98,7 +103,7 @@ class TestVypravlennia(unittest.TestCase):
                 os.unlink(p)
 
     def test_nemaie_faila(self):
-        self.assertEqual(U.vypravlennia("/nemaie/takoho.csv"), ({}, []))
+        self.assertEqual(U.vypravlennia("/nemaie/takoho.csv"), ({}, [], []))
 
 
 class TestZvirka(unittest.TestCase):

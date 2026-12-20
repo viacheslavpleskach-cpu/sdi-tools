@@ -1,7 +1,21 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки ресурсу «Judex» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.10 (20.12.2026; відповідь на зовнішній аудит Judex 20.12.2026, знахідки 1–4, 6, 8, 11):
+Автор: В'ячеслав Плескач. Версія 1.12 (20.12.2026, гілка audyt-2-p1; аудит Judex, раунд 3): повтори id реєстру — без
+залежності від порядку рядків, суперечливі — лише за погодженим ua_dubli.csv (інакше зупинка до запису файлів); kv — лише
+підтверджене відкриття (kvz, kvn, kvd, kvr окремо); rpd окремо від stjd; тип постанови ВП ВС — за текстом, перегляд ухвали
+ВРП — процесуальна; pred_org (ВРЮ), predu; списки зв'язків відсортовано; meta.ostannii_akt і meta.prohalyny; вид «Про
+внесення подання про звільнення судді» — притягнення за назвою.
+Версія 1.11 (20.12.2026, гілка audyt-2-p1; аудит Judex, другий раунд, П1): реєстр виправлень 2
+(perenapravyty / obiednaty / zminyty з очікуваним попереднім значенням bulo і погодженням skhvalyv; таблиця перенаправлень
+ua/perenapravlennia.json поруч із --out; злиття дублів ВП ВС без втрати тем, результатів і позицій); стягнення ДП — спершу
+текст (результати за особами osoby з ua_dodatky.py osoby), набір 305877d5 — лише коли в тексті стягнення немає, з позначкою
+stjd «реєстр», розбіжності — у внутрішній звіт (--zvit); вид «змішане» замість «притягнення» для змішаних рішень; ВРП успадковує
+стягнення лише за osoby або коли рішення ДП не змішане й має один вид; кваліфікація зі стадією (kvd); тип постанови ВП ВС (pt:
+по суті, процесуальна, додаткова, кадрова) і предмет оскарження з позовних вимог (pred; інші номери — «згадано», zg; додаткова
+постанова — dod); повтори id у реєстрі — у звіт (--suvoro — помилка); --data-zapusku для відтворюваної збірки; знеособлення —
+і прізвища з дефісом після ініціалів («І.П. В.»), перевірка — і форма «І.Б. Прізвище».
+Версія 1.10 (20.12.2026; відповідь на зовнішній аудит Judex 20.12.2026, знахідки 1–4, 6, 8, 11):
 реєстр виправлень ua_vypravlennia.csv (вилучити хибний запис чи змінити поле — з підставою і джерелом; Реєстр_рішень_ВРП.csv
 не правиться: його перебудовують з Диска); звірка записів ДП і ВРП з відкритими даними ВРП (04ccf0ad, 16a4fb23) — запис
 без посилання hcj.gov.ua, номера якого в наборах за охоплений ними період немає чи який має там іншу дату, не публікується
@@ -30,13 +44,14 @@
 --dodatky — стягнення, позиції ВП ВС і короткий зміст (ua_dodatky.py; резюме — заплановані завдання); рішення ВРП
 про залишення без змін успадковує стягнення рішення ДП.
 """
-import argparse, csv, datetime as dt, glob, json, os, re, sys, types
+import argparse, collections, csv, hashlib, datetime as dt, glob, json, os, re, sys, types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import vrp_vidkryti_dani as vod
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 U, L = "А-ЯІЇЄҐ", "а-яіїєґ'’ʼ\\-"
+LL = "а-яіїєґ'’ʼ"          # малі літери без дефіса — для прізвища після ініціалів («І.П. Вербицький-Коваль»)
 # «Прізвище І.Б.», «Прізвище-Прізвище І. Б.», «Прізвище (Дівоче) І.Б.», «І.Б. Прізвище», «Прізвище Ім'я По-батькові»
 SUR = rf"[{U}][{L}]+(?:-[{U}][{L}]+)?"
 INI = rf"[{U}]\.\s?[{U}]\.?"
@@ -44,8 +59,9 @@ PATR = rf"[{U}][{L}]+(?:ович|евич|івн|ївн|овн|ич)[{L}]*"
 ANY = re.compile(rf"(?<![{U}{L}])(?:(?P<s1>{SUR})\s+(?P<n1>[{U}][{L}]+)\s+(?P<p1>{PATR})"
                  rf"|(?P<s2>{SUR})\s+\((?P<m2>{SUR})\)\s+(?P<i2>{INI})"
                  rf"|(?P<s3>{SUR})\s+(?P<i3>{INI})"
-                 rf"|(?P<i4>[{U}]\.\s?[{U}]\.)\s?(?P<s4>[{U}][{L}]{{2,}})(?![{L}]))")
+                 rf"|(?P<i4>[{U}]\.\s?[{U}]\.)\s?(?P<s4>[{U}][{LL}]{{2,}}(?:-[{U}][{LL}]+)?)(?![{L}{U}]))")
 NAME = re.compile(rf"(?<![{U}{L}])({SUR})\s+({INI})")          # для перевірки
+NAME_PISLIA = re.compile(rf"(?<![{U}{L}])[{U}]\.\s?[{U}]\.\s?([{U}][{LL}]{{2,}}(?:-[{U}][{LL}]+)?)(?![{L}{U}])")   # «І.П. Прізвище»
 FULL = re.compile(rf"(?<![{U}{L}])({SUR})\s+([{U}][{L}]+)\s+({PATR})")
 MIS = {"січня": 1, "лютого": 2, "березня": 3, "квітня": 4, "травня": 5, "червня": 6, "липня": 7, "серпня": 8,
        "вересня": 9, "жовтня": 10, "листопада": 11, "грудня": 12}
@@ -166,14 +182,15 @@ def rezultat(r):
     """Один стандартний результат для фільтра (за органом)."""
     o, v, rz = r["o"], r.get("v", ""), " ".join(r.get("rz") or [])
     if o in ("1дп", "2дп", "3дп"):
-        return {"притягнення": "притягнуто до відповідальності", "відмова у притягненні": "відмовлено у притягненні"}.get(v) \
+        return {"притягнення": "притягнуто до відповідальності", "відмова у притягненні": "відмовлено у притягненні",
+                "змішане": "змішане: частину суддів притягнуто, щодо інших відмовлено"}.get(v) \
             or ("притягнуто до відповідальності" if "притягнуто" in rz else "відмовлено у притягненні" if "відмовлено" in rz else "інше")
     if o == "ВРП":
         return {"залишено без змін": "рішення ДП залишено без змін", "скасовано": "рішення ДП скасовано",
                 "скасовано частково": "рішення ДП скасовано частково", "змінено": "рішення ДП змінено"}.get(v, "інше")
-    dv = r.get("dv", "")
-    return {"без змін": "рішення ВРП залишено без змін", "скасовано": "рішення ВРП скасовано",
-            "скасовано частково": "рішення ВРП скасовано частково", "ухвалу без змін": "ухвалу залишено без змін",
+    dv, org = r.get("dv", ""), r.get("pred_org") or "ВРП"     # орган оскарженого акта: ВРП або ВРЮ (до 2017 року)
+    return {"без змін": f"рішення {org} залишено без змін", "скасовано": f"рішення {org} скасовано",
+            "скасовано частково": f"рішення {org} скасовано частково", "ухвалу без змін": "ухвалу залишено без змін",
             "ухвалу скасовано": "ухвалу скасовано"}.get(dv, "інше")
 
 
@@ -185,10 +202,17 @@ def vyd(org, title):
         if "скасуванн" in t: return "скасовано"
         if "змін" in t: return "змінено"
         return "інше"
-    # змішане рішення («Про притягнення судді А … та відмову у притягненні судді Б») — притягнення (з 1.10; раніше —
-    # відмова, бо «відмову» перевірялася першою: 18 таких рішень мали стягнення в наборі 305877d5, але не на вкладці)
-    if "притягнен" in bez_vidmovy(t): return "притягнення"
+    # змішане рішення («Про притягнення судді А … та відмову у притягненні судді Б») — окреме значення «змішане»
+    # (з 1.11; у 1.10 — «притягнення», до 1.10 — відмова, бо «відмову» перевірялася першою; аудит Judex, другий раунд, § 1.1)
+    pr, vid = "притягнен" in bez_vidmovy(t), bool(re.search(r"відмов\w*\s+(?:у|в)\s+притягнен", t))
+    if pr and vid: return "змішане"
+    if pr: return "притягнення"
     if "відмов" in t: return "відмова у притягненні"
+    # «Про внесення подання про звільнення судді …» — рішення ДП, яким застосовано стягнення п. 6 ч. 1 ст. 109 Закону
+    # «Про судоустрій і статус суддів» (у 2017 р. ДП вносила подання як дисциплінарне стягнення; напр. 1132/1дп/15-17,
+    # ВРП 4234/0/15-17 змінювала це рішення як рішення «Про притягнення…»). Правило — за назвою акта, не за стягненням
+    # (раунд 3, А.1); назви ВРП «Про звільнення судді … на підставі подання» сюди не потрапляють (org == "ВРП" вище).
+    if re.match(r"\s*про\s+внесення\s+подання\s+про\s+звільнення\s+судд", t): return "притягнення"
     return "інше"
 
 
@@ -206,31 +230,179 @@ def zmishane(org, title):
 VYPR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ua_vypravlennia.csv")
 VYPR_SPYSKY = ("stj", "kv", "rz", "tm")          # поля-списки: значення через «|»
 VYPR_ZABORONENI = ("id", "o", "n")
+VYPR_DII = ("perenapravyty", "obiednaty", "zminyty")
 
 
-def vypravlennia(p=VYPR):
-    """Реєстр виправлень → ({id: підстава} для вилучення, [(id, поле, значення)] для зміни).
-    Стовпці: id;dia;pole;znachennia;pidstava;dzherelo;data; dia — vyluchyty або zminyty. Підстава й джерело обов'язкові."""
-    vyl, zm = {}, []
+def znach_khesh(v):
+    """Відбиток значення поля для стовпця bulo: «sha256:» + 16 знаків SHA-256 від JSON (ключі впорядковано)."""
+    import hashlib
+    return "sha256:" + hashlib.sha256(json.dumps(v, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def bulo_zbihaietsia(bulo, v):
+    """Чи збігається поточне значення поля з очікуваним попереднім (bulo): «∅» — поля немає чи воно порожнє;
+    «sha256:…» — відбиток; інакше — текст (для списків — значення через «|»)."""
+    if bulo == "∅":
+        return v in (None, "", [])
+    if bulo.startswith("sha256:"):
+        return znach_khesh(v) == bulo
+    if isinstance(v, list):
+        return [x.strip() for x in bulo.split("|") if x.strip()] == v
+    return (v if v is not None else "") == bulo
+
+
+def vypravlennia(p=VYPR, nepohodzheni=False):
+    """Реєстр виправлень (версія 2, з 20.12.2026; аудит Judex, другий раунд, § 2) → (perenapr, zminy, propushcheno).
+    Стовпці: id;dia;pole;bulo;znachennia;do_id;pidstava;dzherelo;data;skhvalyv.
+      perenapravyty — запис id не публікується; стара адреса веде на do_id (таблиця перенаправлень із поясненням);
+      obiednaty     — те саме, і поля запису id (tm, rz, poz) зливаються з do_id без втрати значень;
+      zminyty       — поле pole: bulo (очікуване попереднє значення чи відбиток) → znachennia; «∅» — видалити поле.
+    Підстава й джерело обов'язкові. Рядок без skhvalyv (хто погодив) не застосовується, якщо не задано nepohodzheni —
+    тоді він застосовується з позначкою «не погоджено» у звіті (тестова гілка)."""
+    perenapr, zm, prop = {}, [], []
     if not p or not os.path.exists(p):
-        return vyl, zm
+        return perenapr, zm, prop
     with open(p, encoding="utf-8-sig") as f:
         riadky = list(csv.DictReader(f, delimiter=";"))
     for k, x in enumerate(riadky, 2):
-        i, dia = (x.get("id") or "").strip(), (x.get("dia") or "").strip()
+        x = {a: (b or "").strip() for a, b in x.items() if a}
+        i, dia = x.get("id", ""), x.get("dia", "")
         if not i:
             continue
-        if not (x.get("pidstava") or "").strip() or not (x.get("dzherelo") or "").strip():
+        if not x.get("pidstava") or not x.get("dzherelo"):
             sys.exit(f"{os.path.basename(p)}, рядок {k}: немає підстави чи джерела для {i}")
-        if dia == "vyluchyty":
-            vyl[i] = x["pidstava"].strip()
-        elif dia == "zminyty" and (x.get("pole") or "").strip() and x["pole"].strip() not in VYPR_ZABORONENI:
-            pole = x["pole"].strip()
-            z = (x.get("znachennia") or "").strip()
-            zm.append((i, pole, [s.strip() for s in z.split("|") if s.strip()] if pole in VYPR_SPYSKY else z))
+        if dia not in VYPR_DII:
+            sys.exit(f"{os.path.basename(p)}, рядок {k}: невідома дія «{dia}» для {i}")
+        pohodzheno = bool(x.get("skhvalyv"))
+        if not pohodzheno and not nepohodzheni:
+            prop.append((i, dia, "не погоджено"))
+            continue
+        if dia in ("perenapravyty", "obiednaty"):
+            if not x.get("do_id"):
+                sys.exit(f"{os.path.basename(p)}, рядок {k}: для «{dia}» потрібен do_id")
+            perenapr[i] = {"do": x["do_id"], "dia": dia, "prychyna": x["pidstava"], "dzherelo": x["dzherelo"],
+                           "data": x.get("data", ""), "pohodzheno": pohodzheno}
         else:
-            sys.exit(f"{os.path.basename(p)}, рядок {k}: невідома дія «{dia}» чи заборонене поле для {i}")
-    return vyl, zm
+            pole = x.get("pole", "")
+            if not pole or pole in VYPR_ZABORONENI:
+                sys.exit(f"{os.path.basename(p)}, рядок {k}: заборонене чи порожнє поле для {i}")
+            if not x.get("bulo"):
+                sys.exit(f"{os.path.basename(p)}, рядок {k}: для «zminyty» потрібне очікуване попереднє значення (bulo)")
+            z = x.get("znachennia", "")
+            if z == "∅":
+                z = None
+            elif pole in VYPR_SPYSKY:
+                z = [q.strip() for q in z.split("|") if q.strip()]
+            elif z.startswith(("{", "[")):
+                z = json.loads(z)
+            zm.append({"id": i, "pole": pole, "bulo": x["bulo"], "z": z, "prychyna": x["pidstava"], "pohodzheno": pohodzheno})
+    return perenapr, zm, prop
+
+
+PROSYV = re.compile(r"(?:просив|просила|просили|просить|просять|просило)\w*[\s:][^№]{0,400}?№\s*(\d{1,5}/0/15-\d{2})(.{0,220})", re.I)
+
+
+def predmet_oskarzhennia(head):
+    """Номер акта ВРП, який оскаржено (з позовних вимог: «просив визнати протиправним … рішення … № N/0/15-РР»); інакше ""."""
+    m = PROSYV.search(head)
+    return m[1] if m else ""
+
+
+def rezolutyvna_vs(txt):
+    """Резолютивна частина постанови чи ухвали ВС: текст після останнього «постановила» / «ухвалила»."""
+    t = re.sub(r"\s+", " ", txt or "")
+    m = list(re.finditer(r"(?i)п\s*о\s*с\s*т\s*а\s*н\s*о\s*в\s*и\s*л\s*а|у\s*х\s*в\s*а\s*л\s*и\s*л\s*а", t))
+    return t[m[-1].end():m[-1].end() + 1500].lower() if m else ""
+
+
+def pr_typ(r, txt=""):
+    """Тип постанови ВП ВС для вкладки (аудит Judex, другий раунд, рішення № 4/9) → (тип, звідки):
+    «по суті» — дисциплінарне рішення ВРП переглянуто по суті; «процесуальна» — повернення, відмова у відкритті,
+    перегляд ухвали; «додаткова» — додаткова постанова (судові витрати); «кадрова» — звільнення, подання, призначення.
+    Основна кількість на вкладці — лише «по суті»; решта — окремим фільтром, запис і адреса зберігаються."""
+    t0, rz, dv = (r.get("t") or "").lower(), " ".join(r.get("rz") or []).lower(), r.get("dv") or ""
+    if txt:
+        rez = rezolutyvna_vs(txt)
+        if re.search(r"додатков\w*\s+(?:судов\w*\s+рішенн|постанов)", rez):
+            return "додаткова", "текст"
+        head = re.sub(r"\s+", " ", txt[:20000])
+        m = PROSYV.search(head)
+        if m and re.search(r"звільненн|призначенн|поданн", m[2], re.I) and not re.search(r"дисциплінарн", m[2], re.I):
+            return "кадрова", "текст"
+        if re.search(r"відмовити у відкритті|повернути|залишити без розгляду|закрити провадження", rez[:600]) \
+                or re.search(r"ухвал\w* касаційного|ухвал\w*\s+(?:вищої\s+ради\s+правосуддя|врп)\b", rez[:600]):   # перегляд ухвали ВРП (раунд 3)
+            return "процесуальна", "текст"
+        return "по суті", "текст"
+    if "додатков" in rz:
+        return "додаткова", "реєстр"
+    # тема реєстру «Звільнення…» не означає кадрового спору: це й подання про звільнення як дисциплінарне стягнення
+    # (11-233сап18 — перегляд дисциплінарного рішення ВРП; раунд 3) — «кадрова» лише за текстом
+    if t0.startswith(("повернення", "відмова у відкритті")) or "повернено" in rz or "відмовлено у відкритті" in rz \
+            or "ухвал" in rz or dv.startswith("ухвалу"):
+        return "процесуальна", "реєстр"
+    return "по суті", "реєстр"
+
+
+def kvaliv(r, x):
+    """Кваліфікація за стадіями (з 20.12.2026, раунд 3 аудиту, Б) — окремі поля від витягу до сайту:
+    kv  — підстава відкриття, підтверджена текстом (лише вона йде у фільтр «підстава відкриття»);
+    kvz — пункти, згадані в мотивуванні (не означає «встановлено», потребує звірки);
+    kvn — пункти, щодо яких орган ознак не встановив чи справу не відкривав (заперечення);
+    kvr — пункти з реєстру, стадія невідома (тексту не опрацьовано). kvd — звідки kv: «відкриття» або порожньо."""
+    sfx = lambda xs: [p + " ч. 1 ст. 106" for p in xs or [] if p in KV]
+    if x.get("kvs"):
+        st = x["kvs"]
+        r["kv"], r["kvz"], r["kvn"] = sfx(st.get("vidkryttia")), sfx(st.get("zgadano")), sfx(st.get("vidkhyleno"))
+    elif x.get("kvd") == "відкриття":
+        r["kv"], r["kvz"], r["kvn"] = sfx(x["kv"]), [], []
+    else:                            # старий запис: пункти з висновків органу без розбору заперечень
+        r["kv"], r["kvz"], r["kvn"] = [], sfx(x["kv"]), []
+    r.pop("kvr", None)
+    r["kvd"] = "відкриття" if r["kv"] else ""
+    for k in ("kvz", "kvn"):
+        if not r[k]:
+            r.pop(k)
+
+
+def prohalyny(nabir, nabir_do):
+    """Відомі прогалини джерел: ua_prohalyny.csv (дата;opys;dzherelo) + автоматично — набір 16a4fb23 закінчується днем
+    nabir_do (рішення пізніших днів ще не надійшли)."""
+    out = []
+    p = os.path.join(HERE, "ua_prohalyny.csv")
+    if os.path.exists(p):
+        out = [{k: (v or "").strip() for k, v in x.items() if k} for x in csv.DictReader(open(p, encoding="utf-8-sig"), delimiter=";")]
+    if nabir_do:
+        out.append({"data": f"після {nabir_do}", "opys": "рішення ДП і ВРП пізніших днів у відкритих даних ВРП ще не оприлюднено",
+                    "dzherelo": "data.gov.ua 16a4fb23"})
+    return out
+
+
+def pidpys_riadka(x):
+    """Підпис рядка реєстру (не залежить від його місця у файлі): SHA-256 від значущих стовпців, 12 знаків."""
+    import hashlib
+    k = "|".join((x.get(c) or "").strip() for c in ("org", "number", "date", "about", "result", "qual_106", "title", "hcj"))
+    return hashlib.sha256(k.encode("utf-8")).hexdigest()[:12]
+
+
+def dubli_tablytsia(p):
+    out = {}
+    if p and os.path.exists(p):
+        for x in csv.DictReader(open(p, encoding="utf-8-sig"), delimiter=";"):
+            x = {k: (v or "").strip() for k, v in x.items() if k}
+            if x.get("id"):
+                if not x.get("pidpys") or not x.get("pidstava") or not x.get("dzherelo"):
+                    sys.exit(f"{os.path.basename(p)}: для {x['id']} потрібні pidpys, pidstava і dzherelo")
+                out[x["id"]] = x
+    return out
+
+
+def zapysaty_dubli(teka, dubli_id):
+    os.makedirs(teka, exist_ok=True)
+    with open(os.path.join(teka, "dubli_id.csv"), "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["id", "riadkiv", "stan", "vybrano", "kandydaty", "riznytsia", "pidstava"])
+        for x in sorted(dubli_id, key=lambda x: x["id"]):
+            w.writerow([x["id"], x["riadkiv"], x["stan"], x["vybrano"], x.get("kandydaty", ""), x["riznytsia"], x["pidstava"]])
 
 
 def zvirka_z_naboramy(rec, ofits, mezhi):
@@ -283,6 +455,7 @@ def merit(org, title):
 
 
 REZ = {"притягнення": "притягнуто до відповідальності", "відмова у притягненні": "відмовлено у притягненні",
+       "змішане": "притягнуто частину суддів; щодо інших відмовлено у притягненні",
        "залишено без змін": "рішення ДП залишено без змін", "скасовано": "рішення ДП скасовано",
        "скасовано частково": "рішення ДП скасовано частково", "змінено": "рішення ДП змінено"}
 
@@ -340,12 +513,25 @@ def main():
     ap.add_argument("--onovyty", action="store_true", help="наново завантажити набори data.gov.ua")
     ap.add_argument("--vypravlennia", default=VYPR, help="реєстр виправлень (типово ua_vypravlennia.csv поруч зі скриптом)")
     ap.add_argument("--bez-stiahnen-naboru", action="store_true", help="не брати стягнення з набору 305877d5")
+    ap.add_argument("--nepohodzheni", action="store_true",
+                    help="застосувати й рядки реєстру виправлень без skhvalyv (лише тестова гілка; у звіті — «не погоджено»)")
+    ap.add_argument("--data-zapusku", default="", help="дата запуску РРРР-ММ-ДД (поле «a» і meta.onovleno); типово — сьогодні. "
+                    "Для відтворюваної збірки: дві збірки з тими самими вхідними даними й датою дають той самий файл")
+    ap.add_argument("--zvit", default="", help="тека внутрішніх звітів (конфлікти стягнень, злиття, дублікати id); "
+                    "не публікується — не задавати теку сайту")
+    ap.add_argument("--dubli", default=os.path.join(HERE, "ua_dubli.csv"), help="таблиця рішень щодо повторів id у реєстрі")
+    ap.add_argument("--dubli-avtomatychno", action="store_true",
+                    help="лише тестовий запуск: нерозв'язаний повтор id — за детермінованим правилом, а не помилка")
     a = ap.parse_args()
     na = types.SimpleNamespace(onovyty=a.onovyty)
 
     reg = list(csv.DictReader(open(a.reiestr, encoding="utf-8-sig")))
-    vyl, zminy = vypravlennia(a.vypravlennia)
+    perenapr, zminy, vypr_prop = vypravlennia(a.vypravlennia, a.nepohodzheni)
+    vyl = perenapr                  # записи, що не публікуються (перенаправлення чи злиття) — {id: {do, dia, prychyna, …}}
     vyl_zastosovano = []
+    obied = {}                      # записи для злиття (dia obiednaty): id → запис, зливається з do після доповнень
+    dubli_id = []                   # повтори id у реєстрі: (id, той самий зміст?)
+    data_zapusku = a.data_zapusku or dt.date.today().isoformat()
     # повні назви й посилання: переліки 2017–2024 і набір рішень з 23.11.2023
     xl = {}
     for x in vod.xlsx_lists(na, single=False):
@@ -384,6 +570,7 @@ def main():
                     surnames.add(w)
 
     rec, dumky, skip = {}, [], {"прокурори": 0, "без органу": 0}
+    kandydaty = {}
     for x in reg:
         f = (x.get("folder") or "").lower()
         if "прокурор" in f:
@@ -432,8 +619,73 @@ def main():
         if r["id"] in vyl:         # реєстр виправлень: хибний запис (палата чи номер не ті) — не публікується
             vyl_zastosovano.append(r["id"])
             continue
-        if r["id"] not in rec:     # дублікат номера в реєстрі — лишаємо перший запис
-            rec[r["id"]] = r
+        r["_pidpys"] = pidpys_riadka(x)
+        kandydaty.setdefault(r["id"], []).append(r)
+    # повтори id у реєстрі (з 20.12.2026, раунд 3 аудиту): вибір не залежить від порядку рядків. Однаковий зміст —
+    # злиття тем; різний — лише за таблицею рішень ua_dubli.csv (id;pidpys;pidstava;dzherelo;skhvalyv) або, у тестовому
+    # запуску з --dubli-avtomatychno, за детермінованим правилом (є посилання hcj → є дата → менший підпис).
+    # Нерозв'язаний конфлікт — помилка до запису будь-якого файла.
+    rishennia_dubliv = dubli_tablytsia(a.dubli)
+    nerozviazani = []
+    for i, kk in kandydaty.items():
+        if len(kk) == 1:
+            rec[i] = kk[0]
+            continue
+        kk = sorted(kk, key=lambda r: r["_pidpys"])
+        odnakovi = len({(r["d"], r["_full"], tuple(r["rz"]), tuple(r["kv"])) for r in kk}) == 1
+        if odnakovi:
+            r = dict(kk[0]); r["tm"] = list(dict.fromkeys(t for q in kk for t in q["tm"]))
+            rec[i] = r
+            dubli_id.append({"id": i, "riadkiv": len(kk), "stan": "однаковий зміст — злито", "vybrano": r["_pidpys"],
+                             "riznytsia": "", "pidstava": ""})
+            continue
+        # доповнювані рядки: у кожному з полів d, rz, kv, hcj значення однакові або в одному з рядків порожні (копія акта
+        # в іншій теці без дати чи результату) — той самий акт; основа — рядок з датою (посиланням), порожні поля — з інших
+        dop = all(len({str(q.get(pole)) for q in kk if q.get(pole)}) <= 1 for pole in ("d", "rz", "kv", "hcj", "hcjf"))
+        if dop:
+            r = dict(sorted(kk, key=lambda q: (not q.get("d"), not q.get("hcj"), q["_pidpys"]))[0])
+            for q in kk:
+                for pole in ("d", "rz", "kv", "hcj", "hcjf", "s", "_dp"):
+                    if not r.get(pole) and q.get(pole):
+                        r[pole] = q[pole]
+            r["tm"] = list(dict.fromkeys(t for q in kk for t in q["tm"]))
+            rec[i] = r
+            dubli_id.append({"id": i, "riadkiv": len(kk), "stan": "доповнення — той самий акт, суперечливих значень немає",
+                             "vybrano": r["_pidpys"], "kandydaty": " ".join(q["_pidpys"] for q in kk),
+                             "riznytsia": "; ".join(f"{pole}: " + " | ".join(str(q.get(pole) or "∅") for q in kk)
+                                                    for pole in ("d", "rz", "kv", "hcj") if len({str(q.get(pole)) for q in kk}) > 1),
+                             "pidstava": "основа — рядок з датою; порожні поля доповнено з іншого рядка; теми об'єднано"})
+            continue
+        riznytsia = "; ".join(f"{pole}: " + " | ".join(str(q.get(pole) or "∅") for q in kk)
+                              for pole in ("d", "rz", "kv", "hcj") if len({str(q.get(pole)) for q in kk}) > 1)
+        riznytsia += ("; назва: " + " | ".join(hashlib.sha256(q["_full"].encode()).hexdigest()[:8] for q in kk)
+                      if len({q["_full"] for q in kk}) > 1 else "")
+        rozv = rishennia_dubliv.get(i)
+        if rozv and any(q["_pidpys"] == rozv["pidpys"] for q in kk):
+            r = next(q for q in kk if q["_pidpys"] == rozv["pidpys"])
+            stan = "за таблицею рішень" + ("" if rozv["skhvalyv"] else " (не погоджено)")
+            if not rozv["skhvalyv"] and not a.nepohodzheni:
+                if a.dubli_avtomatychno:
+                    r = sorted(kk, key=lambda q: (not q.get("hcj"), not q.get("d"), q["_pidpys"]))[0]
+                    stan = "автоматично (тестовий запуск; рішення в таблиці не погоджено)"
+                else:
+                    nerozviazani.append(i); stan = "рішення в таблиці не погоджено"
+        elif a.dubli_avtomatychno:
+            r = sorted(kk, key=lambda q: (not q.get("hcj"), not q.get("d"), q["_pidpys"]))[0]
+            stan = "автоматично (тестовий запуск)"
+        else:
+            r = None; stan = "не розв'язано"
+            nerozviazani.append(i)
+        if r:
+            rec[i] = r
+        dubli_id.append({"id": i, "riadkiv": len(kk), "stan": stan, "vybrano": r["_pidpys"] if r else "",
+                         "kandydaty": " ".join(q["_pidpys"] for q in kk), "riznytsia": riznytsia,
+                         "pidstava": (rozv or {}).get("pidstava", "")})
+    if nerozviazani:
+        if a.zvit:
+            zapysaty_dubli(a.zvit, dubli_id)
+        sys.exit(f"повтор id у реєстрі з різним змістом без погодженого рішення: {nerozviazani} — файли не записано "
+                 f"(рішення — у ua_dubli.csv; для тестового запуску --dubli-avtomatychno)")
     # рішення по суті з набору 16a4fb23, яких немає в реєстрі (нові після останнього поповнення або пропущені)
     z_naboru = 0
     if not a.bez_naboru:
@@ -542,13 +794,23 @@ def main():
              "dv": x.get("dolia_vrp") or "", "tm": (x.get("topics") or "").split(), "kv": [],
              "edrsr": f"https://reyestr.court.gov.ua/Review/{x['edrsr']}" if x.get("edrsr") else "", "od": []}
         r["t"] = r["t"][:1].upper() + r["t"][1:]
+        txt = teksty.get(x.get("edrsr") or "", "")
+        r["pt"], r["ptd"] = pr_typ(r, txt)
         if r["id"] in vyl:         # реєстр виправлень: дубль постанови (номер провадження як окрема справа тощо)
             vyl_zastosovano.append(r["id"])
+            if vyl[r["id"]]["dia"] == "obiednaty":
+                obied[r["id"]] = r       # поля зіллються з основним записом після доповнень
             continue
-        txt = teksty.get(x.get("edrsr") or "", "")
         if txt:
             head = re.sub(r"\s+", " ", txt[:20000])
             nums = [m[1] for m in re.finditer(r"№\s*(\d{1,5}/0/15-\d{2})", head)]
+            pred = predmet_oskarzhennia(head)
+            if pred:                 # предмет оскарження названо — переглядається лише він, решта номерів лише згадуються
+                r["pred"] = pred
+                zg = [v["id"] for n in dict.fromkeys(nums) if nnum(n) != nnum(pred) and (v := vrp_by_num.get(nnum(n)))]
+                if zg:
+                    r["zg"] = zg
+                nums = [pred]
             for n in nums:
                 v = vrp_by_num.get(nnum(n))
                 if v:
@@ -558,15 +820,28 @@ def main():
                 dps = [m[1] for m in re.finditer(r"№\s*(\d{1,5}/[123]дп/15-\d{2})", head)]
                 for n in dps:
                     v = dp_any.get(nnum(n))
+                    if v and pred:       # предмет оскарження — не рішення ДП (кадровий акт тощо): ДП лише згадано
+                        r.setdefault("zg", []).append(v["id"]); break
                     if v:
                         r["dpx"] = v["id"]; v.setdefault("vpx", []).append(r["id"]); break
         elif prev.get(r["id"]):      # тексту в цьому запуску немає — ланцюжок із попереднього файлу
             old = prev[r["id"]]
+            if old.get("pt") and r["ptd"] != "текст":
+                r["pt"], r["ptd"] = old["pt"], old.get("ptd") or "попередній файл"
+            for k in ("pred", "zg"):
+                if old.get(k):
+                    r[k] = old[k]
             if old.get("vrp") in rec:
                 r["vrp"] = old["vrp"]; rec[old["vrp"]]["vp"] = r["id"]; chains_vp += 1; z_poperednogo += 1
             elif old.get("dpx") in rec:
                 r["dpx"] = old["dpx"]; rec[old["dpx"]].setdefault("vpx", []).append(r["id"]); z_poperednogo += 1
         rec[r["id"]] = r
+
+    # тип постанови за реєстром «кадрова» (тема «Звільнення…») — лише якщо постанову не пов'язано з рішенням ВРП чи ДП
+    # вкладки: рішення ВРП вкладки — дисциплінарні, тож «Звільнення» там — подання про звільнення як дисциплінарне стягнення
+    for r in rec.values():
+        if r["o"] == "ВП ВС" and r.get("pt") == "кадрова" and r.get("ptd") != "текст" and (r.get("vrp") or r.get("dpx")):
+            r["pt"] = "по суті"
 
     # ручні уточнення
     if a.utochnennia and os.path.exists(a.utochnennia):
@@ -576,14 +851,17 @@ def main():
 
     # доповнення: стягнення, позиції ВП ВС, короткий зміст
     v_z_nazvy = 0
-    if a.dodatky and os.path.exists(a.dodatky):
-        for i, x in json.load(open(a.dodatky, encoding="utf-8")).items():
+    dod_all = json.load(open(a.dodatky, encoding="utf-8")) if a.dodatky and os.path.exists(a.dodatky) else {}
+    if dod_all:
+        for i, x in dod_all.items():
+            if i in obied and x.get("poz"):          # позиції запису, що зливається, — до злиття
+                obied[i]["poz"] = x["poz"]
             if i in rec:
                 for k in ("stj", "poz", "rez"):
                     if x.get(k):
                         rec[i][k] = x[k]
-                if x.get("kv") and rec[i]["o"] != "ВП ВС":     # кваліфікація, за якою відкривалася справа (з тексту рішення)
-                    rec[i]["kv"] = [p + " ч. 1 ст. 106" for p in x["kv"] if p in KV]
+                if rec[i]["o"] != "ВП ВС" and (x.get("kvs") or x.get("kv")):
+                    kvaliv(rec[i], x)
                 if x.get("dpn") and rec[i]["o"] == "ВРП" and not rec[i].get("dp"):     # ДП з тексту рішення ВРП
                     dpr = next((q for q in rec.values() if q["o"] in ("1дп", "2дп", "3дп") and nnum(q["n"]) == nnum(x["dpn"])), None)
                     if dpr:
@@ -602,31 +880,84 @@ def main():
                         v_z_nazvy += 1
                     rec[i]["zm"] = 1 if zmishane(rec[i]["o"], x["t"]) else ""
 
-    # стягнення рішень ДП — з офіційного набору 305877d5 (текст рішення — запасне джерело, якщо в наборі номера немає)
+    # стягнення рішень ДП (з 1.11; аудит Judex, другий раунд, § 1.1): спершу текст рішення — результати за особами
+    # (osoby з ua_dodatky.py osoby), потім стягнення з тексту (stj), і лише якщо в тексті стягнення немає — набір 305877d5
+    # з позначкою stjd «реєстр». Набір не замінює текстового значення: розбіжність — у внутрішній звіт konflikty_stj.csv.
     stj_nab, stj_nab_data = (None, "") if a.bez_stiahnen_naboru else stiahnennia_naboru(a.onovyty)
-    stj_z = {"zapovneno": 0, "zamineno": 0, "vyd": 0, "insha_data": 0}
-    if stj_nab:
-        for r in rec.values():
-            if r["o"] not in ("1дп", "2дп", "3дп"):
-                continue
-            zz = stj_nab.get(nnum(r["n"]))
-            if not zz:
-                continue
-            if r.get("d") and all(d and d != r["d"] for d, _ in zz):
-                stj_z["insha_data"] += 1
-                continue
-            ofs = list(dict.fromkeys(k for _, k in zz))
-            if set(ofs) != set(r.get("stj") or []):
-                stj_z["zamineno" if r.get("stj") else "zapovneno"] += 1
-                r["stj"] = ofs
-            if r.get("v") != "притягнення":       # набір фіксує стягнення — рішення про притягнення (хоча б щодо одного судді)
-                r["v"] = "притягнення"
-                stj_z["vyd"] += 1
-                if "відмов" in r.get("t", "").lower():
-                    r["zm"] = 1
-    for r in rec.values():          # ВРП залишила рішення ДП без змін — те саме стягнення
-        if r["o"] == "ВРП" and not r.get("stj") and r.get("v") == "залишено без змін" and rec.get(r.get("dp") or "", {}).get("stj"):
-            r["stj"] = rec[r["dp"]]["stj"]
+    stj_z = {"osoby": 0, "tekst": 0, "reiestr": 0, "vyd_z_osib": 0, "insha_data": 0}
+    konflikty = []
+    for r in rec.values():
+        if r["o"] not in ("1дп", "2дп", "3дп"):
+            continue
+        zz = stj_nab.get(nnum(r["n"])) if stj_nab else None
+        if zz and r.get("d") and all(d and d != r["d"] for d, _ in zz):
+            stj_z["insha_data"] += 1
+            zz = None
+        ofs = list(dict.fromkeys(k for _, k in zz)) if zz else []
+        os_ = (dod_all.get(r["id"]) or {}).get("osoby")
+        if os_:
+            r["osoby"] = os_
+            vydy = list(dict.fromkeys(x["stj"] for x in os_ if x.get("stj")))
+            if vydy:
+                r["stj"] = vydy
+            pr = any(x.get("diia") == "притягнення" for x in os_)
+            vd = any(x.get("diia") == "відмова у притягненні" for x in os_)
+            nv = "змішане" if pr and vd else "притягнення" if pr else "відмова у притягненні" if vd else r.get("v")
+            if nv != r.get("v"):
+                r["v"] = nv; stj_z["vyd_z_osib"] += 1
+            r["zm"] = 1 if nv == "змішане" else ""
+            stj_z["osoby"] += 1
+        if r.get("stj"):
+            r["stjd"] = "текст"; stj_z["tekst"] += 0 if os_ else 1
+            if ofs and set(ofs) != set(r["stj"]):
+                konflikty.append((r["id"], "|".join(r["stj"]), "|".join(ofs), "вид різниться"))
+        elif ofs:
+            r["stj"], r["stjd"] = ofs, "реєстр"; stj_z["reiestr"] += 1
+            if r.get("v") == "відмова у притягненні":
+                konflikty.append((r["id"], "", "|".join(ofs), "стягнення лише в реєстрі, у назві — відмова"))
+        if r.get("v") == "змішане":
+            r["zm"] = 1
+        if r.get("v") == "інше":       # вид за знеособленою назвою з тексту (у 1.10 — «притягнення» за набором; аудит, § 1.1)
+            nv = vyd(r["o"], r.get("t") or "")
+            if nv != "інше":
+                r["v"] = nv; stj_z["vyd_z_osib"] += 1
+    # ВРП: стягнення — лише за результатами перегляду щодо кожної особи (osoby); без них — успадкування лише тоді,
+    # коли рішення ДП не змішане й має один вид стягнення (тоді неважливо, чию скаргу розглянуто)
+    vrp_stj = {"osoby": 0, "uspadkovano": 0, "potreba_osib": []}
+    for r in rec.values():
+        if r["o"] != "ВРП":
+            continue
+        dp = rec.get(r.get("dp") or "") or {}
+        os_ = (dod_all.get(r["id"]) or {}).get("osoby")
+        if os_:
+            r["osoby"] = os_
+            dpo = {x["o"]: x for x in dp.get("osoby") or []}
+            # з 20.12.2026 (раунд 3): джерело результату перегляду (rpd — текст рішення ВРП) і джерело виду стягнення
+            # (stjd — текст рішення ДП для «без змін», текст рішення ВРП для «змінено») — окремі ознаки
+            vydy, dzh = [], set()
+            for x in os_:
+                if x.get("diia") == "без змін" and dpo.get(x["o"], {}).get("stj"):
+                    vydy.append(dpo[x["o"]]["stj"]); dzh.add("ДП")
+                elif x.get("diia") == "змінено" and x.get("stj"):
+                    vydy.append(x["stj"]); dzh.add("ВРП")
+            r["rpd"] = "текст рішення ВРП"
+            if vydy:
+                r["stj"] = list(dict.fromkeys(vydy))
+                r["stjd"] = {frozenset({"ДП"}): "текст рішення ДП", frozenset({"ВРП"}): "текст рішення ВРП"}.get(frozenset(dzh), "тексти рішень ДП і ВРП")
+            else:
+                r.pop("stj", None); r.pop("stjd", None)
+            vrp_stj["osoby"] += 1
+        elif not r.get("stj") and r.get("v") == "залишено без змін" and dp.get("stj"):
+            if len(dp["stj"]) == 1 and not dp.get("zm"):
+                r["stj"], r["stjd"] = list(dp["stj"]), "успадковано"; vrp_stj["uspadkovano"] += 1
+                r["rpd"] = "назва рішення ВРП"
+            else:
+                vrp_stj["potreba_osib"].append(r["id"])
+        elif r.get("stj"):
+            r["stjd"] = "текст"
+            r["rpd"] = "назва рішення ВРП"
+        else:
+            r["rpd"] = "назва рішення ВРП"
 
     # ВРП без назви в тексті, назва обрізана — складаємо з рішення ДП за ланцюжком
     ROD = {"1дп": "Першої", "2дп": "Другої", "3дп": "Третьої"}
@@ -646,12 +977,78 @@ def main():
                   f"№ {dp['n']} п{dp['t'][1:]}")
         tit_dp += 1
 
-    # реєстр виправлень: зміна поля (після доповнень — остаточне значення)
-    zmineno = []
-    for i, pole, z in zminy:
-        if i in rec:
-            rec[i][pole] = z
-            zmineno.append(f"{i}.{pole}")
+    # кваліфікація лише з реєстру (тексту не опрацьовано) — kvr, стадія невідома; у фільтр підстави відкриття не йде
+    for r in rec.values():
+        if r["o"] != "ВП ВС" and "kvd" not in r:
+            if r.get("kv"):
+                r["kvr"] = r["kv"]
+            r["kv"] = []
+    # дубль, якого вже немає в джерелі (реєстр постанов виправлено), але який є в попередньому файлі сайту, — зливається
+    # з попередньої копії, щоб його позиції й теми не загубилися, а стара адреса вела на ціль (раунд 3)
+    for i, v in vyl.items():
+        if v["dia"] == "obiednaty" and i not in obied and i in prev:
+            obied[i] = dict(prev[i]); vyl_zastosovano.append(i)
+        # реєстр виправлень: злиття дублів (dia obiednaty) — теми, результати й позиції без втрат; різниця полів — у звіт
+    zlyttia = []
+    for i, d0 in sorted(obied.items()):
+        t = rec.get(vyl[i]["do"])
+        if not t:
+            zlyttia.append((i, vyl[i]["do"], "ціль відсутня", "")); continue
+        rizn = []
+        for k in ("tm", "rz"):
+            nov = [v for v in d0.get(k) or [] if v not in (t.get(k) or [])]
+            if nov:
+                t[k] = (t.get(k) or []) + nov
+                rizn.append(f"{k}+{'|'.join(nov)}")
+        if d0.get("poz"):
+            vzhe = {json.dumps(q, ensure_ascii=False, sort_keys=True) for q in t.get("poz") or []}
+            nov = [q for q in d0["poz"] if json.dumps(q, ensure_ascii=False, sort_keys=True) not in vzhe]
+            if nov:
+                t["poz"] = (t.get("poz") or []) + nov
+                rizn.append(f"poz+{len(nov)}")
+        for k in ("pr", "vrp", "dv", "edrsr"):
+            if d0.get(k) and not t.get(k):
+                t[k] = d0[k]; rizn.append(f"{k}:додано")
+            elif d0.get(k) and t.get(k) != d0[k]:
+                rizn.append(f"{k}:різне")
+        zlyttia.append((i, t["id"], "злито", "; ".join(rizn)))
+    # посилання інших записів на перенаправлені — на ціль
+    for r in rec.values():
+        for k in ("dp", "vp", "dpx", "vrp", "vpx", "zg"):
+            v = r.get(k)
+            if isinstance(v, list):
+                r[k] = list(dict.fromkeys(vyl[j]["do"] if j in vyl else j for j in v))
+            elif v in vyl:
+                r[k] = vyl[v]["do"]
+
+    # предмет оскарження (pred): орган — ВРЮ для актів до 2017 року (номер «…/0/15-16» і раніше), посилання на сам акт —
+    # з переліків актів ВРП 2017–2024 (раунд 3, Г)
+    for r in rec.values():
+        if r["o"] == "ВП ВС" and r.get("pred"):
+            m = re.search(r"/15-(\d{2})$", r["pred"])
+            r["pred_org"] = "ВРЮ" if m and int(m[1]) <= 16 else "ВРП"
+            u = next((str(x.get("url") or "") for (n, d), x in xl.items() if n == nnum(r["pred"]) and x.get("url")), "")
+            if u:
+                r["predu"] = u
+
+    # реєстр виправлень: зміна поля (після доповнень — остаточне значення) лише якщо поточне значення — очікуване (bulo)
+    zmineno, nezbih, zminy_zviazkiv = [], [], set()
+    for z in zminy:
+        if z["id"] not in rec:
+            continue
+        r = rec[z["id"]]
+        if r.get(z["pole"]) == z["z"] or (z["z"] is None and r.get(z["pole"]) in (None, "", [])):
+            continue                 # уже так (наприклад, з тексту) — нічого не змінюється
+        if not bulo_zbihaietsia(z["bulo"], r.get(z["pole"])):
+            nezbih.append(f"{z['id']}.{z['pole']}: очікувалося «{z['bulo']}», є «{r.get(z['pole'])}»")
+            continue
+        if z["z"] is None:
+            r.pop(z["pole"], None)
+        else:
+            r[z["pole"]] = z["z"]
+        zmineno.append(f"{z['id']}.{z['pole']}" + ("" if z["pohodzheno"] else " (не погоджено)"))
+        if z["pole"] in ("vrp", "vp", "dp", "dpx", "vpx", "dod"):
+            zminy_zviazkiv.add(z["id"])
 
     for r in rec.values():
         r["rs"] = rezultat(r)
@@ -718,6 +1115,18 @@ def main():
         if not r.get("s") and dzh and dzh.get("s"):
             r["s"] = dzh["s"]
 
+    # додаткова постанова (судові витрати тощо) — зв'язок «додаткова до» з основною постановою того самого провадження
+    osn = {}
+    for r in rec.values():
+        if r["o"] == "ВП ВС" and r.get("pt") != "додаткова":
+            for k in {r.get("pr"), r.get("n")} - {None, ""}:
+                osn.setdefault(k, []).append(r["id"])
+    for r in rec.values():
+        if r["o"] == "ВП ВС" and r.get("pt") == "додаткова":
+            cand = list(dict.fromkeys(j for k in (r.get("pr"), r.get("n")) if k for j in osn.get(k, []) if j != r["id"]))
+            if len(cand) == 1:
+                r["dod"] = cand[0]
+
     # повна історія справи: усі пов'язані рішення (ДП → ВРП → ВП ВС → ВРП повторно → …)
     par = {}
     def kor(x):
@@ -725,13 +1134,17 @@ def main():
             par[x] = par[par[x]]; x = par[x]
         return x
     for r in rec.values():
-        for k in ("dp", "vp", "dpx", "vrp", "vpx"):
+        for k in ("dp", "vp", "dpx", "vrp", "vpx", "dod"):
             v = r.get(k)
             for j in (v if isinstance(v, list) else [v] if v else []):
                 if j in rec:
                     par[kor(r["id"])] = kor(j)
+    # зв'язок, змінений у цьому запуску (текст постанови чи реєстр виправлень), з попереднього файлу не відновлюється
+    zminy_zviazkiv |= {i for i, r in rec.items() if i in prev and r["o"] == "ВП ВС"
+                       and any((prev[i].get(k) or "") != (r.get(k) or "") for k in ("vrp", "dpx"))}
     for r in prev.values():          # зв'язки, встановлені раніше (з текстів, яких у цьому запуску немає)
-        ids = [i for i in r.get("lan") or [] if i in rec]
+        ids = list(dict.fromkeys((vyl[i]["do"] if i in vyl else i) for i in r.get("lan") or []))
+        ids = [i for i in ids if i in rec and i not in zminy_zviazkiv]     # зв'язок, виправлений у реєстрі, не відновлюється
         for i in ids[1:]:
             par[kor(i)] = kor(ids[0])
     grupy = {}
@@ -753,7 +1166,7 @@ def main():
     # дата додавання на вкладку (поле «a», з 12.12.2026; для порядку «Спершу останні додані»): береться з попереднього
     # файлу; запис, якого в попередньому файлі не було, отримує сьогоднішню дату; записи, що були на вкладці до 12.12.2026, — без поля
     if prev:
-        sohodni = dt.date.today().isoformat()
+        sohodni = data_zapusku
         for r in rec.values():
             p = prev.get(r["id"])
             if p is None:
@@ -761,6 +1174,11 @@ def main():
             elif p.get("a"):
                 r["a"] = p["a"]
 
+    # списки зв'язків — у порядку, що не залежить від порядку рядків реєстру (раунд 3: vrp у 18 рішеннях ДП)
+    for r in rec.values():
+        for k in ("vrp", "vpx", "zg"):
+            if isinstance(r.get(k), list):
+                r[k] = sorted(dict.fromkeys(r[k]), key=lambda j: ((rec.get(j) or {}).get("d") or "", j))
     out = []
     for r in sorted(rec.values(), key=lambda r: (r["d"], r["id"]), reverse=True):
         for k in [k for k in r if k.startswith("_")]:
@@ -776,31 +1194,74 @@ def main():
     sudw = set(re.findall(rf"[{L}{U}]+", sudy.lower()))       # слова з назв судів і населених пунктів
     # уже знеособлені «Л. О.А.», «Г. (К.) І.В.», «Т.О. П.» прибираємо, решту «Слово І.Б.» вважаємо прізвищем
     rest = re.sub(rf"(?<![{U}{L}])[{U}]\. (?:\([{U}]\.\) )?[{U}]\.[{U}]\.|[{U}]\.[{U}]\. [{U}]\.(?![{L}])", "▪", blob)
-    hits = [m[0] for m in NAME.finditer(rest) if m[1].lower() not in sudw] + [m[0] for m in FULL.finditer(rest)]
+    hits = [m[0] for m in NAME.finditer(rest) if m[1].lower() not in sudw] + [m[0] for m in FULL.finditer(rest)] \
+        + [m[0] for m in NAME_PISLIA.finditer(rest) if m[1].lower() not in sudw]
     for r in out:      # прізвище з ініціалами малими літерами («радченка в. є.») у назвах
         for m in re.finditer(r"(?<![\w’-])([а-яіїєґ][а-яіїєґ’-]{2,})\s+([а-яіїєґ])\.\s?([а-яіїєґ])\.(?![\w])", r.get("t", "")):
             if (m[2] + m[3]) != "во":
                 hits.append(m[0])
     sur_hits = sorted(s for s in surnames if s.lower() not in sudw and re.search(rf"(?<![{U}{L}]){re.escape(s)}(?![{L}])", blob))
-    if hits or sur_hits:
-        sys.exit(f"Знеособлення не пройшло перевірку: «Прізвище І.Б.» — {hits[:5]}; прізвища з назв файлів — {sur_hits[:10]}")
+    # пояснення перенаправлень теж ідуть на сайт (ua/perenapravlennia.json) — перевіряються так само (раунд 3)
+    blob_p = json.dumps({i: v["prychyna"] for i, v in vyl.items()}, ensure_ascii=False)
+    rest_p = re.sub(rf"(?<![{U}{L}])[{U}]\. (?:\([{U}]\.\) )?[{U}]\.[{U}]\.|[{U}]\.[{U}]\. [{U}]\.(?![{L}])", "▪", blob_p)
+    hits_p = [m[0] for rx in (NAME, NAME_PISLIA) for m in rx.finditer(rest_p) if m[1].lower() not in sudw] + \
+        [m[0] for m in FULL.finditer(rest_p)]
+    if hits or sur_hits or hits_p:
+        # діагностика — id, поле й тип збігу, без самого фрагмента (раунд 3 аудиту)
+        diag = []
+        for r in out:
+            for k, v in r.items():
+                tv = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                rv = re.sub(rf"(?<![{U}{L}])[{U}]\. (?:\([{U}]\.\) )?[{U}]\.[{U}]\.|[{U}]\.[{U}]\. [{U}]\.(?![{L}])", "▪", tv)
+                for typ, ok in (("Прізвище І.Б.", any(m[1].lower() not in sudw for m in NAME.finditer(rv))),
+                                ("І.Б. Прізвище", any(m[1].lower() not in sudw for m in NAME_PISLIA.finditer(rv))),
+                                ("повне ПІБ", bool(FULL.search(rv))),
+                                ("прізвище з назви файла", any(re.search(rf"(?<![{U}{L}]){re.escape(x)}(?![{L}])", tv) for x in sur_hits))):
+                    if ok:
+                        diag.append(f"{r['id']} {k}: {typ}")
+        diag += [f"перенаправлення {i}: ім'я в поясненні" for i in vyl if any(h in vyl[i]["prychyna"] for h in hits_p)]
+        sys.exit(f"Знеособлення не пройшло перевірку ({len(diag) or len(hits) + len(sur_hits)}): " + "; ".join(diag[:15]))
 
-    meta = {"onovleno": dt.date.today().isoformat(), "temy": TEMY, "orhany": ORG, "kvalifikatsii": KV,
+    meta = {"onovleno": data_zapusku, "temy": TEMY, "orhany": ORG, "kvalifikatsii": KV,
             "kilkist": {o: sum(1 for r in out if r["o"] == o) for o in ORG},
             "dzherela": "Реєстр рішень ВРП; переліки актів ВРП 2017–2024 і рішення ВРП з 23.11.2023 (data.gov.ua); "
                         "стягнення — набір «Притягнення до дисциплінарної відповідальності» (data.gov.ua); реєстр постанов ВП ВС; ЄДРСР",
-            "nabir": nabir_do}
+            "nabir": nabir_do,
+            # Д4 (раунд 3): дата останнього акта кожного органу і відомі прогалини джерел — окремо від дати перевірки
+            "ostannii_akt": {o: max((r["d"] for r in out if r["o"] == o and r.get("d")), default="") for o in ORG},
+            "prohalyny": prohalyny(nabir, nabir_do)}
     if stj_nab_data:
         meta["nabir_stiahnen"] = stj_nab_data
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump({"meta": meta, "rishennia": out}, f, ensure_ascii=False, separators=(",", ":"))
+    # таблиця перенаправлень (окремо від активних карток): стара адреса → чинний запис і пояснення
+    per = {i: {"do": v["do"], "dia": v["dia"], "prychyna": v["prychyna"], "data": v["data"], "pohodzheno": v["pohodzheno"],
+               **({} if v["do"] in rec else {"tsil": "відсутня"})}
+           for i, v in sorted(vyl.items())}
+    with open(os.path.join(os.path.dirname(os.path.abspath(a.out)), "perenapravlennia.json"), "w", encoding="utf-8") as f:
+        json.dump({"meta": {"onovleno": data_zapusku}, "perenapravlennia": per}, f, ensure_ascii=False, indent=1, sort_keys=True)
+    if a.zvit:
+        os.makedirs(a.zvit, exist_ok=True)
+        with open(os.path.join(a.zvit, "konflikty_stj.csv"), "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f, delimiter=";"); w.writerow(["id", "stj_tekst", "stj_reiestr", "vyd"]); w.writerows(sorted(konflikty))
+        with open(os.path.join(a.zvit, "zlyttia.csv"), "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f, delimiter=";"); w.writerow(["id", "do", "stan", "riznytsia"]); w.writerows(zlyttia)
+        zapysaty_dubli(a.zvit, dubli_id)
     nevzhyti = sorted(set(vyl) - set(vyl_zastosovano))
-    print(f"реєстр виправлень: вилучено {len(set(vyl_zastosovano))} {sorted(set(vyl_zastosovano))}; змінено {zmineno}"
-          + (f"; записів для вилучення вже немає: {nevzhyti}" if nevzhyti else "")
-          + f"; змішаних рішень ДП: {sum(1 for r in out if r.get('zm'))}; вид за уточненою назвою: {v_z_nazvy}; "
-          + (f"стягнення з набору 305877d5 (оновлено {stj_nab_data}): заповнено {stj_z['zapovneno']}, замінено {stj_z['zamineno']}, "
-             f"вид «притягнення» за набором {stj_z['vyd']}, номер з іншою датою {stj_z['insha_data']}" if stj_nab else "стягнення з набору 305877d5 не взято"))
+    print(f"реєстр виправлень 2: перенаправлено {len(per)} (злито {sum(1 for z in zlyttia if z[2] == 'злито')}), "
+          f"змінено {zmineno}; не збіглося попереднє значення (зміну не застосовано): {nezbih}; "
+          f"не погоджено й не застосовано: {vypr_prop}; повторів id у реєстрі: {len(dubli_id)} "
+          f"({dict(collections.Counter(x['stan'] for x in dubli_id))})")
+    print(f"стягнення ДП: за особами з тексту {stj_z['osoby']}, з тексту {stj_z['tekst']}, лише з набору 305877d5 (stjd «реєстр») "
+          f"{stj_z['reiestr']}, вид за особами змінено {stj_z['vyd_z_osib']}, номер набору з іншою датою {stj_z['insha_data']}; "
+          f"розбіжностей тексту й набору: {len(konflikty)}; ВРП: за особами {vrp_stj['osoby']}, успадковано {vrp_stj['uspadkovano']}, "
+          f"потребують результатів за особами {len(vrp_stj['potreba_osib'])}; "
+          f"види ДП: {dict(sorted(collections.Counter(r.get('v') for r in out if r['o'] in ('1дп', '2дп', '3дп')).items()))}; "
+          f"постанови ВП ВС за типом: {dict(sorted(collections.Counter(r.get('pt') for r in out if r['o'] == 'ВП ВС').items()))}")
+    print((f"записів для перенаправлення вже немає: {nevzhyti}; " if nevzhyti else "")
+          + f"змішаних рішень ДП: {sum(1 for r in out if r.get('zm'))}; вид за уточненою назвою: {v_z_nazvy}; "
+          + (f"набір стягнень 305877d5 оновлено {stj_nab_data}" if stj_nab else "стягнення з набору 305877d5 не взято"))
     print(f"карантин (немає у відкритих даних ВРП і посилання hcj.gov.ua): {len(karantyn)}"
           + "".join(f"; {i} — {p}" for i, p in sorted(karantyn.items())))
     print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; окремі думки з hcj.gov.ua: {od_hcj} рішень; "
