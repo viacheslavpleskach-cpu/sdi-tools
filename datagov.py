@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""datagov.py 1.3.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
+"""datagov.py 1.4.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
 
-Автор: В'ячеслав Плескач. 1.3.0 (15.12.2026): у stan — щоденний звіт NAS (nas/stan.json у sdi-backup, nas_zvit.py):
+Автор: В'ячеслав Плескач. 1.4.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, № 24): у результаті stan — блок kontrol
+(помилки, немає доступу, застаріло, невідома дата даних, відставання порталу, проблеми NAS; povnyi — чи контроль
+повний); stan --suvoro — код 1 і за неповного контролю, а не лише за помилки джерел. 1.3.0 (15.12.2026): у stan — щоденний звіт NAS (nas/stan.json у sdi-backup, nas_zvit.py):
 свіжість звіту (очікувано — не давніший за 2 дні) і проблеми, які повідомив NAS (дзеркало, журнали робіт NAS) — поле problemy.
 1.2.0 (15.12.2026): у stan — свіжість резервної копії СДІ (приватний sdi-backup, дата знімка
 з MANIFEST.json, очікувано — не давніше 8 днів; без доступу — «немає доступу»). 1.1.0 (14.12.2026): каталог сайту ДСА (opendata_data.php, усі набори ДСА — ≈875, на
@@ -52,7 +54,7 @@ try:
 except Exception:  # pragma: no cover
     KYIV = timezone(timedelta(hours=2))
 
-VERSIIA = "1.3.0"
+VERSIIA = "1.4.0"
 UA = f"sdi-tools datagov.py/{VERSIIA} (+https://github.com/viacheslavpleskach-cpu/sdi-tools)"
 API = "https://data.gov.ua/api/3/action/"
 DSA_PASPORT = "https://dsa.court.gov.ua/open_data_json.php?json={}"
@@ -586,8 +588,17 @@ def stan(args):
             elif p[i]["zmineno"] != n["zmineno"]:
                 onovleno.append(rec)
 
+    # 1.4.0 (аудит ЄДРСР, раунд 1, № 24): охоплення перевірки окремо від помилок — доступність, свіжість, дата даних
+    kontrol = {"dzherel": len(dzherela),
+               "pomylka": [z["kliuch"] for z in dzherela if "pomylka" in z and "nemae_dostupu" not in z],
+               "nemae_dostupu": [z["kliuch"] for z in dzherela if "nemae_dostupu" in z],
+               "zastarilo": [z["kliuch"] for z in dzherela if z.get("zastarilo_dniv")],
+               "data_nevidoma": [z["kliuch"] for z in dzherela if "pomylka" not in z and not z.get("dani_na")],
+               "vidstavannia_portalu": [z["kliuch"] for z in dzherela if (z.get("vidstavannia_god") or 0) > 12],
+               "problemy": [z["kliuch"] for z in dzherela if z.get("problemy")]}
+    kontrol["povnyi"] = not any(v for k, v in kontrol.items() if k != "dzherel")
     rezultat = {"perevireno": teper.isoformat(), "versiia": VERSIIA, "dzherela": dzherela, "org": orgy,
-                "nove": nove, "onovleno": onovleno, "poperednii": pop.get("perevireno")}
+                "nove": nove, "onovleno": onovleno, "poperednii": pop.get("perevireno"), "kontrol": kontrol}
     md = zvit_md(rezultat, args.dniv)
 
     shliakh_zb = args.zberegty or os.path.expanduser("~/.cache/datagov/stan.json")
@@ -598,6 +609,10 @@ def stan(args):
         with open(args.md, "w", encoding="utf-8") as f:
             f.write(md)
     print(json.dumps(rezultat, ensure_ascii=False, indent=1) if args.json else md)
+    if getattr(args, "suvoro", False) and not kontrol["povnyi"]:      # 1.4.0: неповний контроль — ненульовий код (для автоматики)
+        print("НЕПОВНИЙ КОНТРОЛЬ: " + "; ".join(f"{k}: {', '.join(v)}" for k, v in kontrol.items()
+                                              if isinstance(v, list) and v), file=sys.stderr)
+        return 1
     return 1 if any("pomylka" in z and "nemae_dostupu" not in z for z in dzherela) else 0
 
 
@@ -726,6 +741,9 @@ def main():
     s.add_argument("--md")
     s.add_argument("--json", action="store_true")
     s.add_argument("--dniv", type=int, default=7, help="без попереднього стану: оновлені за стільки днів")
+    s.add_argument("--suvoro", action="store_true",
+                   help="код 1 і за неповного контролю: застаріло, немає доступу, невідома дата даних, відставання "
+                        "порталу понад 12 год, проблеми NAS (без прапорця — лише за помилки джерел, як раніше)")
     s = sp.add_parser("nabir")
     s.add_argument("ident")
     s.add_argument("-n", type=int, default=5)

@@ -215,3 +215,23 @@ class TestZvitNas(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class TestKontrol140(unittest.TestCase):
+    """1.4.0 (аудит ЄДРСР № 24): охоплення контролю — у полі kontrol, а з --suvoro — і в коді виходу. Підроблені
+    джерела Stan не мають дати даних (dani_na) — це і є неповний контроль «дата невідома»."""
+
+    def test_kontrol_i_suvoro(self):
+        st = Stan()
+        nabir = lambda rik: nabir_edrsr(rik, 7636) if rik == ROK else None
+        kod, r, md, _ = st.zapusk(nabir)
+        self.assertEqual(kod, 0)                                   # без --suvoro — як раніше
+        self.assertFalse(r["kontrol"]["povnyi"])
+        self.assertEqual(sorted(r["kontrol"]["data_nevidoma"]), ["dsa-edrsr-rik", "edrsr-rik"])
+        orig = argparse.Namespace
+        with mock.patch.object(argparse, "Namespace", lambda **k: orig(suvoro=True, **k)), \
+                mock.patch("sys.stderr", new=io.StringIO()) as err:
+            kod2, r2, md2, _ = st.zapusk(nabir)
+        self.assertEqual(kod2, 1)
+        self.assertIn("НЕПОВНИЙ КОНТРОЛЬ", err.getvalue())

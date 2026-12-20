@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.5 (18.12.2026).
+"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.5.1 (20.12.2026).
+
+Версія 1.5.1 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, № 24): якщо крок дав понад 8 попереджень, у картці —
+рядок «… ще N повідомлень» замість мовчазного обрізання.
 
 Версія 1.5 (18.12.2026): кроки vrp_vidkryti_dani.py мають власний тайм-аут 45 хв (TIMEOUT_VRP; інші кроки — 10 хв): перший
 запуск завантажує набір розподілу ВРП (1,8 ГБ) і будує індекс, і за 10 хв крок знімався посеред завантаження, а наступний
@@ -50,7 +53,7 @@
   ця скарга  vrp_vidkryti_dani.py rozpodil --nomer і poriadok --nomer — доповідач, розподіл, засідання палат (з --skarga)
   ЄДРСР      edrsr_vybirka.py meta  — документи у справі (з --edrsr)
 """
-VERSIIA = '1.5'
+VERSIIA = '1.5.1'
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, json, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -111,7 +114,9 @@ def flags(text, name=''):
     for line in text.splitlines():
         if re.search(rx, line):
             f.append(line.strip()[:220])
-    return f[:8]
+    if len(f) > 8:                            # аудит ЄДРСР № 24: кількість прихованих повідомлень не губиться
+        return f[:8] + [f'… ще {len(f) - 8} повідомлень цього кроку — див. повний вивід кроку']
+    return f
 
 
 def norm_data(s):

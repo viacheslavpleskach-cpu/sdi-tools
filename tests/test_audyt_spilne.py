@@ -73,3 +73,36 @@ class TestSpilneVSkryptakh(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestZneosobyty(unittest.TestCase):
+    """Аудит ЄДРСР, раунд 1, № 28: учасники справ і дати народження не потрапляють у пакет."""
+
+    def test_tsv_log_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            T = pathlib.Path(d)
+            (T / "K7_protokoly.tsv").write_text("case_number\tuchasnyky\tjudge\n757/1/24\tІваненко Петро Іванович, 01.02.1980 р.н.\tВовк С.В.\n"
+                                                "757/2/24\t\tВовк С.В.\n", encoding="utf-8")
+            (T / "K8_stan.log").write_text("Справа 757/1/24\nУчасники (останній запис): Петренко О.О., дата народження 03.04.1975\n"
+                                           "Стадія: Призначено до судового розгляду\n", encoding="utf-8")
+            (T / "K7.pidsumok.json").write_text('{"riadky": [{"participants": "Сидоренко"}], "n": 1}', encoding="utf-8")
+            (T / "reiestr.xlsx").write_bytes(b"PK\x03\x04")
+            zminy, dviikovi = A.zneosobyty(T)
+            vse = "".join(f.read_text(encoding="utf-8") for f in T.iterdir() if f.suffix != ".xlsx")
+            for imia in ("Іваненко", "Петренко", "Сидоренко", "1980", "1975"):
+                self.assertNotIn(imia, vse, imia)
+            self.assertIn("Вовк С.В.", vse)                      # судді лишаються
+            self.assertIn("Стадія: Призначено", vse)
+            self.assertEqual({f for f, _ in zminy}, {"K7_protokoly.tsv", "K8_stan.log", "K7.pidsumok.json"})
+            self.assertEqual(dviikovi, ["reiestr.xlsx"])
+            # TSV лишився читабельним: та сама кількість колонок
+            riadky = (T / "K7_protokoly.tsv").read_text(encoding="utf-8").splitlines()
+            self.assertEqual({len(r.split("\t")) for r in riadky}, {3})
+
+    def test_bez_personalnykh_danykh_bez_zmin(self):
+        with tempfile.TemporaryDirectory() as d:
+            T = pathlib.Path(d)
+            (T / "K1.tsv").write_text("doc_id\tjudge\n1\tВовк С.В.\n", encoding="utf-8")
+            zminy, _ = A.zneosobyty(T)
+            self.assertEqual(zminy, [])
+            self.assertEqual((T / "K1.tsv").read_text(encoding="utf-8"), "doc_id\tjudge\n1\tВовк С.В.\n")
