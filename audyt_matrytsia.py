@@ -2,7 +2,9 @@
 """Матриця «до / після» незалежного аудиту ЄДРСР для наступної рецензії: усі 32 знахідки раунду 1 — стан, скрипти
 з версіями й комітами, регресійні тести і їхній результат на коді до виправлень і на поточному коді.
 
-Автор: В'ячеслав Плескач. Версія 1.1.0 (20.12.2026; запис 221 реєстру пропозицій): підкоманда onovyty — оновлення
+Автор: В'ячеслав Плескач. Версія 1.2.0 (20.12.2026; «Можливості покращення» п'ятої черги аудиту ЄДРСР): onovyty
+--z-failu ZMINY.json — кілька знахідок за один виклик, усе або нічого (жодна зміна не записується, якщо хоч одна не
+пройшла перевірки). Версія 1.1.0 (20.12.2026; запис 221 реєстру пропозицій): підкоманда onovyty — оновлення
 запису знахідки в складі без ручного редагування JSON (формат інших записів не змінюється; стан, наявність файлів
 тестів і скриптів, класів і методів тестів перевіряються до запису). Версія 1.0.0 (20.12.2026; рецензія раунду 2,
 розд. 5, п. 4: «матриця всіх 32 номерів із версією, комітом, тестом та результатом; для № 1–6, 11, 14–16, 18 —
@@ -25,11 +27,15 @@
       --skrypt edrsr-tool:edrsr.py --test edrsr-tool:tests/test_audyt_raund4.py:Publikatsii4 \
       --pryklad "…" [--prymitka "…" | --prymitka ""] [--dodaty-test …] --edrsr /home/claude/edrsr-tool
   (--test і --skrypt замінюють список, --dodaty-test додає; порожня --prymitka чи --pryklad прибирає поле)
+Кілька знахідок одним викликом (1.2.0; усе або нічого):
+  python3 -I /home/claude/sdi-tools/audyt_matrytsia.py onovyty --z-failu zminy.json --edrsr /home/claude/edrsr-tool
+  zminy.json: {"27": {"stan": "виконано", "cherga": "п'ята", "skrypty": ["sdi-tools:praktyka_obshuk.py"],
+               "testy": ["sdi-tools:tests/…:Klas"], "dodaty_testy": […], "pryklad": "…", "prymitka": ""}, "29": {…}}
 Залежності тестів — як у самих репозиторіях (duckdb, openpyxl, pypdf, striprtf).
 """
 import argparse, datetime, json, os, re, shutil, subprocess, sys, tempfile
 
-VERSIIA = '1.1.0'
+VERSIIA = '1.2.0'
 TUT = os.path.dirname(os.path.abspath(__file__))
 SKLAD = os.path.join(TUT, 'audyt_edrsr_matrytsia.json')
 
@@ -213,9 +219,49 @@ def onovyty(sklad_path, nomer, zminy, repos):
     return z, poperedzh
 
 
+POLIA_ZMIN = {'stan', 'cherga', 'seriozn', 'sut', 'skrypty', 'testy', 'dodaty_testy', 'pryklad', 'prymitka'}
+
+
+def onovyty_bahato(sklad_path, zminy_za_nomeramy, repos):
+    """1.2.0: кілька знахідок за один виклик — усе або нічого. zminy_za_nomeramy: {номер: {поле: значення}}, поля —
+    POLIA_ZMIN (dodaty_testy — додати до наявних). Зміни застосовуються до тимчасової копії складу; якщо хоч одна
+    не пройшла перевірки, склад не змінюється. → [(номер, запис, попередження)]."""
+    if not isinstance(zminy_za_nomeramy, dict) or not zminy_za_nomeramy:
+        raise ValueError('файл змін: очікується непорожній об\'єкт {номер: {поле: значення}}')
+    tmp = sklad_path + f'.{os.getpid()}.bahato.tmp'
+    shutil.copyfile(sklad_path, tmp)
+    rez, pomylky = [], []
+    try:
+        for nomer, pol in zminy_za_nomeramy.items():
+            nomer = str(nomer)
+            if not isinstance(pol, dict) or not pol:
+                pomylky.append(f'№ {nomer}: немає змін'); continue
+            zaivi = set(pol) - POLIA_ZMIN
+            if zaivi:
+                pomylky.append(f'№ {nomer}: невідомі поля {sorted(zaivi)}'); continue
+            if pol.get('stan') is not None and pol['stan'] not in STANY:
+                pomylky.append(f'№ {nomer}: стан «{pol["stan"]}» не з {STANY}'); continue
+            zminy = {k: v for k, v in pol.items() if k != 'dodaty_testy' and v is not None}
+            if pol.get('dodaty_testy'):
+                zminy['+testy'] = pol['dodaty_testy']
+            try:
+                z, poperedzh = onovyty(tmp, nomer, zminy, repos)
+                rez.append((nomer, z, poperedzh))
+            except ValueError as e:
+                pomylky.append(f'№ {nomer}: {e}')
+        if pomylky:
+            raise ValueError('склад не змінено — ' + '; '.join(pomylky))
+        os.replace(tmp, sklad_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return rez
+
+
 def main_onovyty(argv):
     ap = argparse.ArgumentParser(prog='audyt_matrytsia.py onovyty', description='оновити запис знахідки в складі')
-    ap.add_argument('--nomer', required=True)
+    ap.add_argument('--nomer')
+    ap.add_argument('--z-failu', help='JSON {номер: {поле: значення}} — кілька знахідок за один виклик (усе або нічого)')
     ap.add_argument('--stan', choices=STANY)
     ap.add_argument('--cherga')
     ap.add_argument('--seriozn')
@@ -229,6 +275,24 @@ def main_onovyty(argv):
     ap.add_argument('--edrsr', help='клон edrsr-tool для перевірки посилань на тести й скрипти')
     ap.add_argument('--sdi', default=TUT, help='клон sdi-tools (типово — тека цього скрипта)')
     a = ap.parse_args(argv)
+    repos = {'edrsr-tool': os.path.abspath(a.edrsr) if a.edrsr else None, 'sdi-tools': os.path.abspath(a.sdi)}
+    if a.z_failu:
+        if a.nomer or any(v is not None for v in (a.stan, a.cherga, a.seriozn, a.sut, a.skrypt, a.test, a.dodaty_test,
+                                                   a.pryklad, a.prymitka)):
+            sys.exit('onovyty: --z-failu не поєднується з --nomer і полями змін')
+        try:
+            with open(a.z_failu, encoding='utf-8') as f:
+                rez = onovyty_bahato(a.sklad, json.load(f), repos)
+        except (OSError, ValueError) as e:
+            sys.exit(f'onovyty: {e}')
+        for nomer, z, poperedzh in rez:
+            for p in poperedzh:
+                print(f'УВАГА: № {nomer}: {p}', file=sys.stderr)
+            print(f'№ {nomer}: стан «{z["stan"]}», черга «{z["cherga"]}», тестів {len(z["testy"])}')
+        print(f'Оновлено знахідок: {len(rez)} → {a.sklad}')
+        return 0
+    if not a.nomer:
+        sys.exit('onovyty: потрібен --nomer або --z-failu')
     zminy = {k: v for k, v in (('stan', a.stan), ('cherga', a.cherga), ('seriozn', a.seriozn), ('sut', a.sut),
                                ('skrypty', a.skrypt), ('testy', a.test), ('pryklad', a.pryklad),
                                ('prymitka', a.prymitka)) if v is not None}
@@ -236,7 +300,6 @@ def main_onovyty(argv):
         zminy['+testy'] = a.dodaty_test
     if not zminy:
         sys.exit('onovyty: не задано жодної зміни')
-    repos = {'edrsr-tool': os.path.abspath(a.edrsr) if a.edrsr else None, 'sdi-tools': os.path.abspath(a.sdi)}
     try:
         z, poperedzh = onovyty(a.sklad, a.nomer, zminy, repos)
     except ValueError as e:

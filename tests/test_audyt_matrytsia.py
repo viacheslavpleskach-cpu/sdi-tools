@@ -110,5 +110,32 @@ class Onovyty(unittest.TestCase):
         self.assertTrue(any("edrsr-tool" in p for p in poper))   # тести edrsr-tool без клону — попередження
 
 
+class OnovytyBahato(Onovyty):
+    """onovyty --z-failu (1.2.0): кілька знахідок за один виклик, усе або нічого."""
+
+    def test_inshi_zapysy_bez_zmin(self):            # успадкований тест не повторювати
+        pass
+
+    def test_dvi_znakhidky_odnym_vyklykom(self):
+        stari = json.loads(self.vykhid)["znakhidky"]
+        rez = M.onovyty_bahato(self.p, {"31": {"prymitka": "перевірка 31"}, "32": {"cherga": "шоста", "prymitka": ""}},
+                               self.repos)
+        self.assertEqual([n for n, _, _ in rez], ["31", "32"])
+        novi = json.loads(self.tekst())["znakhidky"]
+        self.assertEqual(novi["31"]["prymitka"], "перевірка 31")
+        self.assertEqual(novi["32"]["cherga"], "шоста")
+        self.assertNotIn("prymitka", novi["32"])
+        self.assertEqual({k: v for k, v in novi.items() if k not in ("31", "32")},
+                         {k: v for k, v in stari.items() if k not in ("31", "32")})
+
+    def test_use_abo_nichoho(self):
+        with self.assertRaises(ValueError) as e:
+            M.onovyty_bahato(self.p, {"31": {"prymitka": "добре"}, "32": {"stan": "готово"}, "99": {"prymitka": "x"},
+                                      "30": {"nevidome": 1}}, self.repos)
+        self.assertIn("склад не змінено", str(e.exception))
+        self.assertEqual(self.tekst(), self.vykhid)                    # жодної зміни, і 31 теж
+        self.assertFalse([f for f in os.listdir(self.t.name) if f.endswith(".tmp")])
+
+
 if __name__ == "__main__":
     unittest.main()
