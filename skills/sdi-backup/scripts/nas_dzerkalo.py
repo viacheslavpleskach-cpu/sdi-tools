@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Дзеркало всіх репозиторіїв СДІ на NAS: повна історія git і вибрані релізи, які не зібрати знову.
 
-Автор: В'ячеслав Плескач. Версія 1.1.0 (15.12.2026). Лише стандартна бібліотека Python і git.
+Автор: В'ячеслав Плескач. Версія 1.2.0 (20.12.2026): head порожнього дзеркала (без коміту) — порожній рядок
+(git rev-parse --verify -q), а не «HEAD»; 1.1.0 (15.12.2026). Лише стандартна бібліотека Python і git.
 
 Навіщо. Частину даних заново не зібрати: щоденні знімки ДСА (spisok-sprav-arkhiv, stan-rozghliadu-arkhiv),
 архів редакцій НПА (npa-redaktsii, понад 2 ГБ), файли IUROPA (реліз dzherela-iuropa в cjeu-indeks).
@@ -39,7 +40,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VERSIIA = "1.1.0"
+VERSIIA = "1.2.0"
 API = "https://api.github.com"
 
 
@@ -196,13 +197,14 @@ def main():
                     v = git(tok, "clone", "--mirror", "--quiet", f"https://github.com/{r}.git", str(dz))
                 if v.returncode != 0:
                     raise RuntimeError((v.stderr.strip().splitlines() or ["?"])[-1])
-                head = git(tok, "rev-parse", "HEAD", cwd=str(dz)).stdout.strip()
+                # --verify -q: у порожньому дзеркалі (без коміту) — порожній рядок, а не «HEAD», як дає звичайний rev-parse
+                head = git(tok, "rev-parse", "--verify", "-q", "HEAD", cwd=str(dz)).stdout.strip()
                 fsck = git(tok, "fsck", "--connectivity-only", "--no-progress", cwd=str(dz))
                 stan["repozytorii"][r] = {"head": head, "rozmir_mb": round(rozmir(dz) / 1048576, 1),
                                           "fsck": "ok" if fsck.returncode == 0 else fsck.stderr.strip()[-200:]}
                 if r in k.get("relizy", {}):
                     relizy(r, k["relizy"][r], tok, teka, zh)
-                zh(f"{r}: ok {head[:7]} ({stan['repozytorii'][r]['rozmir_mb']} МБ)")
+                zh(f"{r}: ok {head[:7] or 'порожній (без коміту)'} ({stan['repozytorii'][r]['rozmir_mb']} МБ)")
             except Exception as e:  # noqa: BLE001
                 pomylky += 1
                 stan["repozytorii"][r] = {"pomylka": str(e)[:300]}

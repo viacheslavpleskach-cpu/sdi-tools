@@ -14,6 +14,7 @@ import zipfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "skills" / "sdi-backup" / "scripts"))
 import sdi_backup as sb  # noqa: E402
 import nas_zvit as nz  # noqa: E402
+import nas_dzerkalo as nd  # noqa: E402
 
 
 def zapysaty(p, tekst):
@@ -360,6 +361,39 @@ class TestNasZvit(unittest.TestCase):
         self.assertIsNone(shliakhy["nas/konfihuratsiia/staryi.txt"]["sha"])  # зниклий файл прибрано
         self.assertNotIn("MANIFEST.json", shliakhy)  # поза nas/ нічого не чіпає
         self.assertTrue(all(d["force"] is False for m, s, d in vyklyky if m == "PATCH"))
+
+
+class TestDzerkaloPorozhnii(unittest.TestCase):
+    """nas_dzerkalo.py 1.2.0: порожній репозиторій без коміту — head "", а не «HEAD»; bundle не робиться."""
+
+    def test_porozhnii_bez_head(self):
+        import os
+        import stat as st
+        import subprocess
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            dzherelo = t / "src"
+            subprocess.run(["git", "init", "-q", "--bare", str(dzherelo / "o" / "porozhnii.git")], check=True)
+            tok = t / ".token"
+            tok.write_text("x", encoding="utf-8")
+            tok.chmod(st.S_IRUSR | st.S_IWUSR)
+            kfg = t / "kfg.json"
+            kfg.write_text(json.dumps({"teka": str(t / "dz"), "tokeny": {"o": str(tok)}, "bundli": {"lyshyty": 3}}),
+                           encoding="utf-8")
+            # https://github.com/… → локальна тека (без мережі); додаємо до наявних GIT_CONFIG_* середовища
+            n = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
+            seredovyshche = {"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": f"url.{dzherelo.as_uri()}/.insteadOf",
+                             f"GIT_CONFIG_VALUE_{n}": "https://github.com/"}
+            with mock.patch.dict(os.environ, seredovyshche), mock.patch.object(nd, "repozytorii", return_value=["o/porozhnii"]), \
+                    mock.patch.object(sys, "argv", ["nas_dzerkalo.py", "--konfih", str(kfg)]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                kod = nd.main()
+            stan = json.loads((t / "dz" / "_stan.json").read_text(encoding="utf-8"))
+            self.assertEqual(kod, 0)
+            self.assertEqual(stan["repozytorii"]["o/porozhnii"]["head"], "")
+            self.assertEqual(stan["pomylok"], 0)  # bundle порожнього пропущено, а не помилка
+            self.assertIn("порожній (без коміту)", (t / "dz" / "_zhurnal.txt").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
