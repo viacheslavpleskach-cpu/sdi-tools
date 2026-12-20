@@ -254,7 +254,8 @@ class TestNasZvit(unittest.TestCase):
             t = pathlib.Path(t)
             dz = t / "github"
             zapysaty(dz / "_stan.json", json.dumps({"versiia": "1.1.0", "pomylok": 1, "repozytorii": {
-                "o/a": {"head": "abc123", "rozmir_mb": 1.5, "fsck": "ok"}, "o/b": {"pomylka": "HTTP 403"}}}))
+                "o/a": {"head": "abc1230000000000000000000000000000000000", "rozmir_mb": 1.5, "fsck": "ok"},
+                "o/b": {"pomylka": "HTTP 403"}}}))
             (dz / "_bundli" / "2026-12").mkdir(parents=True)
             zapysaty(t / "npa" / "zhurnal.txt", "рядок 1\ntoken=ghp_abcdefghijklmnopqrstuvwx1234\n")
             zapysaty(t / "npa" / "obraz" / "Dockerfile", "FROM python:3.12-alpine\n")
@@ -270,6 +271,7 @@ class TestNasZvit(unittest.TestCase):
             self.assertEqual(stan["dzerkalo"]["repozytorii"], 2)
             self.assertEqual(stan["dzerkalo"]["z_pomylkoiu"], ["o/b"])
             self.assertEqual(stan["dzerkalo"]["bundli"], ["2026-12"])
+            self.assertEqual(stan["dzerkalo"]["spysok"], ["o/a", "o/b"])
             self.assertTrue(any("помилок 1" in p for p in stan["problemy"]))
             self.assertTrue(any("Немає" in p for p in stan["problemy"]))
             self.assertNotIn("abcdefghijklmnop", json.dumps(stan, ensure_ascii=False))
@@ -285,6 +287,26 @@ class TestNasZvit(unittest.TestCase):
             self.assertNotIn("crontab.txt", fajly2)
             self.assertFalse(any("crontab" in p for p in stan2["problemy"]))
 
+    def test_porozhnii_repozytorii_u_pereliku(self):
+        """Новий порожній репозиторій (без коміту) — у spysok і porozhni звіту і в переліку знімка (nas_zvit 1.3.0)."""
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            dz = t / "github"
+            zapysaty(dz / "_stan.json", json.dumps({"versiia": "1.1.0", "pomylok": 0, "repozytorii": {
+                "o/povnyi": {"head": sha, "rozmir_mb": 1.0, "fsck": "ok"},
+                "o/novyi": {"head": "", "rozmir_mb": 0.0, "fsck": "ok"},        # git rev-parse без виводу
+                "o/novyi2": {"head": "HEAD", "rozmir_mb": 0.0, "fsck": "ok"}}}))  # git rev-parse повертає «HEAD»
+            (dz / "_bundli" / "2026-12").mkdir(parents=True)
+            stan, _ = nz.zibraty({"dzerkalo": {"teka": str(dz), "dniv": 2}, "docker": str(t / "nema_dockera")})
+            d = stan["dzerkalo"]
+            self.assertEqual(d["spysok"], ["o/novyi", "o/novyi2", "o/povnyi"])
+            self.assertEqual(d["porozhni"], ["o/novyi", "o/novyi2"])
+            self.assertNotIn("o/novyi", d["head"])  # head, як і раніше, — лише непорожні значення
+            self.assertFalse(any("порожн" in p for p in stan["problemy"]))  # лише інформація, не проблема
+            zapysaty(t / "nas" / "stan.json", json.dumps(stan, ensure_ascii=False))
+            imena, _ = sb.repozytorii_z_nas(str(t / "nas" / "stan.json"))
+            self.assertEqual(imena, ["o/novyi", "o/novyi2", "o/povnyi"])
 
     def test_konteinery_stan(self):
         dok = {"konteinery": [

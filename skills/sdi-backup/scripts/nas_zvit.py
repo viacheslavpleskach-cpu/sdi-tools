@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Звіт NAS у приватний sdi-backup: стан дзеркала й інших робіт NAS + копія налаштувань самого NAS.
 
-Автор: В'ячеслав Плескач. Версія 1.2.0 (19.12.2026): стан контейнерів — постійний контейнер (перезапуск unless-stopped
+Автор: В'ячеслав Плескач. Версія 1.3.0 (20.12.2026): у dzerkalo — повний перелік дзеркала "spysok" (усі репозиторії
+з _stan.json, зокрема порожні й з помилкою; його читає sdi_backup.py github --nas-stan) і "porozhni" — репозиторії без
+жодного коміту (лише інформація: HEAD без справжнього хешу, у head вони могли не потрапити чи мати значення «HEAD»);
+1.2.0 (19.12.2026): стан контейнерів — постійний контейнер (перезапуск unless-stopped
 чи always), що не працює, і відсутній обов'язковий контейнер (ключ "konteinery") — у problemy;
 1.1.0 (15.12.2026): запуск і в контейнері ("na_khosti": false) — цикл dzerkalo_tsykl.sh;
 1.0.0 (15.12.2026) — перша версія. Лише стандартна бібліотека Python; git не потрібен
@@ -56,7 +59,8 @@ import time
 import urllib.error
 import urllib.request
 
-VERSIIA = "1.2.0"
+VERSIIA = "1.3.0"
+KHESH = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # справжній HEAD (SHA-1 чи SHA-256); порожнє дзеркало дає "" чи «HEAD»
 API = "https://api.github.com"
 AVTOR = {"name": "В'ячеслав Плескач", "email": "viacheslavpleskach-cpu@users.noreply.github.com"}
 MAKS_FAIL = 200 * 1024
@@ -128,6 +132,9 @@ def dzerkalo(k, problemy):
         "versiia": s.get("versiia"),
         "pomylok": s.get("pomylok", 0),
         "repozytorii": len(repo),
+        # повний перелік: head мають лише репозиторії з комітами, тож порожній новий репозиторій інакше не видно
+        "spysok": sorted(repo),
+        "porozhni": sorted(r for r, v in repo.items() if "pomylka" not in v and not KHESH.fullmatch(v.get("head") or "")),
         "rozmir_mb": round(sum(v.get("rozmir_mb", 0) for v in repo.values()), 1),
         "z_pomylkoiu": sorted(r for r, v in repo.items() if "pomylka" in v),
         "fsck_ne_ok": sorted(r for r, v in repo.items() if "fsck" in v and v["fsck"] != "ok"),
