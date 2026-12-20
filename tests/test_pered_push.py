@@ -205,5 +205,33 @@ class PeredPush(unittest.TestCase):
         self.assertEqual(self.pp(self.a).returncode, 1)
 
 
+    def proces(self, d, run_tekst, shell=None):
+        (d / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+        krok = "      - name: Крок\n" + (f"        shell: {shell}\n" if shell else "") + "        run: |\n" \
+            + "".join(f"          {l}\n" for l in run_tekst.splitlines())
+        (d / ".github" / "workflows" / "p.yml").write_text(
+            "name: П\non: push\njobs:\n  r:\n    runs-on: ubuntu-latest\n    steps:\n" + krok, encoding="utf-8")
+
+    def test_procesy_bash_n(self):
+        # 1.3 (запис 190): незакритий if у кроці процесу — код 1 до push; ${{ … }} не заважає перевірці
+        self.proces(self.a, 'if [ "${{ github.event_name }}" = push ]; then\n  echo ok\n')
+        self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "свій запис")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("p.yml", r.stdout)
+        self.proces(self.a, 'if [ "${{ github.event_name }}" = push ]; then\n  echo ok\nfi\n')
+        g(self.a, "commit", "-q", "-a", "--amend", "--no-edit")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("помилок синтаксису немає", r.stdout)
+
+    def test_procesy_python(self):
+        self.proces(self.a, "import json\nprint(json.dumps({'a': '${{ inputs.x }}'})\n", shell="python")
+        g(self.a, "add", "-A")
+        g(self.a, "commit", "-q", "-m", "процес")
+        r = run(self.a, sys.executable, "-I", "skil/pered_push.py", "procesy", check=False)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("рядок", r.stdout)
+
 if __name__ == "__main__":
     unittest.main()

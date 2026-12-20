@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 2.0 (13.12.2026): основний покажчик — приватний GitHub-репозиторій
+Автор: В'ячеслав Плескач. Версія 2.1.0 (20.12.2026; незалежний аудит ЄДРСР, № 8): --uchasnyk розбирає поле складу
+(judges_field) на пари «роль — особа» і зіставляє ВСІ компоненти запиту з ОДНІЄЮ особою: прізвище — однакове, ім'я й
+по батькові (чи ініціали) — без суперечності. Раніше довгі слова запиту об'єднувалися через «або», тож «Коваль Іван
+Петрович» знаходив будь-якого суддю з прізвищем Коваль (і навіть особу на ім'я Іван). Колонка uchasnyk_zbig: «точний»,
+«скорочений» (повне ПІБ проти ініціалів), «неповний — перевірити» (лише прізвище чи частина ініціалів),
+«невідомий формат — перевірити» (поле не розібрано на ролі, але прізвище в ньому є); суперечливі ініціали
+(«Коваль О.П.» на запит «Коваль І.П.») не видаються. Роль із «доповідач» (зокрема «Головуючий суддя (суддя-доповідач)»)
+— доповідач: такий протокол відсікається, лише якщо доповідач збігається точно чи скорочено; неповний збіг із
+доповідачем — у колонці. Порожній після очищення запит — помилка. --storona: колонка storona_zbig — «в одному учаснику»
+або «слова в різних учасниках — перевірити» (раніше слова могли належати різним особам: «Коваль Олена, Петренко Іван»
+на запит «Коваль Іван»).
+Версія 2.0 (13.12.2026): основний покажчик — приватний GitHub-репозиторій
 viacheslavpleskach-cpu/protokoly-indeks (збирач protokoly_indeks.py, раз на два дні; протоколи з 28.04.2021 до останнього
 обробленого дня публікації, звіт про розподіл zvit_*, учасники справи uchasnyky); читання — через gh (у чаті Claude —
 після add_repo, читання). Нове: --storona (пошук за учасником справи), --dzherelo auto|indeks|dysk; покажчик на Диску —
@@ -98,6 +109,135 @@ def iso(s, name):
     sys.exit(f'{name}: не розпізнано дату «{s}» (потрібно РРРР-ММ-ДД або ДД.ММ.РРРР).')
 
 
+# ---------------------------------------------------------------- 2.1.0: особа в полі складу (аудит № 8)
+APOS = str.maketrans({'’': "'", 'ʼ': "'", '`': "'", '‘': "'", 'ё': 'е'})
+ROLI = re.compile(r"(?i)(?:^|[,;]\s*)((?:головуючий|суддя|слідчий|член|запасний)[^,;:]{0,60}?)\s*:\s*")
+RIVNI = {'точний': 3, 'скорочений': 2, 'неповний': 1}
+
+
+def osoba(tekst):
+    """ПІБ → (прізвище, [компоненти: (буква, повне слово або '')]) або None, якщо прізвища немає.
+    «Коваль І.П.», «Коваль Іван Петрович», «І.П. Коваль», «Коваль ІП» (ініціали великими без крапок)."""
+    tekst = (tekst or '').translate(APOS)
+    toks = [t for t in re.split(r'[\s.,]+', tekst) if t]
+    komp = []
+    for i, t in enumerate(toks):
+        if len(t) == 1 or (i > 0 and len(t) <= 3 and t.isupper() and t.isalpha() and len(toks) <= 3):
+            komp += [(c.lower(), '') for c in t]          # ініціал(и)
+        else:
+            komp.append((t[0].lower(), t.lower()))
+    slova = [i for i, (_, w) in enumerate(komp) if w]
+    if not slova:
+        return None
+    pr = 0 if komp[0][1] else slova[-1]                   # «І.П. Коваль» — прізвище останнє
+    return komp[pr][1], [c for i, c in enumerate(komp) if i != pr]
+
+
+def zbig_osoby(zapyt, imia):
+    """Рівень збігу особи з полем: 'точний', 'скорочений', 'неповний' або None (інше прізвище чи суперечність)."""
+    q, v = osoba(zapyt), osoba(imia)
+    if not q or not v or q[0] != v[0]:
+        return None
+    riven = 'точний'
+    for i in range(max(len(q[1]), len(v[1]))):
+        a = q[1][i] if i < len(q[1]) else None
+        b = v[1][i] if i < len(v[1]) else None
+        if a is None or b is None:
+            riven = 'неповний'
+            continue
+        if a[0] != b[0] or (a[1] and b[1] and a[1] != b[1]):
+            return None                                   # суперечливі ініціали чи ім'я
+        if bool(a[1]) != bool(b[1]) and riven == 'точний':
+            riven = 'скорочений'
+    if not q[1] or not v[1]:
+        riven = 'неповний'
+    return riven
+
+
+def sklad(pole):
+    """Поле складу → [(роль малими, ПІБ)] або None, якщо ролей не розпізнано."""
+    pole = pole or ''
+    ms = list(ROLI.finditer(pole))
+    if not ms:
+        return None
+    return [(m.group(1).strip().lower(), pole[m.end():ms[i + 1].start() if i + 1 < len(ms) else len(pole)].strip(' ,;'))
+            for i, m in enumerate(ms)]
+
+
+def zbig_uchasnyka(pole, zapyt):
+    """--uchasnyk: (позначка, чи включати). Член колегії (головуючий чи учасник), але не доповідач."""
+    pary = sklad(pole)
+    pr = osoba(zapyt)
+    if pary is None:
+        if pr and pr[0] in (pole or '').lower().translate(APOS):
+            return 'невідомий формат — перевірити', True
+        return '', False
+    kolegiia, dopovidach = None, None
+    for rol, imia in pary:
+        r = zbig_osoby(zapyt, imia)
+        if not r:
+            continue
+        if 'доповідач' in rol or rol.startswith('слідчий'):
+            if dopovidach is None or RIVNI[r] > RIVNI[dopovidach]:
+                dopovidach = r
+        elif 'головуюч' in rol or 'колегії' in rol or rol.startswith('член') or rol.startswith('суддя'):
+            if kolegiia is None or RIVNI[r] > RIVNI[kolegiia]:
+                kolegiia = r
+    if kolegiia is None:
+        return '', False
+    if dopovidach in ('точний', 'скорочений'):
+        return '', False
+    poznaka = kolegiia if kolegiia != 'неповний' else 'неповний — перевірити'
+    if dopovidach == 'неповний':
+        poznaka += '; неповний збіг із доповідачем — перевірити'
+    return poznaka, True
+
+
+def zbig_storony(pole, tokeny):
+    """--storona: чи всі слова запиту в одному учаснику (сегмент поля між «,», «;», розривом рядка)."""
+    tokeny = [t.lower().strip('.').translate(APOS) for t in tokeny if len(t) > 1]
+    for seg in re.split(r'[,;\n]', (pole or '').lower().translate(APOS)):
+        slova = re.findall(r"[\w'-]+", seg)
+        if all(any(w.startswith(t) for w in slova) for t in tokeny):
+            return 'в одному учаснику'
+    return 'слова в різних учасниках — перевірити'
+
+
+def prizvyshche_zapytu(judge):
+    pr = osoba(judge)
+    if not pr or len(pr[0]) < 2:
+        sys.exit(f'--judge «{judge}»: після очищення немає прізвища (потрібно «Прізвище І.Б.» чи повне ПІБ).')
+    return pr[0]
+
+
+def dodaty_zbig(a, cols, rows):
+    """2.1.0: відсіювання й позначки --uchasnyk / --storona в Python за розбором складу й учасників."""
+    cols = list(cols)
+    if a.judge and a.uchasnyk and 'judges_field' in cols:
+        i = cols.index('judges_field')
+        nov = []
+        for r in rows:
+            pozn, ok = zbig_uchasnyka(r[i], a.judge)
+            if ok:
+                nov.append(tuple(r) + (pozn,))
+        rows = nov
+        cols.append('uchasnyk_zbig')
+        n = sum(1 for r in rows if 'перевірити' in r[-1])
+        if n:
+            print(f'УВАГА: у {n} протоколах збіг особи неповний чи формат складу не розпізнано (колонка uchasnyk_zbig) — '
+                  'звірити з текстом протоколу.')
+    if a.storona and 'uchasnyky' in cols:
+        i = cols.index('uchasnyky')
+        tok = [x for x in re.split(r"[\s,;]+", a.storona) if len(x) > 1]
+        rows = [tuple(r) + (zbig_storony(r[i], tok),) for r in rows]
+        cols.append('storona_zbig')
+        n = sum(1 for r in rows if 'перевірити' in r[-1])
+        if n:
+            print(f'УВАГА: у {n} протоколах слова запиту --storona належать різним учасникам (колонка storona_zbig) — '
+                  'це, найімовірніше, інші особи.')
+    return cols, rows
+
+
 CASE_SQL = "regexp_replace(lower(replace(coalesce(case_number,''),' ','')), '-[^/0-9-]{1,4}$', '')"
 
 
@@ -129,14 +269,8 @@ def poshuk_dysk(a):
     if a.dfrom: w.append(f"substr({dexpr},1,10) >= '{a.dfrom}'")
     if a.dto: w.append(f"substr({dexpr},1,10) <= '{a.dto}'")
     jw = f"(reporting_judge ILIKE '%{esc(a.judge)}%'" + (f" OR judges_field ILIKE '%{esc(a.judge)}%')" if a.details else ')') if a.judge else None
-    if a.uchasnyk:                                   # поле judges_field: «Роль: Прізвище І.Б., Роль: …»
-        toks = [t for t in re.split(r"[\s.,]+", a.judge) if t]
-        slova = [re.escape(t) for t in toks if len(t) > 1]
-        inits = [t for t in toks if len(t) == 1]
-        imia = '(' + '|'.join(slova) + ')' + (r'\s+' + r'\.?\s*'.join(re.escape(i) for i in inits[:2]) if inits else r'[\s,]')
-        rol = lambda r: esc(f"(?i)(^|, ){r}: {imia}")
-        jw = (f"regexp_matches(judges_field, '{rol('(Головуючий суддя|Суддя-учасник колегії)')}') "
-              f"AND NOT regexp_matches(judges_field, '{rol('Суддя-доповідач')}')")
+    if a.uchasnyk:                                   # 2.1.0: у SQL — лише прізвище; особа й роль — dodaty_zbig
+        jw = f"judges_field ILIKE '%{esc(prizvyshche_zapytu(a.judge))}%'"
     parts = []
     for y in years:
         core = fetch(FILES[y][0], os.path.join(a.cache, f'protokoly_core_{y}.tsv.gz'))
@@ -152,6 +286,7 @@ def poshuk_dysk(a):
     q = f"SELECT *, {dexpr} AS date_any FROM ({' UNION ALL '.join(parts)}) ORDER BY date_any, doc_create_date"
     t = time.time()
     res = con.execute(q); cols = [c[0] for c in res.description]; rows = res.fetchall()
+    cols, rows = dodaty_zbig(a, cols, rows)
     print(f'Знайдено {len(rows)} протоколів за {time.time() - t:.1f} с', file=sys.stderr)
     if not rows:
         print('Протоколів не знайдено. ' + POKRYTTIA)
@@ -164,6 +299,7 @@ def poshuk_dysk(a):
     else:
         show = ['date_any', 'court_code', 'case_number', 'proc_number', 'doc_form', 'protocol_type', 'ground', 'reporting_judge', 'excluded_count', 'participating_count']
         if a.details: show += ['judges_field', 'excluded_judges']
+        if 'uchasnyk_zbig' in cols: show += ['uchasnyk_zbig']
         idx = [cols.index(c) for c in show]
         print('\t'.join(show))
         for r in rows[:200]:
@@ -293,14 +429,8 @@ def poshuk_indeks(a):
     if a.storona:
         for tok in [x for x in re.split(r"[\s,;]+", a.storona) if len(x) > 1]:
             w.append(f"uchasnyky ILIKE '%{esc(tok.strip('.'))}%'")
-    if a.judge and a.uchasnyk:
-        toks = [x for x in re.split(r"[\s.,]+", a.judge) if x]
-        slova = [re.escape(x) for x in toks if len(x) > 1]
-        inits = [x for x in toks if len(x) == 1]
-        imia = '(' + '|'.join(slova) + ')' + (r'\s+' + r"[^\s,.]*\.?\s*".join(re.escape(i) for i in inits[:2]) if inits else r'[\s,]')
-        rol = lambda r: esc(f"(?i)(^|, ){r}: {imia}")
-        w.append(f"regexp_matches(judges_field, '{rol('(Головуючий суддя|Суддя-учасник колегії)')}') "
-                 f"AND NOT regexp_matches(judges_field, '{rol('Суддя-доповідач')}')")
+    if a.judge and a.uchasnyk:                     # 2.1.0: у SQL — лише прізвище; особа й роль — dodaty_zbig
+        w.append(f"judges_field ILIKE '%{esc(prizvyshche_zapytu(a.judge))}%'")
     elif a.judge:
         w.append(f"(reporting_judge ILIKE '%{esc(a.judge)}%' OR judges_field ILIKE '%{esc(a.judge)}%')")
     fs = []
@@ -321,6 +451,7 @@ def poshuk_indeks(a):
                           + (' ORDER BY date_any' if tonkyi else ' ORDER BY date_any, doc_create_date'))
         cols = [c[0] for c in res.description]
         rows = res.fetchall()
+    cols, rows = dodaty_zbig(a, cols, rows)
     print(f'Знайдено {len(rows)} протоколів за {time.time() - t:.1f} с (покажчик {REPO}: '
           f'дні публікації {meta["den_pershyi"]}–{meta["den_ostannii"]}, оновлено {meta.get("onovleno", "—")})', file=sys.stderr)
     print(f'Покажчик охоплює протоколи, опубліковані {meta["den_pershyi"][6:]}.{meta["den_pershyi"][4:6]}.{meta["den_pershyi"][:4]}–'
@@ -338,8 +469,12 @@ def poshuk_indeks(a):
         show = ['date_any', 'court_code', 'case_number', 'proc_number', 'protocol_type', 'reporting_judge']
     if a.details and 'judges_field' in cols:
         show += ['judges_field', 'excluded_judges', 'zvit_vykliucheni', 'zvit_obrano']
+    if 'uchasnyk_zbig' in cols:
+        show += ['uchasnyk_zbig']
     if a.storona or a.details:
         show += ['uchasnyky']
+    if 'storona_zbig' in cols:
+        show += ['storona_zbig']
     idx = [cols.index(c) for c in show]
     print('\t'.join(show))
     for r in rows[:200]:
@@ -369,6 +504,7 @@ def main():
         sys.exit('--uchasnyk потребує --judge (прізвище, можна з ініціалами: «Крейбух О.Г.»).')
     if a.uchasnyk:
         a.details = True
+        prizvyshche_zapytu(a.judge)                # 2.1.0: порожній після очищення запит — помилка до читання файлів
     os.makedirs(a.cache, exist_ok=True)
     a.dfrom = iso(a.dfrom, '--from') if a.dfrom else None
     a.dto = iso(a.dto, '--to') if a.dto else None

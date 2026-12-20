@@ -2,7 +2,15 @@
 """Пошук в архіві «Список справ, призначених до розгляду» (приватний GitHub viacheslavpleskach-cpu/spisok-sprav-arkhiv):
 засідання справи, судді чи суду і справи за учасником — з історією появи, змін і зникнення записів.
 
-Автор: В'ячеслав Плескач. Версія 1.2 (14.12.2026): у --peretyny — позначка «спільні учасники: …» (за всіма
+Автор: В'ячеслав Плескач. Версія 1.3.0 (20.12.2026; незалежний аудит ЄДРСР, № 2 і 3): фільтри за суддею й учасником
+(--judge, --storona) діють після відтворення ПОВНОЇ історії запису — раніше рядки зміни на іншого суддю й зникнення
+відкидалися до зведення, і запис судді А, замінений на суддю Б і потім зниклий, показувався як чинний запис А без змін.
+Тепер типово видаються записи, чия ОСТАННЯ версія відповідає фільтру; --mynuli — також записи, де суддя чи учасник був
+лише в попередній версії (колонка zbig). Колонка versii — період кожної версії («з … по …: суддя»).
+--peretyny зараховує лише записи, що були в списку одночасно (спільний період видимості версій) і мали тоді спільного
+суддю; збіги часу без спільного знімка — окремо, колонка peretyny_bez_spilnoho_znimka. Спільні учасники — лише з версій,
+чинних у спільний період, і лише записів того самого дня (раніше — з усіх записів справи за всі дні).
+Версія 1.2 (14.12.2026): у --peretyny — позначка «спільні учасники: …» (за всіма
 записами обох справ цього дня, без прокуратур як органів) і колонка peretyny_bez_spilnykh — скільки збігів без
 спільних учасників. Версія 1.1 (14.12.2026): --peretyny — засідання інших справ того самого судді в тому
 самому суді, призначені на той самий час, а з --vikno N — менш ніж за N хв до чи після (за всім архівом, не лише
@@ -45,7 +53,7 @@ import os
 import re
 import sys
 
-VERSIIA = '1.2'
+VERSIIA = '1.3.0'
 csv.field_size_limit(10 ** 9)
 POLIA = ['date', 'judges', 'case', 'court_name', 'court_room', 'case_involved', 'case_description']
 ARKHIV = '/home/claude/spisok-sprav-arkhiv'
@@ -92,8 +100,14 @@ def fajly(repo):
     return [bazovyi] + sorted(f for f in shchodenni if os.path.basename(f)[:10] > pochatok)
 
 
+def kliuch_zapysu(r):
+    return (r['court_name'], case_key(r['case']), r['date'])
+
+
 def zibraty(fls, ok, z_istoriieiu=False):
-    """Прохід архіву: зведення за записом «суд + справа + дата й час» (або всі рядки змін для --istoriia)."""
+    """Прохід архіву: зведення за записом «суд + справа + дата й час» (або всі рядки змін для --istoriia).
+    1.3.0: у кожного запису — перелік версій versii [{поля…, vid, do}]: vid — день появи версії, do — день, з якого
+    її вже немає (заміна чи зникнення; порожньо — чинна на останній день архіву)."""
     zapysy, istoriia = {}, []
     for f in fls:
         with lzma.open(f, 'rt', encoding='utf-8', newline='') as fh:
@@ -104,22 +118,45 @@ def zibraty(fls, ok, z_istoriieiu=False):
                 if z_istoriieiu:
                     istoriia.append(r)
                     continue
-                k = (r['court_name'], case_key(r['case']), r['date'])
+                k = kliuch_zapysu(r)
                 z = zapysy.get(k)
+                polia = {p: r[p] for p in POLIA}
                 if zmina in ('нове', 'вихідний_знімок') or z is None and zmina == 'змінене':
                     if z is None or z['znyklo']:          # перша поява або повернення після зникнення
-                        z = zapysy[k] = dict({p: r[p] for p in POLIA}, poiava=den, zmin=0, znyklo='',
-                                             povernen=(z['povernen'] + 1) if z else 0)
+                        versii = z['versii'] if z else []
+                        z = zapysy[k] = dict(polia, poiava=den, zmin=0, znyklo='',
+                                             povernen=(z['povernen'] + 1) if z else 0, versii=versii)
+                        versii.append(dict(polia, vid=den, do=''))
                     else:
-                        z.update({p: r[p] for p in POLIA})
+                        z.update(polia)
+                        nova_versiia(z, polia, den)
                 elif zmina == 'змінене' and z is not None:
-                    z.update({p: r[p] for p in POLIA}); z['zmin'] += 1
+                    z.update(polia); z['zmin'] += 1
+                    nova_versiia(z, polia, den)
                 elif zmina == 'зникле':
-                    if z is None:                          # знімка цього запису у вибірці немає (напр. учасників змінено)
-                        z = zapysy[k] = dict({p: r[p] for p in POLIA}, poiava='', zmin=0, znyklo='', povernen=0)
+                    if z is None:                          # появи цього запису в архіві немає
+                        z = zapysy[k] = dict(polia, poiava='', zmin=0, znyklo='', povernen=0,
+                                             versii=[dict(polia, vid='', do='')])
+                    if z['versii'] and not z['versii'][-1]['do']:
+                        z['versii'][-1]['do'] = den
                     z['znyklo'] = den
-                # «змінене_було» — попередня версія, у зведенні не потрібна
+                # «змінене_було» — попередня версія, вона вже є у versii
     return zapysy, istoriia
+
+
+def nova_versiia(z, polia, den):
+    """Закрити чинну версію днем den і відкрити нову (якщо поля змінилися)."""
+    v = z['versii'][-1] if z['versii'] else None
+    if v is not None and all(v[p] == polia[p] for p in POLIA):
+        return
+    if v is not None and not v['do']:
+        v['do'] = den
+    z['versii'].append(dict(polia, vid=den, do=''))
+
+
+def opys_versii(z):
+    """«2026-11-02–2026-11-05: Головуючий суддя: А. | 2026-11-05–…: …» — період кожної версії й суддя."""
+    return ' | '.join(f"{v['vid'] or '?'}–{v['do'] or '…'}: {v['judges']}" for v in z.get('versii', []))
 
 
 def chas(s):
@@ -151,53 +188,98 @@ def uchasnyky(s):
     return rez
 
 
+NESKINCHENNO = '9999-12-31'
+
+
+def spilnyi_period(a, b):
+    """Спільний період видимості двох версій (день початку, день кінця, кінець — виключно) або None."""
+    poch = max(a['vid'] or '0000-00-00', b['vid'] or '0000-00-00')
+    kin = min(a['do'] or NESKINCHENNO, b['do'] or NESKINCHENNO)
+    return (poch, kin) if poch < kin else None
+
+
+def uchasnyky_v_periodi(zapysy_spravy, period):
+    """Учасники справи цього дня з версій, чинних у період (усі записи справи того самого дня)."""
+    rez = {}
+    for z in zapysy_spravy:
+        for v in z.get('versii', []):
+            if spilnyi_period(v, {'vid': period[0], 'do': period[1]}):
+                rez.update(uchasnyky(v['case_involved']))
+    return rez
+
+
 def dodaty_peretyny(zapysy, fls, vikno):
     """Колонка peretyny: засідання ІНШИХ справ того самого судді в тому самому суді, призначені на той самий час
     (vikno = 0) або менш ніж за `vikno` хв до чи після (за всіма записами архіву, не лише за вибіркою).
-    Зі спільними учасниками (за всіма записами обох справ цього дня) — позначка «спільні учасники: …»: це
-    насамперед пов'язані справи або той самий захисник чи представник, а не накладка в розкладі судді."""
+    1.3.0: зараховується лише збіг записів, що були в списку одночасно й мали в той спільний період спільного суддю;
+    збіг часу без спільного знімка — колонка peretyny_bez_spilnoho_znimka.
+    Зі спільними учасниками (версії обох справ цього дня, чинні в спільний період) — позначка «спільні учасники: …»:
+    це насамперед пов'язані справи або той самий захисник чи представник, а не накладка в розкладі судді."""
     potribni = {(z['court_name'], (z['date'] or '')[:10]) for z in zapysy.values()}
     vsi, _ = zibraty(fls, lambda r: (r['court_name'], (r['date'] or '')[:10]) in potribni)
-    za_dnem, uch = {}, {}
-    for z in list(vsi.values()) + list(zapysy.values()):
-        uch.setdefault((z['court_name'], case_key(z['case'])), {}).update(uchasnyky(z['case_involved']))
+    za_dnem, spravy_dnia = {}, {}
     for z in vsi.values():
-        za_dnem.setdefault((z['court_name'], (z['date'] or '')[:10]), []).append(z)
+        den = (z['date'] or '')[:10]
+        za_dnem.setdefault((z['court_name'], den), []).append(z)
+        spravy_dnia.setdefault((z['court_name'], case_key(z['case']), den), []).append(z)
     for z in zapysy.values():
-        t, s, kl = chas(z['date']), suddi(z['judges']), case_key(z['case'])
-        moi = uch.get((z['court_name'], kl), {})
-        spysok, pov_iazani = [], 0
-        for y in za_dnem.get((z['court_name'], (z['date'] or '')[:10]), []):
+        t, kl, den = chas(z['date']), case_key(z['case']), (z['date'] or '')[:10]
+        vz = vsi.get(kliuch_zapysu(z), z)                  # повна історія запису за всім архівом
+        spysok, bez_znimka = [], []
+        for y in za_dnem.get((z['court_name'], den), []):
             ty = chas(y['date'])
-            if t is None or ty is None or case_key(y['case']) == kl or not (s & suddi(y['judges'])):
+            if t is None or ty is None or case_key(y['case']) == kl:
                 continue
             riznytsia = abs((ty - t).total_seconds())
-            if riznytsia == 0 or riznytsia < vikno * 60:
-                poznaka = ty.strftime('%H:%M')
-                if y['znyklo'] and y['znyklo'] < ty.date().isoformat():
-                    poznaka += f', зник зі списку {y["znyklo"]} — до дати засідання'
-                spilni = sorted(moi[k] for k in set(moi) & set(uch.get((y['court_name'], case_key(y['case'])), {})))
-                if spilni:
-                    poznaka += '; спільні учасники: ' + ', '.join(spilni)
-                spysok.append(f'{y["case"]} ({poznaka})')
+            if not (riznytsia == 0 or riznytsia < vikno * 60):
+                continue
+            periody, bez_spilnoho = [], False
+            for a in vz['versii']:
+                for b in y['versii']:
+                    if not (suddi(a['judges']) & suddi(b['judges'])):
+                        continue
+                    per = spilnyi_period(a, b)
+                    if per:
+                        periody.append(per)
+                    else:
+                        bez_spilnoho = True
+            if not periody:
+                if bez_spilnoho:
+                    bez_znimka.append(f'{y["case"]} ({ty.strftime("%H:%M")}; '
+                                      + opys_vydymosti(vz) + ' / ' + opys_vydymosti(y) + ')')
+                continue
+            poznaka = ty.strftime('%H:%M')
+            if y['znyklo'] and y['znyklo'] < ty.date().isoformat():
+                poznaka += f', зник зі списку {y["znyklo"]} — до дати засідання'
+            moi, ikhni = {}, {}
+            for per in periody:
+                moi.update(uchasnyky_v_periodi(spravy_dnia.get((z['court_name'], kl, den), [vz]), per))
+                ikhni.update(uchasnyky_v_periodi(spravy_dnia.get((y['court_name'], case_key(y['case']), den), [y]), per))
+            spilni = sorted(moi[k] for k in set(moi) & set(ikhni))
+            if spilni:
+                poznaka += '; спільні учасники: ' + ', '.join(spilni)
+            spysok.append(f'{y["case"]} ({poznaka})')
         spysok = sorted(set(spysok))
         z['peretyny'] = '; '.join(spysok)
         z['peretyny_bez_spilnykh'] = sum('спільні учасники' not in x for x in spysok)
+        z['peretyny_bez_spilnoho_znimka'] = '; '.join(sorted(set(bez_znimka)))
+
+
+def opys_vydymosti(z):
+    v = z['versii']
+    return f"у списку {v[0]['vid'] or '?'}–{z['znyklo'] or '…'}" if v else 'період невідомий'
+
 
 def filtr(a):
+    """1.3.0: (фільтр ключа запису — справа, суд, дата; фільтр версії — суддя, учасник, або None)."""
     keys = {case_key(c) for c in a.case.split(',')} if a.case else None
     tokeny = [t.lower() for t in re.split(r"[\s,;]+", a.storona or '') if len(t) > 1]
     judge, court = (a.judge or '').lower(), (a.court or '').lower()
     dfrom = iso(a.dfrom, '--from') if a.dfrom else None
     dto = iso(a.dto, '--to') if a.dto else None
 
-    def ok(r):
+    def ok_kliuch(r):
         if keys is not None and case_key(r['case']) not in keys:
-            return False
-        if tokeny:
-            if not rizni_slova(tokeny, SLOVO.findall((r['case_involved'] or '').lower())):
-                return False
-        if judge and judge not in (r['judges'] or '').lower():
             return False
         if court and court not in (r['court_name'] or '').lower():
             return False
@@ -206,7 +288,35 @@ def filtr(a):
             if d is None or (dfrom and d < dfrom) or (dto and d > dto):
                 return False
         return True
-    return ok
+
+    def ok_versiia(r):
+        if tokeny and not rizni_slova(tokeny, SLOVO.findall((r['case_involved'] or '').lower())):
+            return False
+        if judge and judge not in (r['judges'] or '').lower():
+            return False
+        return True
+    return ok_kliuch, (ok_versiia if (tokeny or judge) else None)
+
+
+def vidibraty(fls, ok_kliuch, ok_versiia, z_istoriieiu=False):
+    """1.3.0: спершу ключі записів, у яких хоч одна версія відповідає фільтру, потім повна історія цих ключів."""
+    if ok_versiia is None:
+        return zibraty(fls, ok_kliuch, z_istoriieiu)
+    kliuchi = set()
+    for f in fls:
+        with lzma.open(f, 'rt', encoding='utf-8', newline='') as fh:
+            for r in csv.DictReader(fh, delimiter='\t'):
+                if ok_kliuch(r) and ok_versiia(r):
+                    kliuchi.add(kliuch_zapysu(r))
+    zapysy, istoriia = zibraty(fls, lambda r: kliuch_zapysu(r) in kliuchi, z_istoriieiu)
+    for z in zapysy.values():
+        ostannia = z['versii'][-1] if z['versii'] else z
+        z['zbig'] = 'остання версія' if ok_versiia(ostannia) else 'лише попередня версія'
+    return zapysy, istoriia
+
+
+def pole(z, c):
+    return z.get('versii_opys', '') if c == 'versii' else z.get(c, '')
 
 
 def main():
@@ -220,6 +330,8 @@ def main():
     ap.add_argument('--peretyny', action='store_true',
                     help='колонка peretyny: інші справи того самого судді в тому самому суді на той самий час (або в межах --vikno хв)')
     ap.add_argument('--vikno', type=int, default=0, help='вікно для --peretyny, хвилин (типово 0 — лише той самий час)')
+    ap.add_argument('--mynuli', action='store_true',
+                    help='з --judge / --storona: також записи, де суддя чи учасник був лише в попередній версії (колонка zbig)')
     ap.add_argument('--out', help='TSV з усіма колонками')
     ap.add_argument('--max', type=int, default=200, help='рядків на екран (типово 200)')
     a = ap.parse_args()
@@ -228,12 +340,15 @@ def main():
     if not os.path.isdir(os.path.join(a.repo, 'data')):
         sys.exit(f'Немає архіву {a.repo}. Спершу add_repo (читання) viacheslavpleskach-cpu/spisok-sprav-arkhiv і '
                  f'git clone --depth 1 https://github.com/viacheslavpleskach-cpu/spisok-sprav-arkhiv {a.repo}')
-    ok = filtr(a)
+    ok_kliuch, ok_versiia = filtr(a)
     fls = fajly(a.repo)
 
     if a.istoriia and a.peretyny:
         sys.exit('--peretyny працює зі зведенням за записом, а не з --istoriia.')
-    zapysy, istoriia = zibraty(fls, ok, a.istoriia)
+    zapysy, istoriia = vidibraty(fls, ok_kliuch, ok_versiia, a.istoriia)
+    lyshe_mynuli = [z for z in zapysy.values() if z.get('zbig') == 'лише попередня версія']
+    if lyshe_mynuli and not a.mynuli:
+        zapysy = {k: z for k, z in zapysy.items() if z.get('zbig') != 'лише попередня версія'}
     if a.peretyny:
         dodaty_peretyny(zapysy, fls, a.vikno)
 
@@ -244,7 +359,10 @@ def main():
         rows = istoriia
     else:
         kol = ['date', 'case', 'court_name', 'judges', 'court_room', 'case_involved', 'case_description',
-               'poiava', 'zmin', 'znyklo', 'povernen'] + (['peretyny', 'peretyny_bez_spilnykh'] if a.peretyny else [])
+               'poiava', 'zmin', 'znyklo', 'povernen', 'versii'] + (['zbig'] if ok_versiia else []) \
+            + (['peretyny', 'peretyny_bez_spilnykh', 'peretyny_bez_spilnoho_znimka'] if a.peretyny else [])
+        for z in zapysy.values():
+            z['versii_opys'] = opys_versii(z)
         rows = sorted(zapysy.values(), key=lambda z: (z['court_name'], case_key(z['case']),
                                                        data_zasidannia(z['date']) or datetime.date.min, z['date']))
     pidsumok = (f'Знайдено {len(rows)} {"рядків змін" if a.istoriia else "записів засідань"} '
@@ -254,15 +372,18 @@ def main():
             w = csv.writer(fh, delimiter='\t', lineterminator='\n')
             w.writerow(kol)
             for z in rows:
-                w.writerow([str(z.get(c, '')).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ') for c in kol])
+                w.writerow([str(pole(z, c)).replace('\t', ' ').replace('\r', ' ').replace('\n', ' ') for c in kol])
         print(f'{pidsumok} Записано у {a.out}.')
     else:
         print('\t'.join(kol))
         for z in rows[:a.max]:
-            print('\t'.join(str(z.get(c, '')).replace('\n', ' ')[:160] for c in kol))
+            print('\t'.join(str(pole(z, c)).replace('\n', ' ')[:160] for c in kol))
         if len(rows) > a.max:
             print(f'… показано {a.max} з {len(rows)}; усі — з --out.')
         print(pidsumok)
+    if lyshe_mynuli and not a.istoriia:
+        print(f'Ще {len(lyshe_mynuli)} записів відповідають фільтру лише в попередній версії (суддю чи учасників потім '
+              f'змінено) — ' + ('позначено в колонці zbig.' if a.mynuli else 'не показано; усі — з --mynuli.'))
     print('Архів — з 31.10.2026 (давнішої історії списку засідань у відкритих даних немає); «znyklo» — день, коли '
           'запис зник зі списку: це не доводить, що засідання відбулося. Учасники — персональні дані: у висновку лише '
           'ті, що стосуються доводів скарги.')
@@ -270,7 +391,9 @@ def main():
         print(f'Перетини ({"той самий час" if a.vikno == 0 else f"вікно {a.vikno} хв"}) — за записами списку, а не за фактом засідань: запис іншої справи міг '
               'лишитися з минулою датою або засідання перенесли без зникнення запису; у висновок — лише підтверджене '
               'ухвалами, журналами чи поясненнями судді. «Спільні учасники» — насамперед пов\'язані справи (об\'єднані '
-              'провадження) або той самий захисник чи представник; peretyny_bez_spilnykh — збіги без спільних учасників.')
+              'провадження) або той самий захисник чи представник; peretyny_bez_spilnykh — збіги без спільних учасників. '
+              'Зараховано лише записи, що були в списку одночасно й мали тоді спільного суддю; '
+              'peretyny_bez_spilnoho_znimka — збіги часу записів, яких одночасно в списку не було (не перетин).')
 
 
 if __name__ == '__main__':
