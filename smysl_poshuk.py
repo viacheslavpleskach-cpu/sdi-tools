@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.1.1 (20.12.2026; рецензія раунду 3, Н7): --porivniaty — спершу склад обох
+Автор: В'ячеслав Плескач. Версія 1.2.0 (20.12.2026; рецензія раунду 3, Н6 — патч аудитора з доповненням): кожен новий
+комплект релізу — окреме покоління ~/.cache/sdi-poshuk/gen-* (і для переопублікованого тегу); попередні теки не
+перезаписуються, перемикається лише aktyvnyi.json (поле teka); процес-читач тримає теку свого комплекту спільним замком
+(.zamok); після активації лишаються активний і один попередній комплект, старші (і теки за тегом до 1.2.0, залишки
+обірваних замін, похідний кеш pokhidne/ видалених комплектів) видаляються, якщо їх не тримає читач, — у журналі
+звільнене місце. Тег у meta.json має збігатися з релізом.
+Версія 1.1.1 (20.12.2026; рецензія раунду 3, Н7): --porivniaty — спершу склад обох
 JSON (розділ vidtvoriuvanist і перелік результатів), далі рекурсивне порівняння всієї стабільної частини: пропущений
 чи зайвий запис розбору, інший тип, NaN чи нескінченність — розбіжність; бали — з допуском TOCHNIST; версія скрипта
 й бібліотек — довідково (протокол P19 зіставляє 1.0.2 і 1.1.x).
@@ -56,10 +62,11 @@ SDI_POSHUK_MODEL=<тека onnx> (файли звіряються з SHA-256 р�
   python3 -I smysl_poshuk.py "…" --rozbir 2149/1дп/15-26 --rozbir 2314/3дп/15-26 --json p19.json
   python3 -I smysl_poshuk.py --porivniaty p19_a.json p19_b.json
 """
+import tempfile
 import argparse, fcntl, gzip, hashlib, json, os, pickle, platform, re, shutil, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.1.1'
+VERSIIA = '1.2.0'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 # Модель запиту — фіксована ревізія (аудит № 9: раніше файли бралися з main без перевірки). SHA-256 — LFS-oid
 # huggingface.co для ревізії; Constant_7_attr__value — не LFS, сума пораховано після завантаження з тієї ж ревізії.
@@ -277,19 +284,30 @@ def indeks():
         try:
             if 'meta.json' not in assets:
                 raise KomplektNeAktyvovano(f'у релізі {teg} немає meta.json')
-            nova = f'{d}.novyi.{os.getpid()}'
-            os.makedirs(nova, exist_ok=True)
+            try:
+                previous = cytaty_json(_aktyvnyi_shliakh())
+                if previous['teg'] == teg:
+                    d = os.path.join(CACHE, previous.get('teka', teg))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            nova = tempfile.mkdtemp(prefix='gen-', dir=CACHE)   # новий комплект — окреме покоління (Н6)
             try:
                 gh_aktyv(assets['meta.json'], os.path.join(nova, 'meta.json'))   # щоразу: тег міг бути переопублікований
                 meta = cytaty_json(os.path.join(nova, 'meta.json'))
                 sumy = perevir_meta(meta)
+                if meta.get('teg') != teg:
+                    raise KomplektNeAktyvovano('тег meta.json не збігається з релізом')
                 if os.path.isdir(d):
                     try:
                         stara = cytaty_json(os.path.join(d, 'meta.json'))
                     except (OSError, ValueError):
                         stara = None
                     if stara == meta and komplekt_tsilyi(d, meta):
-                        _zapamiatati(teg, meta)
+                        _zapamiatati(teg, meta, d)
+                        _trymaty(d)
+                        shutil.rmtree(nova, ignore_errors=True)   # тимчасова тека з meta.json — не комплект
+                        nova = None
+                        prybraty_komplekty()
                         return d, meta
                 for n, h in sumy.items():
                     p = os.path.join(nova, n)
@@ -308,35 +326,166 @@ def indeks():
                     if not tsilyi(p, h):
                         raise KomplektNeAktyvovano(f'{n}: контрольна сума не збігається з meta.json')
                     log(f'  {time.time() - t:.0f} с')
-                if os.path.isdir(d):                          # усі частини перевірено — заміна комплекту
-                    stara_teka = f'{d}.staryi.{os.getpid()}'
-                    os.replace(d, stara_teka)
-                    os.replace(nova, d)
-                    shutil.rmtree(stara_teka, ignore_errors=True)
-                else:
-                    os.replace(nova, d)
-                _zapamiatati(teg, meta)
+                # усі частини перевірено: попередні покоління не перезаписуються (їх можуть читати інші процеси) —
+                # перемикається лише aktyvnyi.json
+                open(os.path.join(nova, AKTYVOVANO), 'w').close()
+                _zapamiatati(teg, meta, nova)
+                d, nova = nova, None
+                _trymaty(d)
+                prybraty_komplekty()
                 return d, meta
             finally:
-                if os.path.isdir(nova):
+                if nova and os.path.isdir(nova):
                     shutil.rmtree(nova, ignore_errors=True)
-        except (KomplektNeAktyvovano, OSError, ValueError) as e:
+        except (KomplektNeAktyvovano, OSError, ValueError, RuntimeError) as e:
             return _poperednii(f'новий комплект {teg} не активовано ({e})',
                                f'Індекс {teg} не завантажено: {e}. Назвіть користувачу дію і причину; обхідних шляхів '
                                'не шукати.')
 
 
-def _zapamiatati(teg, meta):
+def _zapamiatati(teg, meta, d):
     tmp = f'{_aktyvnyi_shliakh()}.{os.getpid()}.tmp'
-    pysaty_json({'teg': teg, 'meta': meta}, tmp, ensure_ascii=False)
-    os.replace(tmp, _aktyvnyi_shliakh())
+    try:
+        pysaty_json({'teg': teg, 'meta': meta, 'teka': os.path.basename(d)}, tmp, ensure_ascii=False)
+        os.replace(tmp, _aktyvnyi_shliakh())
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+# ---------- покоління комплектів і очищення (раунд 3 аудиту практики, Н6; та сама схема, що в hudoc.py 0.10.0) ----------
+ZAMOK = '.zamok'            # читач тримає спільний замок своєї теки до кінця процесу; прибирання бере виключний
+AKTYVOVANO = '.aktyvovano'  # комплект перевірено й активовано (час файла — порядок поколінь)
+_zamky = {}
+
+
+def _zamok(teka, vykliuchnyi=False, cekaty=True):
+    try:
+        f = open(os.path.join(teka, ZAMOK), 'a+b')
+    except OSError:
+        return None
+    try:
+        fcntl.flock(f, (fcntl.LOCK_EX if vykliuchnyi else fcntl.LOCK_SH) | (0 if cekaty else fcntl.LOCK_NB))
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def _trymaty(d):
+    """Процес-читач закріплює теку комплекту спільним замком: прибирання її не видалить, поки процес працює."""
+    d = os.path.abspath(d)
+    if d not in _zamky and os.path.isdir(d):
+        f = _zamok(d)
+        if f:
+            _zamky[d] = f
+
+
+def _rozmir(teka):
+    n = 0
+    for k, _, ff in os.walk(teka):
+        for x in ff:
+            try:
+                n += os.path.getsize(os.path.join(k, x))
+            except OSError:
+                pass
+    return n
+
+
+def _pokhidne_imia(meta):
+    try:
+        sumy = {n: v['sha256'] for n, v in meta['fajly'].items()}
+        return f'{sumy["fragmenty.jsonl.gz"][:16]}_{sumy["bm25_stem.tar.gz"][:16]}'
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def komplekty():
+    """Теки комплектів у кеші: [(назва, шлях, час активації або None — незавершений), …], новіші — першими.
+    gen-* — покоління з 1.2.0 (час — .aktyvovano); indeks-* — теки за тегом до 1.2.0 (час — meta.json);
+    *.novyi.<pid>, *.staryi.<pid> — залишки обірваних замін до 1.2.0."""
+    rez = []
+    try:
+        imena = os.listdir(CACHE)
+    except FileNotFoundError:
+        return rez
+    for x in imena:
+        p = os.path.join(CACHE, x)
+        if not os.path.isdir(p):
+            continue
+        if re.fullmatch(r'gen-[A-Za-z0-9_]+', x):
+            m = os.path.join(p, AKTYVOVANO)
+            rez.append((x, p, os.path.getmtime(m) if os.path.isfile(m) else None))
+        elif re.fullmatch(r'.+\.(?:novyi|staryi)\.\d+', x):
+            rez.append((x, p, None))
+        elif x.startswith('indeks-'):
+            m = os.path.join(p, 'meta.json')
+            rez.append((x, p, os.path.getmtime(m) if os.path.isfile(m) else None))
+    return sorted(rez, key=lambda r: (r[2] is not None, r[2] or 0), reverse=True)
+
+
+def prybraty_komplekty(poperednikh=1, tykho=False):
+    """Під блокуванням .komplekt.lock: лишає активний комплект і poperednikh попередніх завершених; решту (і похідний
+    кеш pokhidne/ комплектів, яких більше немає) видаляє, якщо теку не тримає читач. → (видалено, байтів, зайняті)."""
+    try:
+        aktyvna = cytaty_json(_aktyvnyi_shliakh()).get('teka')
+    except (OSError, ValueError, AttributeError):
+        return 0, 0, []
+    vsi = komplekty()
+    if not aktyvna or aktyvna not in {x[0] for x in vsi}:
+        return 0, 0, []
+    zaversheni = [x for x in vsi if x[2] is not None and x[0] != aktyvna]
+    lyshyty = {aktyvna} | {x[0] for x in zaversheni[:max(poperednikh, 0)]}
+    vydaleno, zvilneno, zaniati = 0, 0, []
+    for nazva, p, _ in vsi:
+        if nazva in lyshyty:
+            continue
+        z = _zamok(p, vykliuchnyi=True, cekaty=False)
+        if z is None:
+            zaniati.append(nazva)
+            lyshyty.add(nazva)
+            continue
+        try:
+            r = _rozmir(p)
+            shutil.rmtree(p)
+            vydaleno += 1
+            zvilneno += r
+        except OSError:
+            zaniati.append(nazva)
+            lyshyty.add(nazva)
+        finally:
+            z.close()
+            _zamky.pop(os.path.abspath(p), None)
+    potribni = set()
+    for nazva in lyshyty:
+        try:
+            potribni.add(_pokhidne_imia(cytaty_json(os.path.join(CACHE, nazva, 'meta.json'))))
+        except (OSError, ValueError):
+            pass
+    ph = os.path.join(CACHE, 'pokhidne')
+    for x in (os.listdir(ph) if os.path.isdir(ph) else []):
+        p = os.path.join(ph, x)
+        if x in potribni or not os.path.isdir(p):
+            continue
+        try:
+            r = _rozmir(p)
+            shutil.rmtree(p)
+            vydaleno += 1
+            zvilneno += r
+        except OSError:
+            zaniati.append('pokhidne/' + x)
+    if not tykho and (vydaleno or zaniati):
+        log(f'Кеш смислового пошуку: прибрано {vydaleno} (старі комплекти й похідні файли), звільнено '
+            f'{zvilneno / 1e6:.0f} МБ' + (f'; лишено зайняті читачами: {", ".join(zaniati)}' if zaniati else '') + '.')
+    return vydaleno, zvilneno, zaniati
 
 
 def _poperednii(prychyna, pomylka):
     """Попередній активний комплект, якщо він цілий, — з попередженням; інакше зупинка."""
     try:
         a = cytaty_json(_aktyvnyi_shliakh())
-        d = os.path.join(CACHE, a['teg'])
+        d = os.path.join(CACHE, a.get('teka', a['teg']))
+        _trymaty(d)
         if komplekt_tsilyi(d, a['meta']):
             log(f'УВАГА: {prychyna}; працюю з попереднім комплектом {a["teg"]}.')
             return d, a['meta']

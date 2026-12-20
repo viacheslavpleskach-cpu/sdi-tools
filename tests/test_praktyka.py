@@ -34,7 +34,8 @@ audyt_kontrol_praktyky.py на пакеті аудиту.
 
 Клас AudytRaund3 (з 20.12.2026) — рецензія раунду 3, етапи R3-1 і R3-3 (Н1, Н2, № 3, Н7, Н9, Н12). Клас AudytRaund3Hudoc
 (з 20.12.2026) — етап R3-2: hudoc.py 0.10.0 — Н3 (резюме з префіксом) і Н6 (покоління індексу HUDOC з очищенням; читач
-в окремому процесі); на 0.9.0 падають усі 9, запускає й tests/testy.sh espl-hudoc.
+в окремому процесі); на 0.9.0 падають усі 9, запускає й tests/testy.sh espl-hudoc. Клас AudytRaund3Smysl (з 20.12.2026) —
+Н6 для smysl_poshuk.py 1.2.0 (та сама схема поколінь і очищення; на 1.1.1 падають усі 5).
 """
 import argparse
 import importlib.util
@@ -1155,6 +1156,135 @@ class AudytRaund3Hudoc(unittest.TestCase):
         self.assertTrue(zamknena.exists())
 
 
+class AudytRaund3Smysl(unittest.TestCase):
+    """Аудит практики, рецензія раунду 3, Н6 для smysl_poshuk.py 1.2.0 (виконано разом з етапом R3-2, «Можливості
+    покращення»): покоління комплектів, читач тримає свою теку, очищення до активного й одного попереднього (і похідного
+    кешу). Тест аудитора extra.py test_same_tag_switch, нові і контроль Н6с. На 1.1.1 падають усі 5. Потрібні numpy, bm25s, PyStemmer."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            kontrol._smysl_paket()
+        except Exception as e:  # noqa: BLE001
+            raise unittest.SkipTest(f"немає залежностей смислового пошуку: {e}")
+        cls.m = zavantazhyty("smysl_poshuk_r3s", "smysl_poshuk.py")
+
+    def setUp(self):
+        import pathlib, tempfile
+        self._t = tempfile.TemporaryDirectory()
+        self.addCleanup(self._t.cleanup)
+        self.t = pathlib.Path(self._t.name)
+        self.kesh = self.t / "kesh"
+        self.addCleanup(self._kinets_procesu)
+
+    def _kinets_procesu(self):
+        z = getattr(self.m, "_zamky", {})
+        for f in z.values():
+            f.close()
+        z.clear()
+
+    def _reliz(self, teg, teksty=None):
+        d = self.t / ("r-" + teg)
+        kontrol._smysl_reliz(self.m, str(d), teg=teg, teksty=teksty)
+        return d
+
+    def _aktyvuvaty(self, teg, teksty=None, z_pokhidnym=True):
+        """Один «процес»: indeks() з релізом teg (gh підмінено), за потреби — похідний кеш (Indeks), потім вихід."""
+        from unittest.mock import patch
+        g = kontrol._GhRelizy({teg: str(self._reliz(teg, teksty))}, teg)
+        d, meta, log = kontrol._smysl_vyklyk(self.m, g, self.kesh)
+        self.assertTrue(d, log)
+        if z_pokhidnym:
+            with patch.object(self.m, "CACHE", str(self.kesh)):
+                self.m.Indeks(d, meta)
+        self._kinets_procesu()
+        return d, log
+
+    def _teky(self):
+        import os
+        return sorted(x for x in os.listdir(self.kesh) if x.startswith(("gen-", "indeks-")))
+
+    def test_N6_toi_samyi_teg(self):
+        """extra.py test_same_tag_switch: переопублікований тег — нове покоління; збій перемикання aktyvnyi.json лишає
+        попередній комплект; повтор — новий; обидві теки цілі."""
+        import os, pathlib
+        from unittest.mock import patch
+        teg = "indeks-T1"
+        a, b = self._reliz(teg), self.t / "b"
+        kontrol._smysl_reliz(self.m, str(b), teg=teg, teksty=kontrol.SMYSL_TEKSTY[::-1])
+        g = kontrol._GhRelizy({teg: str(a)}, teg)
+        first, meta, log = kontrol._smysl_vyklyk(self.m, g, self.kesh)
+        self.assertTrue(first, log)
+        g.relizy[teg] = str(b)
+        move = os.replace
+
+        def crash(src, dst):
+            if pathlib.Path(dst).name == "aktyvnyi.json":
+                raise OSError("simulated")
+            move(src, dst)
+        with patch.object(os, "replace", crash):
+            second, other, log = kontrol._smysl_vyklyk(self.m, g, self.kesh)
+        self.assertEqual((first, meta), (second, other), log)
+        third, changed, log = kontrol._smysl_vyklyk(self.m, g, self.kesh)
+        self.assertNotEqual(first, third)
+        self.assertTrue(kontrol._sha_teky(first, meta) and kontrol._sha_teky(third, changed))
+
+    def test_N6_chotyry_vypusky(self):
+        """Чотири релізи: лишаються два комплекти (активний і попередній) і два набори похідного кешу; у журналі —
+        звільнене місце."""
+        import os
+        for i, teg in enumerate(["indeks-A", "indeks-B", "indeks-C", "indeks-D"]):
+            d, log = self._aktyvuvaty(teg, kontrol.SMYSL_TEKSTY[i:] + kontrol.SMYSL_TEKSTY[:i])
+            self.assertEqual(len(self._teky()), min(i + 1, 2), log)
+            self.assertEqual(len(os.listdir(self.kesh / "pokhidne")), min(i + 1, 2), log)
+        self.assertIn("звільнено", log)
+
+    def test_N6_chytach_trymaie(self):
+        """Читач в окремому процесі тримає теку першого комплекту: два наступні релізи її не видаляють; після виходу
+        читача — наступний реліз видаляє."""
+        import subprocess, time
+        d1, _ = self._aktyvuvaty("indeks-A", z_pokhidnym=False)
+        stop = self.t / "stop"
+        kod = ("import importlib.util,sys,os,time\n"
+               "s=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.module_from_spec(s);"
+               "s.loader.exec_module(m)\n"
+               "m._trymaty(sys.argv[2]);print('ok',flush=True)\n"
+               "while not os.path.exists(sys.argv[3]): time.sleep(0.05)\n")
+        pr = subprocess.Popen([sys.executable, "-I", "-c", kod, self.m.__file__, d1, str(stop)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(pr.stdout.readline().strip(), "ok")
+            for teg, n in (("indeks-B", 1), ("indeks-C", 2)):
+                _, log = self._aktyvuvaty(teg, kontrol.SMYSL_TEKSTY[n:] + kontrol.SMYSL_TEKSTY[:n], z_pokhidnym=False)
+            self.assertTrue(os.path.isdir(d1), log)
+            self.assertEqual(len(self._teky()), 3)
+            self.assertIn("зайняті читачами", log)
+        finally:
+            stop.touch()
+            pr.communicate(timeout=30)
+        self._aktyvuvaty("indeks-D", kontrol.SMYSL_TEKSTY[3:] + kontrol.SMYSL_TEKSTY[:3], z_pokhidnym=False)
+        self.assertFalse(os.path.isdir(d1))
+        self.assertEqual(len(self._teky()), 2)
+
+    def test_N6_kontrol(self):
+        symptom, vyvid = kontrol.pN6s(self.m)
+        self.assertFalse(symptom, vyvid)
+
+    def test_N6_teky_do_1_2_0(self):
+        """Теки за тегом до 1.2.0 (indeks-*) і залишки обірваних замін (*.novyi.<pid>) прибираються після активації,
+        крім одного попереднього завершеного."""
+        import json, os, shutil
+        for x, chas in (("indeks-STARYI1", 1000), ("indeks-STARYI2", 2000)):
+            p = self.kesh / x
+            p.mkdir(parents=True)
+            (p / "meta.json").write_text(json.dumps({"teg": x}), encoding="utf-8")
+            os.utime(p / "meta.json", (chas, chas))
+        (self.kesh / "indeks-STARYI2.novyi.123").mkdir()
+        self._aktyvuvaty("indeks-NOVYI", z_pokhidnym=False)
+        self.assertEqual(sorted(x for x in os.listdir(self.kesh) if x.startswith("indeks-")), ["indeks-STARYI2"])
+        self.assertEqual(len(self._teky()), 2)
+
+
 class KontrolSymptomiv(unittest.TestCase):
     """audyt_kontrol_praktyky.py: механіка, а не стан вад (стан — у AudytRaund1)."""
 
@@ -1173,7 +1303,7 @@ class KontrolSymptomiv(unittest.TestCase):
                                                  15, 16, "17б", "18б", "18в", 20, "21а", "21б", "21в", "21г", "36а", "36б",
                                                  22, "23а", "23б", "26б", "26в", "26г", "27б", 28, "29а", "29б", 31, "32а",
                                                  "32б", "33а", "33б", "34а", "34б", "9а", "9б", "9в", "32в", "32г",
-                                                 "Н1", "Н2", "Н7", "Н3", "Н6"])
+                                                 "Н1", "Н2", "Н7", "Н3", "Н6", "Н6с"])
         self.assertTrue(all(x["stan"] == "не перевірено" for x in rez))
         self.assertIsNone(l06)
 

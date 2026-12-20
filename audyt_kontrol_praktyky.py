@@ -5,6 +5,8 @@
 27б, 28, 29а, 29б, 31, 32а, 32б, 33а, 33б, 34а, 34б; критерії закриття раунду 2), спільні з tests/test_praktyka.py
 (клас AudytEtap4). Модулі: codices-indeks (codices.py, zbir.py), cjeu-cellar (cjeu.py, cellar/zbir.py, cellar/judex.py),
 cjeu-indeks/zbir.py (потрібен duckdb; без нього — «не перевірено»).
+Версія 1.7.0 (20.12.2026): перевірка Н6с — покоління комплектів smysl_poshuk.py 1.2.0 (той самий тег, збій
+перемикання, очищення), спільна з tests/test_praktyka.py (клас AudytRaund3Smysl).
 Версія 1.6.0 (20.12.2026): раунд 3, етап R3-2 — перевірки Н3 (резюме «Резюме» / «Legal summary» перед
 «[Ukrainian Translation]») і Н6 (покоління індексу HUDOC: збій перемикання, читач, очищення до активного й одного
 попереднього), спільні з tests/test_praktyka.py (клас AudytRaund3Hudoc).
@@ -74,7 +76,7 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 sys.dont_write_bytecode = True   # код пакета імпортується: __pycache__ не має з'явитися в теці пакета й архіві
 
 MODULI = {
@@ -1489,6 +1491,44 @@ def pN6(m):
     return bool(vady), vady or "збої не змінюють активного; лишається 2 покоління"
 
 
+def pN6s(m):
+    """Н6 для smysl_poshuk: переопублікований тег — нове покоління, збій перемикання aktyvnyi.json лишає попередній
+    цілий комплект; після чотирьох релізів лишаються два комплекти."""
+    vady = []
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        kesh = t / "kesh"
+        teg = "indeks-T1"
+        _smysl_reliz(m, str(t / "a"), teg=teg)
+        _smysl_reliz(m, str(t / "b"), teg=teg, teksty=SMYSL_TEKSTY[::-1])
+        g = _GhRelizy({teg: str(t / "a")}, teg)
+        first, meta, log = _smysl_vyklyk(m, g, kesh)
+        if not first:
+            return True, f"перший комплект не активовано: {log[-300:]}"
+        g.relizy[teg] = str(t / "b")
+        orig = os.replace
+
+        def crash(a, b):
+            if os.path.basename(b) == "aktyvnyi.json":
+                raise OSError("імітація збою")
+            orig(a, b)
+        with patch.object(os, "replace", crash):
+            second, other, log = _smysl_vyklyk(m, g, kesh)
+        if (second, other) != (first, meta) or not _sha_teky(first, meta):
+            vady.append(f"збій перемикання: попередній комплект не цілий або не активний ({log[-200:]})")
+        for i, x in enumerate(["indeks-B", "indeks-C", "indeks-D"], 1):
+            _smysl_reliz(m, str(t / x), teg=x, teksty=SMYSL_TEKSTY[i:] + SMYSL_TEKSTY[:i])
+            g = _GhRelizy({x: str(t / x)}, x)
+            _smysl_vyklyk(m, g, kesh)
+            for f in getattr(m, "_zamky", {}).values():
+                f.close()
+            getattr(m, "_zamky", {}).clear()
+        teky = [x.name for x in kesh.iterdir() if x.is_dir() and x.name != "pokhidne"]
+        if len(teky) != 2:
+            vady.append(f"після релізів лишилося комплектів {len(teky)} (очікувано 2): {sorted(teky)}")
+    return bool(vady), vady or "той самий тег і збій перемикання — правильно; лишається 2 комплекти"
+
+
 PEREVIRKY = [
     (3, "praktyka_poshuk", "номери пунктів «2.1.» і «3.Текст»", p03),
     (10, "lpd", "друге рішення позиції за --sprava", p10),
@@ -1544,6 +1584,7 @@ PEREVIRKY = [
     ("Н7", "smysl", "--porivniaty: пропущений чи зайвий запис, NaN, штраф", pN7),
     ("Н3", "hudoc", "резюме з префіксом перед «[Ukrainian Translation]»", pN3),
     ("Н6", "hudoc", "покоління індексу HUDOC: збій перемикання, очищення", pN6),
+    ("Н6с", "smysl", "покоління комплектів смислового пошуку: той самий тег, збій, очищення", pN6s),
 ]
 
 
