@@ -53,6 +53,22 @@ class DviStadii(unittest.TestCase):
         self.assertEqual(st["vidkhyleno"], ["п. 3"])
         self.assertEqual(st["etap"]["п. 3"], "після розгляду")
 
+    def test_pozytsiia_suddi_ne_vysnovok_orhanu(self):
+        t = VIDKR + (" Суддя у поясненнях вважає, що в її діях відсутній склад дисциплінарного проступку, передбаченого пунктом 3" + Z)
+        st = UD.kvalifikatsiia_stadii_povna(t)
+        self.assertEqual((st["vidkryttia"], st["vidkhyleno"]), (["п. 3"], []))
+        t = VIDKR + (" Скаржник стверджує, що суддя не вчинив проступку, передбаченого пунктом 4" + Z)
+        st = UD.kvalifikatsiia_stadii_povna(t)
+        self.assertEqual(st["vidkhyleno"], [])            # чужа позиція — не висновок органу (KV_CHUZH чи KV_POZYTSIIA)
+
+    def test_okhopliuietsia_inshym_punktom(self):
+        t = ("Палата відкрила дисциплінарну справу за ознаками проступків, передбачених підпунктом «а» пункту 1 та пунктом 4" + Z
+             + " Водночас Палата не вбачає підстав для кваліфікації дій судді за підпунктом «а» пункту 1 частини першої статті 106 "
+             "Закону України «Про судоустрій і статус суддів», оскільки допущені порушення охоплюються пунктом 4 частини першої "
+             "статті 106 Закону України «Про судоустрій і статус суддів».")
+        st = UD.kvalifikatsiia_stadii_povna(t)
+        self.assertEqual(st["vidkhyleno"], ["п. 1 «а»"])
+
 
 class PoliaSaitu(unittest.TestCase):
     def test_kvnr_kvnv_kvnn(self):
