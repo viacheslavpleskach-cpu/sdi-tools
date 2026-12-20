@@ -22,12 +22,12 @@
 | Тека / файл | Що там |
 |---|---|
 | `01_Інструкція_проєкту_витяг.md` | «технічне завдання»: джерела, дозволи, заборона обхідних шляхів, правила цитування |
-| `02_skil/edrsr-court-decisions/` | `SKILL.md` (скіл 6.5.0), `reference/chastyna2.md` (рух справи, протоколи, засідання), `reference/dzherela.md`, `reference/kody.md`, `CHANGELOG.md`, `scripts/edrsr.py` (4.2.0), `plugin.json` |
+| `02_skil/edrsr-court-decisions/` | `SKILL.md`, `reference/chastyna2.md` (рух справи, протоколи, засідання), `reference/dzherela.md`, `reference/kody.md`, `CHANGELOG.md`, `scripts/edrsr.py`, `plugin.json` (версії — у шапці завдання) |
 | `03_kod/edrsr-tool/` | збирач індексу `edrsr_indeks.py`, збирач покажчика ЄРДР `erdr_indeks.py`, офлайн-тести, процеси Actions (тести, версія плагіна), README; `skil/pered_push.py` — перевірка перед push |
 | `03_kod/edrsr-indeks/` | процеси збірки індексу (`zbirka.yml`) і покажчика ЄРДР (`erdr.yml`), README, поточні `meta.json` і `erdr_meta.json` (опис релізів, sha256) |
-| `03_kod/sdi-tools/` | `protokoly_poshuk.py`, `protokoly_portal.py`, `protokoly_indeks.py`, `stan_poshuk.py`, `stan_indeks.py`, `stan_backfill.py`, `spisok_poshuk.py`, `potochni_dani.py`, `datagov.py`, `stroky_porivniannia.py`, `ukhvaly_stan_sprav.py`, `praktyka_obshuk.py`, `suddi_poshuk.py`, `kartka.py`, `bezpechne_rozpakuvannia.py`, `get.sh`, README і CHANGELOG плагіна sdi-tools (1.48.2), тести |
+| `03_kod/sdi-tools/` | `protokoly_poshuk.py`, `protokoly_portal.py`, `protokoly_indeks.py`, `stan_poshuk.py`, `stan_indeks.py`, `stan_backfill.py`, `spisok_poshuk.py`, `potochni_dani.py`, `datagov.py`, `stroky_porivniannia.py`, `ukhvaly_stan_sprav.py`, `praktyka_obshuk.py`, `suddi_poshuk.py`, `kartka.py`, `bezpechne_rozpakuvannia.py`, `get.sh`, README і CHANGELOG плагіна sdi-tools, тести |
 | `04_dokumenty/` | робочі документи проєкту повністю: «Довідник_відкритих_даних_судів», план доопрацювання скіла із замірами, пілот ЄРДР, «Каталог_джерел», модулі висновку «рух справи» і «строки», план джерел і `datagov.py` |
-| `05_kontrolni_zapusky/` | контрольні запуски: `*.log` (команда, вивід, код виходу, час), результати `.tsv/.xlsx/.pdf`, `*.pidsumok.json`, `*.dzherela.txt`; тексти 32 рішень (`K6_teksty/`) |
+| `05_kontrolni_zapusky/` | контрольні запуски: `*.log` (команда, вивід, код виходу, час), результати `.tsv/.xlsx/.pdf`, `*.pidsumok.json`, `*.dzherela.txt`; тексти 32 рішень (`K6_teksty/`); `zapusky.json` — параметри, час запуску в секундах окремо від сторінок PDF; `karta_shliakhiv.md` — шляхи з команд і підсумків, яких у пакеті немає під тим самим іменем, з відповідником чи причиною |
 
 `edrsr_vybirka.py` у sdi-tools — байт у байт той самий `edrsr.py`, тому окремо не доданий.
 

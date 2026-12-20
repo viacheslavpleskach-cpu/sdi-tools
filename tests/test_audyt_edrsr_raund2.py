@@ -59,8 +59,9 @@ class Audyt01StanSprav(unittest.TestCase):
                                judgment_form="Ухвала", category_name="Цивільні", judge=self.SUDDIA)])
         allc = pd.DataFrame([dict(judge=self.SUDDIA, cause_num="757/1/25", adjudication_date="2025-01-01")]
                             + [dict(judge=j, cause_num="757/1/25", adjudication_date=d) for j, d in inshi])
-        k.to_pickle(os.path.join(t, "k.pkl")); allc.to_pickle(os.path.join(t, "a.pkl"))
-        argv = [os.path.join(t, "k.pkl"), os.path.join(t, "a.pkl"), self.SUDDIA, os.path.join(t, "c.pkl"), end]
+        # ukhvaly_stan_sprav.py 1.4.0 (аудит № 30): обмін — TSV, не pickle
+        k.to_csv(os.path.join(t, "k.tsv"), sep="\t", index=False); allc.to_csv(os.path.join(t, "a.tsv"), sep="\t", index=False)
+        argv = [os.path.join(t, "k.tsv"), os.path.join(t, "a.tsv"), self.SUDDIA, os.path.join(t, "c.tsv"), end]
         if protokoly:
             p = os.path.join(t, "pr.tsv")
             with open(p, "w", encoding="utf-8", newline="") as fh:
@@ -70,7 +71,7 @@ class Audyt01StanSprav(unittest.TestCase):
             argv += ["--protokoly", p]
         with contextlib.redirect_stdout(io.StringIO()):
             self.U.run_cases(argv)
-        return pd.read_pickle(os.path.join(t, "c.pkl")).iloc[0]
+        return pd.read_csv(os.path.join(t, "c.tsv"), sep="\t").iloc[0]
 
     def test_akt_pislia_end_ne_zminiuie_stanu(self):
         # сценарій аудитора: відкриття 01.01.2025, документ іншого судді 01.03, стан на 31.01
@@ -92,7 +93,7 @@ class Audyt01StanSprav(unittest.TestCase):
         self.assertTrue(bool(r.left))
         self.assertEqual(r.stan, "передана")
         self.assertIn("2025-01-15", r.pidstava)
-        self.assertEqual(str(r.zriz.date()), "2025-01-31")
+        self.assertEqual(str(r.zriz)[:10], "2025-01-31")
 
     def test_toi_samyi_suddia_v_inshomu_zapysi(self):
         r = self.zapusk([("Вовк Сергій Володимирович", "2025-01-20")])

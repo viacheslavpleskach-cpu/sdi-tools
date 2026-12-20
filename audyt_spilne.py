@@ -14,6 +14,9 @@
         вилучаються з текстових результатів запусків (TSV/CSV — значення колонок учасників, JSON — ті самі ключі,
         журнали й інший текст — рядки «Учасники…», «дата народження …», «… р.н.»). Значення не друкуються й не
         зберігаються; двійкові файли (xlsx, pdf, parquet) не переглядаються — їх перелічує другий елемент результату.
+        1.2 (20.12.2026; аудит ЄДРСР № 28, залишок — вкладені файли): XLSX знеособлюються так само (колонки учасників
+        за заголовком, зокрема «Учасники», «Учасники справи», «Сторони»; дати народження в будь-якій комірці), а в
+        перелік неперевірених потрапляють лише ті, яких не вдалося відкрити (і PDF, parquet, архіви).
 """
 import csv
 import io
@@ -23,7 +26,7 @@ import pathlib
 import re
 import zipfile
 
-VERSIIA = "1.1"
+VERSIIA = "1.2"
 VLASNYK_NOREPLY = "viacheslavpleskach-cpu@users.noreply.github.com"
 POZNACHKA_ADRESY = "<noreply-адреса власника на GitHub>"
 DOZVOLENI_ADRESY = {VLASNYK_NOREPLY, "noreply@anthropic.com", "41898282+github-actions[bot]@users.noreply.github.com"}
@@ -136,6 +139,39 @@ def _json(o):
     return o, n
 
 
+ZAHOLOVKY_UCHASNYKIV = {"учасники", "учасники справи", "сторони", "сторони справи", "учасники (протокол)"}
+
+
+def _xlsx(f):
+    """1.2: XLSX на місці — колонки учасників (заголовок у першому рядку аркуша) і дати народження в комірках.
+    → кількість замін або None, якщо файл не відкрився."""
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(f)
+    except Exception:  # noqa: BLE001 — немає openpyxl чи файл пошкоджено: лишається в переліку неперевірених
+        return None
+    n = 0
+    for ws in wb.worksheets:
+        idx = set()
+        for c in next(ws.iter_rows(min_row=1, max_row=1), ()):
+            h = str(c.value or "").strip().lower()
+            if h in KOLONKY_UCHASNYKIV or h in ZAHOLOVKY_UCHASNYKIV:
+                idx.add(c.column)
+        for row in ws.iter_rows(min_row=2):
+            for c in row:
+                if not isinstance(c.value, str) or not c.value.strip():
+                    continue
+                if c.column in idx:
+                    c.value, n = VYLUCHENO, n + 1
+                    continue
+                v2, k = DATA_NAR.subn("[вилучено: дата народження]", c.value)
+                if k:
+                    c.value, n = v2, n + k
+    if n:
+        wb.save(f)
+    return n
+
+
 def zneosobyty(T):
     """Знеособити текстові файли теки T на місці → (змінені [(відносний шлях, замін)], двійкові [відносні шляхи])."""
     T = pathlib.Path(T)
@@ -143,6 +179,13 @@ def zneosobyty(T):
     for f in sorted(x for x in T.rglob("*") if x.is_file()):
         rel = f.relative_to(T).as_posix()
         suf = f.suffix.lower()
+        if suf == ".xlsx":
+            k = _xlsx(f)
+            if k is None:
+                dviikovi.append(rel)
+            elif k:
+                zminy.append((rel, k))
+            continue
         if suf in DVIIKOVI_PEREVIRYTY:
             dviikovi.append(rel)
             continue

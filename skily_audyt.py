@@ -9,7 +9,12 @@
 завдання аудитору — шаблони skily_audyt_edrsr.md і skily_audyt_praktyka.md, витяг з інструкції проєкту —
 skily_audyt_instruktsiia_proektu.md. 1.3 (20.12.2026; № 218 реєстру пропозицій): повний командний рядок, тека, час і
 стан індексу скрипта (дата збирання, суми з meta.json кешу; опис — ключ indeksy конфігу) кожного контрольного запуску —
-у шапці <id>.log, у 05_kontrolni_zapusky/zapusky.json і в колонці «Індекс» таблиці (команда — без обрізання). Схожий скрипт для ресурсу «Judex» — judex_audyt.py.
+у шапці <id>.log, у 05_kontrolni_zapusky/zapusky.json і в колонці «Індекс» таблиці (команда — без обрізання). 1.4 (20.12.2026;
+незалежний аудит ЄДРСР № 32): карта шляхів 05_kontrolni_zapusky/karta_shliakhiv.md і .json — кожен шлях із команд запусків
+і з *.pidsumok.json, якого немає в пакеті під тим самим іменем, з відповідником у пакеті чи причиною (виключено, розмір,
+знеособлено, немає); у zapusky.json і таблиці окремо час запуску в секундах і кількість сторінок PDF / документів (раніше
+«99 с.» у підсумку можна було прочитати як тривалість); межі даних запуску (рядки «Індекс охоплює», «Межі», «НЕ
+підтверджено») — окремою колонкою з виводу, а не з опису запуску. Схожий скрипт для ресурсу «Judex» — judex_audyt.py.
 
 Запуск (з будь-якої теки, окрім теки скрипта; спершу — скіл «sdi-tools», get.sh):
   python3 -I <sdi-tools>/skily_audyt.py zibraty --tema edrsr|praktyka|vsi --out /home/claude/audyt \
@@ -61,7 +66,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty  # noqa: E402,F401
-VERSIIA = "1.3"
+VERSIIA = "1.4"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -247,9 +252,10 @@ def vykonaty(z, K, slovnyk, env0):
             kod = kod or 124
     sek = round(time.time() - t0, 1)
     indeksy = stan_indeksiv(pidstavyty(z["cmd"][0], slovnyk), env)
+    vyvid = "\n".join(x for x in log if x)
     par = {"id": z["id"], "shablon": " ".join(z["cmd"]), "komanda": komandy[0], "dali": komandy[1:],
            "teka": str(K), "env_zapusku": z.get("env", {}), "pochatok": pochatok, "sekund": sek, "kod": kod,
-           "indeksy": indeksy, "skily_audyt": VERSIIA}
+           "indeksy": indeksy, "skily_audyt": VERSIIA, **pokaznyky_vyvodu(vyvid)}
     shapka = [f"# запуск {z['id']} (skily_audyt.py {VERSIIA}): {pochatok} UTC",
               "# тека запуску: " + str(K)]
     shapka += [f"# команда: {k}" for k in komandy]
@@ -269,19 +275,110 @@ def vykonaty(z, K, slovnyk, env0):
     return kod, sek, pidsumok("\n".join(log[1:]), z.get("rezultat")), dict(z, _parametry=par)
 
 
+MEZHI_RX = re.compile(r'(Індекс охоплює[^\n]*|Покажчик охоплює[^\n]*|МЕЖІ ПЕРЕВІРКИ[^\n]*|НЕ підтверджено[^\n]*|'
+                      r'не підтверджено[^\n]*|Межа даних[^\n]*)')
+
+
+def pokaznyky_vyvodu(vyvid):
+    """1.4 (№ 32): з виводу запуску — окремо сторінки PDF і документи (не плутати з секундами) та рядки про межі даних."""
+    p = {}
+    m = re.findall(r'PDF:\s*(\d+)\s*документ\w*,\s*(\d+)\s*сторін', vyvid)
+    if m:
+        p["dokumentiv_pdf"], p["storinok_pdf"] = int(m[-1][0]), int(m[-1][1])
+    m = re.findall(r'(?:Відібрано|Знайдено|Готово:)\s*(\d+)', vyvid)
+    if m:
+        p["zapysiv"] = int(m[-1])
+    mezhi = []
+    for r in MEZHI_RX.findall(vyvid):
+        r = r.strip()[:200]
+        if r not in mezhi:
+            mezhi.append(r)
+    if mezhi:
+        p["mezhi_danykh"] = mezhi[:6]
+    return p
+
+
+def karta_shliakhiv(K, rezultaty, prychyny):
+    """1.4 (№ 32): карта шляхів пакета. Шляхи з команд запусків (значення --out, --dir, --in, --xlsx, --pdf, --tsv,
+    --pidsumok) і рядкові значення *.pidsumok.json, схожі на файл чи теку запуску; для кожного, якого в пакеті немає під
+    тим самим іменем, — відповідник (те саме ім'я в іншому місці пакета) або причина. prychyny: {шаблон: причина}."""
+    kliuchi = {"--out", "--dir", "--in", "--xlsx", "--pdf", "--tsv", "--pidsumok", "--zvit-dir", "--vyvid"}
+    shliakhy = {}
+    for z, kod, _sek, _pid in rezultaty:
+        if kod is None:
+            continue
+        for c in [z["cmd"]] + z.get("dali", []):
+            for i, x in enumerate(c[:-1]):
+                if x in kliuchi and not c[i + 1].startswith("{"):
+                    shliakhy.setdefault(c[i + 1], set()).add(f"{z['id']}: команда {x}")
+    for f in K.glob("*.pidsumok.json"):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        def obiikh(v):
+            if isinstance(v, dict):
+                for w in v.values():
+                    yield from obiikh(w)
+            elif isinstance(v, list):
+                for w in v:
+                    yield from obiikh(w)
+            elif isinstance(v, str) and len(v) < 300 and re.fullmatch(r'[\w./\\:~-]+', v) and re.search(r'[./]', v) \
+                    and not v.startswith(("http", "1", "2")) and re.search(r'\.(tsv|xlsx|pdf|json|txt|log)$|_teksty|_texts|/$', v):
+                yield v
+        for v in obiikh(d):
+            shliakhy.setdefault(v, set()).add(f"{f.name}")
+    vsi = {p.relative_to(K).as_posix(): p for p in K.rglob("*")}
+    za_imenem = {}
+    for rel in vsi:
+        za_imenem.setdefault(pathlib.PurePosixPath(rel).name, []).append(rel)
+    karta = []
+    for sh, dzherela in sorted(shliakhy.items()):
+        rel = sh.replace("\\", "/")
+        if rel.startswith(str(K)):
+            rel = os.path.relpath(rel, K).replace(os.sep, "/")
+        rel = rel.lstrip("./") if not rel.startswith("../") else rel
+        if rel in vsi:
+            continue
+        imia = pathlib.PurePosixPath(rel).name
+        vidp = za_imenem.get(imia, [])
+        prychyna = next((pr for shab, pr in prychyny.items() if fnmatch.fnmatch(rel, shab) or fnmatch.fnmatch(rel + "/*", shab)), "")
+        karta.append({"shliakh": sh, "zhadano": sorted(dzherela), "u_paketi": vidp[0] if vidp else "",
+                      "prychyna": prychyna or ("інше місце в пакеті" if vidp else "немає в пакеті (не створено запуском або прибрано)")})
+    (K / "karta_shliakhiv.json").write_text(json.dumps(karta, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    md = ["# Карта шляхів контрольних запусків", "",
+          f"skily_audyt.py {VERSIIA}. Шляхи з команд запусків і з *.pidsumok.json, яких у пакеті немає під тим самим іменем. "
+          "Решта шляхів збігається з пакетом.", ""]
+    if karta:
+        md += ["| Шлях у команді чи підсумку | Де згадано | У пакеті | Причина |", "|---|---|---|---|"]
+        md += [f"| `{k['shliakh']}` | {'; '.join(k['zhadano'])} | {('`' + k['u_paketi'] + '`') if k['u_paketi'] else '—'} | {k['prychyna']} |"
+               for k in karta]
+    else:
+        md.append("Розбіжностей немає: усі згадані шляхи є в пакеті під тими самими іменами.")
+    (K / "karta_shliakhiv.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    return karta
+
+
 def tablytsia(rezultaty):
     """Команда — повністю (до 1.3 обрізалася на 110 знаках), індекс — дата збирання локального індексу скрипта
     після запуску; точні параметри — 05_kontrolni_zapusky/zapusky.json і шапка <id>.log (№ 218)."""
-    r = ["| № | Що | Команда | Індекс | Результат (код, час, підсумок) | Що варто перевірити |",
-         "|---|---|---|---|---|---|"]
+    r = ["| № | Що | Команда | Індекс | Код | Час запуску, с | Записів / сторінок PDF | Межі даних (з виводу) | Підсумок | Що варто перевірити |",
+         "|---|---|---|---|---|---|---|---|---|---|"]
     for z, kod, sek, pid in rezultaty:
         cmd = " ".join(z["cmd"][1:])
         dzherelo = pathlib.Path(z["cmd"][0].replace("{EDRSR}", "edrsr.py")).name
         if z.get("dali"):
             cmd += " (далі: " + "; ".join(" ".join(c[1:]) for c in z["dali"]) + ")"
-        res = "не запускалося" if kod is None else f"код {kod}, {sek} с; {pid}"
-        ind = _indeks_korotko((z.get("_parametry") or {}).get("indeksy")) or "—"
-        r.append(f"| {z['id']} | {z['opys']} | `{dzherelo} {cmd}` | {ind} | {res.replace('|', '/')} | {z['pereviryty']} |")
+        par = z.get("_parametry") or {}
+        ind = _indeks_korotko(par.get("indeksy")) or "—"
+        if kod is None:
+            r.append(f"| {z['id']} | {z['opys']} | `{dzherelo} {cmd}` | {ind} | — | — | — | — | не запускалося | {z['pereviryty']} |")
+            continue
+        kilk = "; ".join(x for x in [f"записів {par['zapysiv']}" if "zapysiv" in par else "",
+                                     f"PDF: {par['dokumentiv_pdf']} док., {par['storinok_pdf']} стор." if "storinok_pdf" in par else ""] if x) or "—"
+        mezhi = "; ".join(par.get("mezhi_danykh", [])) or "—"
+        r.append(f"| {z['id']} | {z['opys']} | `{dzherelo} {cmd}` | {ind} | {kod} | {sek} | {kilk} | {mezhi.replace('|', '/')} | "
+                 f"{pid.replace('|', '/')} | {z['pereviryty']} |")
     return "\n".join(r)
 
 
@@ -486,6 +583,9 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
         for d in sorted((x for x in K.rglob("*") if x.is_dir()), reverse=True):
             if not any(d.iterdir()):
                 d.rmdir()
+        prychyny = {v: "виключено з пакета (vykliuchyty конфігу)" for v in vykl}
+        karta = karta_shliakhiv(K, rezultaty, prychyny)
+        print(f"  карта шляхів: розбіжностей {len(karta)} — 05_kontrolni_zapusky/karta_shliakhiv.md")
     # 4а. контроль відомих симптомів на коді пакета (без мережі; і з --bez-zapuskiv)
     kontrol_md = ""
     if t.get("kontrol"):

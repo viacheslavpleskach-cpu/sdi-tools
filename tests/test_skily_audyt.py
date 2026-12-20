@@ -83,7 +83,8 @@ class TestZapusky(unittest.TestCase):
         z = {"id": "K1", "opys": "справа", "cmd": ["/a/edrsr.py", "meta", "--case", "1|2"], "pereviryty": "повнота"}
         t = S.tablytsia([(z, 0, 3.2, "Відібрано 32 | x")])
         self.assertIn("| K1 | справа | `edrsr.py meta --case 1|2`", t)
-        self.assertIn("код 0, 3.2 с; Відібрано 32 / x", t)
+        self.assertIn("| 0 | 3.2 |", t)                 # 1.4 (№ 32): код і час — окремими колонками
+        self.assertIn("Відібрано 32 / x", t)
         self.assertIn("не запускалося", S.tablytsia([(z, None, None, None)]))
 
 
@@ -133,6 +134,37 @@ class TestParametryZapuskiv(unittest.TestCase):
         t = S.tablytsia([(rez[3] if len(rez) > 3 else self.z, rez[0], rez[1], rez[2])])
         self.assertIn("--vyvid P02_espl_meta.tsv`", t)
         self.assertIn("HUDOC від 14.12.2026", t)
+
+
+class TestKartaISekundy32(unittest.TestCase):
+    """Незалежний аудит ЄДРСР № 32 (skily_audyt.py 1.4): карта шляхів пакета; час запуску окремо від сторінок PDF."""
+
+    def test_storinky_okremo_vid_sekund(self):
+        p = S.pokaznyky_vyvodu("Відібрано 32 документи\nPDF: 32 документів, 99 сторінок → K6_rishennia.pdf\n"
+                               "Індекс охоплює 01.01.2023–30.11.2026")
+        self.assertEqual((p["dokumentiv_pdf"], p["storinok_pdf"]), (32, 99))
+        self.assertIn("Індекс охоплює 01.01.2023–30.11.2026", p["mezhi_danykh"])
+        z = {"id": "K6", "opys": "тексти", "cmd": ["/a/edrsr.py", "texts"], "pereviryty": "—", "_parametry": dict(p, sekund=5.0)}
+        t = S.tablytsia([(z, 0, 5.0, "PDF: 32 документів, 99 сторінок")])
+        self.assertIn("| 0 | 5.0 |", t)
+        self.assertIn("PDF: 32 док., 99 стор.", t)
+
+    def test_karta_shliakhiv(self):
+        with tempfile.TemporaryDirectory() as d:
+            K = pathlib.Path(d)
+            (K / "K6_teksty").mkdir()
+            (K / "K6_teksty" / "_manifest.json").write_text("{}")
+            (K / "K1_sprava.tsv").write_text("doc_id\n1\n")
+            (K / "K1_sprava.tsv.pidsumok.json").write_text(json.dumps(
+                {"teksty": {"manifest": "K6_texts/_manifest.json"}, "vyhid": "K1_sprava.tsv"}))
+            z = {"id": "K6", "cmd": ["{EDRSR}", "texts", "--in", "K1_sprava.tsv", "--dir", "K6_teksty"],
+                 "dali": [["{EDRSR}", "report", "--pdf", "K6_rishennia.pdf"]]}
+            karta = S.karta_shliakhiv(K, [(z, 0, 1.0, "")], {"*.pdf": "виключено з пакета (розмір)"})
+            za = {k["shliakh"]: k for k in karta}
+            self.assertEqual(za["K6_texts/_manifest.json"]["u_paketi"], "K6_teksty/_manifest.json")
+            self.assertEqual(za["K6_rishennia.pdf"]["prychyna"], "виключено з пакета (розмір)")
+            self.assertNotIn("K1_sprava.tsv", za)
+            self.assertTrue((K / "karta_shliakhiv.md").is_file())
 
 
 class TestOdnymFailom(unittest.TestCase):

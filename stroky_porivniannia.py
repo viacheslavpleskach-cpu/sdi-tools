@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""stroky_porivniannia.py 1.0 — строки розгляду справ судді порівняно з іншими суддями того самого суду
+"""stroky_porivniannia.py 1.1 — строки розгляду справ судді порівняно з іншими суддями того самого суду
 за відкритими даними ЄДРСР і протоколами автоматизованого розподілу (В'ячеслав Плескач, 18.12.2026).
 
 Для дисциплінарних справ про тривалий розгляд (п. 2 ч. 1 ст. 106 Закону «Про судоустрій і статус суддів»): чи
 затягування у справі скаржника — особливість саме цієї справи, звичайна практика судді чи стан усього суду.
 Результат — реєстр Excel, який читач перевіряє сам: кожна справа має посилання на ухвалу про відкриття і на
 рішення в ЄДРСР, а аркуші «Порівняння», «За_роками» і підсумки судді рахуються формулами з реєстру.
+
+Зміни 1.1 (20.12.2026, незалежний аудит ЄДРСР № 27): підсумкова ухвала — у резолютивній частині (раніше — лише в
+останніх двох третинах тексту); справа, у якій після відкриття є ухвала без тексту, — «стан не встановлено», а не
+незавершена; поновлення провадження після закриття чи повернення — окремий стан (раніше справа вважалася завершеною);
+pidsumok.json — nezaversheni_usi, nezaversheni_suddi.stan_ne_vstanovleno і .ponovleno, попередження.
 
 Два кроки (обидва — з робочої теки, не з теки sdi-tools):
 
@@ -38,7 +43,9 @@
     vsi — усі справи; --tekst REGEX — власна ознака за текстом ухвали про відкриття і рішення;
   * у порівняння входять справи, що надійшли не раніше --nadkhodzhennia-vid (типово — --vid);
   * незавершені на --do — справи, де до цієї дати є ухвала про відкриття, але немає рішення по суті й підсумкової
-    ухвали (закриття, без розгляду, повернення, передача за підсудністю, відмова у відкритті); суддя — доповідач
+    ухвали (закриття, без розгляду, повернення, передача за підсудністю, відмова у відкритті; шукається в резолютивній
+    частині); якщо тексту якоїсь ухвали після відкриття немає — «стан не встановлено» (до незавершених не
+    зараховується, ID — у колонці «Підстава»); поновлення після підсумкової ухвали — окремий стан; суддя — доповідач
     останнього документа до дати; якщо є кеш індексу «Стан розгляду справ» (stan_poshuk.py spysok --sud …) і
     задано --sud-nazva, кожна справа звіряється з ним (колонка «Підтверджено стан розгляду»);
   * навантаження — документи і рішення по суті кожного судді за видами судочинства в межах --vid … --do, на
@@ -53,7 +60,7 @@
 import argparse, datetime as dt, glob, json, os, re, subprocess, sys
 
 TUT = os.path.dirname(os.path.abspath(__file__))
-VERSIIA = '1.0'
+VERSIIA = '1.1'
 MON = {'січня': 1, 'лютого': 2, 'березня': 3, 'квітня': 4, 'травня': 5, 'червня': 6, 'липня': 7, 'серпня': 8,
        'вересня': 9, 'жовтня': 10, 'листопада': 11, 'грудня': 12}
 D1 = r'(\d{1,2})\s+(' + '|'.join(MON) + r')\s+(\d{4})'
@@ -66,9 +73,76 @@ OPEN_RES = re.compile(r'(?:прийняти\s+(?:позовну\s+заяву\s+)
 A286 = re.compile(r'(?:ст\.?|статт\w*|ч\.\s*\d+\s*ст\.?)\s*(?:[\d\s,–\-ч.та і]*?)\b286\b|\b286\s*(?:КАС|Кодексу\s+адміністративного)', re.I)
 SUBJ286 = re.compile(r'постанов\w*\s+(?:\S+\s+){0,6}?(?:про\s+(?:притягнення|накладення\s+адміністративного\s+стягнення|адміністративне\s+правопорушення)|у\s+справі\s+про\s+адміністративне\s+правопорушення)'
                      r'|притягнення\s+до\s+адміністративної\s+відповідальності|закрит\w*\s+(?:\S+\s+){0,3}справ\w*\s+про\s+адміністративне\s+правопорушення', re.I)
-FINRE = re.compile(r'(?:закрити\s+провадження|залишити\s+(?:позовну\s+заяву|позов|адміністративний\s+позов)\s+без\s+розгляду'
+FINRE = re.compile(r'(?:закрити\s+провадження|провадження\s+(?:у\s+(?:\S+\s+)?справі\s+)?(?:№\s*\S+\s+)?закрити|залишити\s+(?:позовну\s+заяву|позов|адміністративний\s+позов)\s+без\s+розгляду'
                    r'|повернути\s+(?:позовну\s+заяву|позивач|позов|адміністративний)|відмовити\s+у\s+відкритті'
                    r'|передати\s+(?:справу|адміністративну\s+справу|цивільну\s+справу|матеріали|позовну)[^.]{0,160}?(?:підсудн|юрисдикц|окружного|районного|міськрайонного|міського))', re.I)
+
+
+RENEW = re.compile(r'поновити\s+(?:провадження|розгляд)|провадження\s+(?:у\s+справі\s+)?поновити|відновити\s+провадження'
+                   r'|скасувати\s+ухвал\w*[^.]{0,200}?(?:закритт|поверненн|залишенн\w*\s+без\s+розгляду)', re.I)
+REZ = re.compile(r'У\s*Х\s*В\s*А\s*Л\s*И\s*(?:В|Л\s*А)|П\s*О\s*С\s*Т\s*А\s*Н\s*О\s*В\s*И\s*(?:В|Л\s*А)|В\s*И\s*Р\s*І\s*Ш\s*И\s*В')
+MIN_TEKST = 300   # коротший текст — непридатний для висновку про зміст ухвали (як у edrsr.py)
+
+
+def rezoliutyvna(t):
+    """Резолютивна частина — після останнього «УХВАЛИВ / ПОСТАНОВИВ / ВИРІШИВ»; якщо його немає — останні дві третини
+    (як до 1.1). 1.1 (аудит № 27): підсумкову ухвалу шукають у резолютивній частині, а не лише в останніх двох третинах
+    (у короткій ухвалі з довгим роз'ясненням порядку оскарження вона стоїть у першій третині)."""
+    m = None
+    for m in REZ.finditer(t):
+        pass
+    return t[m.end():] if m else t[len(t) // 3:]
+
+
+def is_fin(t):
+    return bool(t) and bool(FINRE.search(rezoliutyvna(t)))
+
+
+def is_renew(t):
+    return bool(t) and bool(RENEW.search(rezoliutyvna(t)))
+
+
+def stan_nezavershenoi(docs, do, txt):
+    """Стан справи з відкритим провадженням на дату do за документами ЄДРСР одного суду (1.1, аудит ЄДРСР № 27).
+
+    docs — документи справи: dict із doc_id, adj (date), judgment_code, category_code; txt(doc_id) → текст або None.
+    → None — справу на do вирішено по суті, підсумкову ухвалу ухвалено без подальшого поновлення, або ухвали про
+    відкриття не знайдено; інакше dict(stan, pidstava, op, bez_tekstu):
+      «незавершена» — є ухвала про відкриття, немає рішення по суті й підсумкової ухвали, усі ухвали після відкриття
+        мають текст;
+      «стан не встановлено» — історія неповна: тексту ухвали після відкриття (або після підсумкової ухвали) немає чи він
+        закороткий, тож підсумкову ухвалу (поновлення) не можна виключити;
+      «поновлено після підсумкової ухвали» — після закриття, повернення, залишення без розгляду є ухвала про поновлення
+        провадження, скасування підсумкової ухвали чи повторне відкриття (до 1.1 такі справи вважалися завершеними).
+    Рішення апеляційного суду про скасування підсумкової ухвали у вибірку суду не входять — звіряти окремо (meta --case)."""
+    g = sorted([x for x in docs if x['adj'] <= do], key=lambda x: (x['adj'], str(x['doc_id'])))
+    if any(x['judgment_code'] in ('2', '3') and x.get('category_code') not in EXC_CAT for x in g):
+        return None
+    ukh = [x for x in g if x['judgment_code'] == '5']
+    tt = {x['doc_id']: txt(x['doc_id']) for x in ukh}
+    prydatnyi = lambda x: bool(tt[x['doc_id']]) and len(tt[x['doc_id']].strip()) >= MIN_TEKST
+    opens = [x for x in ukh if is_open(tt[x['doc_id']])]
+    if not opens:
+        return None
+    op = opens[0]
+    poriadok = lambda x: (x['adj'], str(x['doc_id']))
+    fins = [x for x in ukh if is_fin(tt[x['doc_id']])]
+    ostannia = max(fins, key=poriadok) if fins else None
+    vid = ostannia if ostannia is not None else op
+    pislia = [x for x in ukh if poriadok(x) > poriadok(vid)]
+    bez = [x['doc_id'] for x in pislia if not prydatnyi(x)]
+    if ostannia is not None:
+        renew = [x for x in pislia if is_renew(tt[x['doc_id']]) or is_open(tt[x['doc_id']])]
+        if renew:
+            return dict(stan='поновлено після підсумкової ухвали', op=op, bez_tekstu=bez,
+                        pidstava=f"підсумкова ухвала {ostannia['doc_id']} від {ostannia['adj']}, поновлення — {renew[0]['doc_id']} від {renew[0]['adj']}")
+        if not bez:
+            return None
+        return dict(stan='стан не встановлено', op=op, bez_tekstu=bez,
+                    pidstava=f"після підсумкової ухвали {ostannia['doc_id']} від {ostannia['adj']} без тексту: " + ', '.join(bez))
+    if bez:
+        return dict(stan='стан не встановлено', op=op, bez_tekstu=bez, pidstava='ухвали після відкриття без тексту: ' + ', '.join(bez))
+    return dict(stan='незавершена', op=op, bez_tekstu=[], pidstava='')
 
 
 def need(mod, pip=None):
@@ -295,30 +369,22 @@ def analiz(a):
         return [(z - w).days if (w is not None and not pd.isna(w)) else None for w, z in zip(r[x], r[y])]
     r['d_open'] = dd('opened', 'decided'); r['d_rec'] = dd('receipt', 'decided'); r['d_judge'] = dd('to_judge', 'decided')
     r.to_csv(os.path.join(out, 'cases.tsv'), sep='\t', index=False)
-    # ---- незавершені на --do
-    fin = {}
-    for _, x in d[d.judgment_code == '5'].iterrows():
-        t = txt(x.doc_id)
-        if t and FINRE.search(t[len(t) // 3:]):
-            fin.setdefault(x.key, []).append(x.adj)
+    # ---- незавершені на --do (1.1, аудит № 27: неповна історія — «стан не встановлено», поновлення — окремо)
     pend = []
     for key, g in d[d.adj <= do].groupby('key'):
-        g = g.sort_values(['adj', 'doc_id'])
-        if (g.judgment_code.isin(['2', '3']) & ~g.category_code.isin(EXC_CAT)).any():
+        st_ = stan_nezavershenoi(g.to_dict('records'), do, txt)
+        if st_ is None:
             continue
-        if any(z <= do for z in fin.get(key, [])):
-            continue
-        ops = [x for _, x in g[g.judgment_code == '5'].iterrows() if is_open(txt(x.doc_id))]
-        if not ops:
-            continue
-        op, last = ops[0], g.iloc[-1]
-        subj = (txt(op.doc_id) or '')[:2500]
+        op = st_['op']; last = g.sort_values(['adj', 'doc_id']).iloc[-1]
+        subj = (txt(op['doc_id']) or '')[:2500]
         later = d[(d.key == key) & (d.adj > do) & d.judgment_code.isin(['2', '3']) & ~d.category_code.isin(EXC_CAT)]
         pend.append(dict(cause_num=last.cause_num, key=key, judge=last.judge, sur=prizv(last.judge, merge),
-                         kat=kat(txt(op.doc_id) or '', subj), opened=op.adj, opened_url=op.web_url, last_doc=last.adj,
-                         last_url=last.web_url, age=(do - op.adj).days,
-                         decided_later=later.adj.min() if len(later) else None))
-    pz = pd.DataFrame(pend)
+                         kat=kat(txt(op['doc_id']) or '', subj), opened=op['adj'], opened_url=op['web_url'], last_doc=last.adj,
+                         last_url=last.web_url, age=(do - op['adj']).days,
+                         decided_later=later.adj.min() if len(later) else None,
+                         stan_edrsr=st_['stan'], pidstava=st_['pidstava']))
+    pz = pd.DataFrame(pend, columns=['cause_num', 'key', 'judge', 'sur', 'kat', 'opened', 'opened_url', 'last_doc', 'last_url', 'age',
+                                     'decided_later', 'stan_edrsr', 'pidstava'])
     pz['stan'] = None
     stan_note = 'не звірялося (немає кешу індексу «Стан розгляду справ» або --sud-nazva)'
     if a.sud_nazva and len(pz):
@@ -553,15 +619,18 @@ def vyvid(a, r, pz, nav, kat_nazva, stan_note, out):
     wn = wb.create_sheet('Незавершені', 3)
     wn['A1'] = f'Справи з відкритим провадженням, не вирішені на {do:%d.%m.%Y} (за ЄДРСР)'; wn['A1'].font = H
     wn['A2'] = ('Немає рішення по суті й підсумкової ухвали (закриття, без розгляду, повернення, передача за підсудністю, відмова у відкритті) '
-                f'до дати; суддя — доповідач останнього документа справи до дати. Стан розгляду справ: {stan_note}.'); wn['A2'].font = F
+                f'до дати; суддя — доповідач останнього документа справи до дати. Стан розгляду справ: {stan_note}. '
+                '«Стан за ЄДРСР»: «незавершена» — усі ухвали після відкриття мають текст; «стан не встановлено» — текст частини ухвал '
+                'відсутній, тож підсумкову ухвалу не виключено (до зведення незавершених не входить); «поновлено після підсумкової ухвали» — '
+                'провадження поновлено після закриття чи повернення. Скасування підсумкової ухвали апеляційним судом у вибірці суду не видно.'); wn['A2'].font = F
     pz = pz.sort_values(['sur', 'opened']).reset_index(drop=True) if len(pz) else pz
     NP = len(pz) + 5
     hdr(wn, 4, ['№', 'Номер справи', 'Суддя (останній документ)', 'Суддя (для зведення)', kat_nazva, 'Дата відкриття', 'Ухвала про відкриття (ЄДРСР)',
                 'Останній документ до дати', 'Останній документ (ЄДРСР)', f'Днів від відкриття до {do:%d.%m.%Y}', 'Рішення по суті ухвалено пізніше',
-                'Підтверджено стан розгляду'], [5, 16, 22, 18, 8, 12, 40, 12, 40, 12, 12, 16])
+                'Підтверджено стан розгляду', 'Стан за ЄДРСР', 'Підстава (ID ухвал)'], [5, 16, 22, 18, 8, 12, 40, 12, 40, 12, 12, 16, 18, 50])
     for i, x in pz.iterrows():
         n = i + 5
-        for j, v in enumerate([i + 1, x.cause_num, x.judge, x.sur, so(x.kat), x.opened, None, x.last_doc, None, None, x.decided_later, x.stan], 1):
+        for j, v in enumerate([i + 1, x.cause_num, x.judge, x.sur, so(x.kat), x.opened, None, x.last_doc, None, None, x.decided_later, x.stan, x.stan_edrsr, x.pidstava], 1):
             put(wn, n, j, v)
         link(wn, n, 7, x.opened_url); link(wn, n, 9, x.last_url)
         put(wn, n, 10, f'=DATE({do.year},{do.month},{do.day})-F{n}').number_format = '0'
@@ -569,20 +638,32 @@ def vyvid(a, r, pz, nav, kat_nazva, stan_note, out):
     ws2 = wb.create_sheet('Незавершені_зведення', 4)
     ws2['A1'] = f'Незавершені справи на {do:%d.%m.%Y} за суддями ({kat_nazva})'; ws2['A1'].font = H
     hdr(ws2, 3, ['Суддя', 'Незавершених справ', 'Середній вік від відкриття, днів', 'Понад 365 днів', 'Найстаріша, днів',
-                 'з них підтверджено стан розгляду'], [24, 12, 14, 12, 12, 14])
+                 'з них підтверджено стан розгляду', 'Стан не встановлено (неповна історія)', 'з них поновлено після підсумкової ухвали'],
+        [24, 12, 14, 12, 12, 14, 14, 14])
     pr = lambda col: f'Незавершені!${col}$5:${col}${max(NP, 5)}'
     jp = sorted(set(pz.sur) if len(pz) else [], key=lambda s: (s not in named, named.index(s) if s in named else 0, s))
     for k, jn in enumerate(jp):
-        n = 4 + k; c_ = f'{pr("D")},"{jn}",{pr("E")},"так"'
+        n = 4 + k; c0 = f'{pr("D")},"{jn}",{pr("E")},"так"'; c_ = f'{c0},{pr("M")},"<>стан не встановлено"'
         put(ws2, n, 1, jn); put(ws2, n, 2, f'=COUNTIFS({c_})'); put(ws2, n, 3, f'=IFERROR(AVERAGEIFS({pr("J")},{c_}),"")').number_format = '0.0'
         put(ws2, n, 4, f'=COUNTIFS({c_},{pr("J")},">365")'); put(ws2, n, 5, f'=IFERROR(_xlfn.MAXIFS({pr("J")},{c_}),"")')
         put(ws2, n, 6, f'=COUNTIFS({c_},{pr("L")},"так")')
+        put(ws2, n, 7, f'=COUNTIFS({c0},{pr("M")},"стан не встановлено")')
+        put(ws2, n, 8, f'=COUNTIFS({c0},{pr("M")},"поновлено після підсумкової ухвали")')
         if jn == sudd:
-            for j in range(1, 7):
+            for j in range(1, 9):
                 ws2.cell(n, j).fill = hl
-    ps = pz[(pz.sur == sudd) & pz.kat] if len(pz) else pz
+    pa = pz[(pz.sur == sudd) & pz.kat] if len(pz) else pz
+    ps = pa[pa.stan_edrsr != 'стан не встановлено'] if len(pa) else pa
     zvit['nezaversheni_suddi'] = {'sprav': len(ps), 'serednii_vik': round(ps.age.mean(), 1) if len(ps) else None,
-                                  'ponad_rik': int((ps.age > 365).sum()) if len(ps) else 0}
+                                  'ponad_rik': int((ps.age > 365).sum()) if len(ps) else 0,
+                                  'ponovleno': int((ps.stan_edrsr == 'поновлено після підсумкової ухвали').sum()) if len(ps) else 0,
+                                  'stan_ne_vstanovleno': int((pa.stan_edrsr == 'стан не встановлено').sum()) if len(pa) else 0}
+    zvit['nezaversheni_usi'] = {k: int((pz.stan_edrsr == k).sum()) if len(pz) else 0
+                                for k in ('незавершена', 'поновлено після підсумкової ухвали', 'стан не встановлено')}
+    if zvit['nezaversheni_usi']['стан не встановлено']:
+        zvit.setdefault('poperedzhennia', []).append(
+            f"Стан не встановлено для {zvit['nezaversheni_usi']['стан не встановлено']} справ: тексту частини ухвал після відкриття "
+            'немає — до незавершених не зараховано; перелік і ID — аркуш «Незавершені», колонки «Стан за ЄДРСР» і «Підстава».')
     # Навантаження
     if nav is not None:
         wl = wb.create_sheet('Навантаження', 5)

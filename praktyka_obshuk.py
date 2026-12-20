@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""praktyka_obshuk.py 1.2 — аналіз практики слідчого судді у справах про дозвіл на обшук
+"""praktyka_obshuk.py 1.3 — аналіз практики слідчого судді у справах про дозвіл на обшук
 і порівняння з іншими слідчими суддями того самого суду (В'ячеслав Плескач).
 
 Для висновків, де треба показати, що недоліки ухвал судді не поодинокі (тенденції практики),
@@ -58,11 +58,22 @@
   кожну слід прочитати); нові колонки додано після V, тож літери колонок у формулах не змінилися;
   рядок «Інші N слідчих суддів» названо «Решта слідчих суддів»; «УСТАНОВИВ» розпізнається нарівні
   з «ВСТАНОВИВ».
+Зміни 1.3 (20.12.2026, незалежний аудит ЄДРСР № 27): жоден документ не відкидається мовчки — <out>.vidkynuti.tsv
+  (doc_id, справа, суддя, дата, категорія, причина: вилучено, немає тексту, текст не про обшук, скорочений текст,
+  описка, повторна публікація, інша категорія …) і vidkynuti_id у <out>.json. Ухвали інших категорій (--kategorii,
+  типово 40467; «усі» — без фільтра) більше не відсікаються до аналізу тексту: якщо текст за змістом стосується обшуку,
+  це «інша категорія — текст про обшук» (попередження з ID; --poza-katehoriieiu vkliuchaty — включити до аналізу).
+  Контрольна вибірка поза категорією: meta … --kind 2 --form 5 без --cat → grep --pattern "обшук" → texts → цей
+  скрипт з --kategorii 40467 (типово) — у попередженні й .vidkynuti.tsv видно, скільки ухвал про обшук мають іншу
+  категорію. Повторна публікація того самого тексту під іншою датою — лише за того самого номера провадження
+  (1-кс/…); лишається примірник, дата якого у вступній частині збігається з метаданими (не рік у номері справи);
+  різні чи невідомі номери провадження — різні ухвали, обидві лишаються (позначка для звірки).
 """
 import argparse, csv, difflib, json, os, re, statistics as st, sys
 from collections import Counter, defaultdict
 from datetime import date
 
+VERSIIA = '1.3'
 URL = 'https://reyestr.court.gov.ua/Review/'
 EVAL = re.compile(r'(Слідчий суддя,? (?:заслухавши|дослідивши|вивчивши|оглянувши|перевіривши|розглянувши|оцінивши|проаналізувавши)|Дослідивши|Вивчивши|Оцінивши|Заслухавши|Перевіривши|Проаналізувавши|Розглянувши клопотання (?:та|і)|слідчий суддя (?:дійшов|приходить|вважає|зазначає)|(?:Відповідно до|Згідно (?:з )?|Згідно із )(?:ч\.|частин\w*)\s*\S+\s*ст(?:\.|атті)\s*234)')
 IND = {
@@ -176,7 +187,7 @@ def classify(raw):
     mm = EXPOST.search(t); d['expost_snip'] = snip(t, mm) if (mm and d['expost_bez']) else ''
     import hashlib
     d['_nt'] = re.sub(r'[\d\W_]+', '', t.lower())[:12000]
-    d['_fp'] = hashlib.md5(re.sub(r'[\d\W_]+', '', t.lower()).encode()).hexdigest()
+    d['_fp'] = hashlib.md5(re.sub(r'[\d\W_]+', '', DATA_VSTUP.sub(' ', t).lower()).encode()).hexdigest()  # 1.3: дати словами теж не враховуються
     d['secr'] = SECR in t
     d['s233'] = bool(S233.search(t))
     m = CHECK.search(t); d['check'] = bool(m); d['check_snip'] = snip(t, m) if m else ''
@@ -185,7 +196,7 @@ def classify(raw):
     d['merits'] = typ == 'повна' and res in ('задоволено', 'частково')
     d['_ev'] = ev; d['_mot'] = motive(t)
     m = re.search(r'1-кс[-/ ]*\d+/\d+', t[:600]); d['pr'] = m.group(0).replace(' ', '') if m else ''
-    d['_len'] = len(t)
+    d['_len'] = len(t); d['_dv'] = data_vstupu(t)
     return d
 
 
@@ -212,6 +223,126 @@ def summary(L):
                 prop_vlasna=sum(1 for d in M if d.get('prop_kind') == 'власний висновок'), prop_norma=sum(1 for d in M if d.get('prop_kind') == 'цитата норми'), prop_espl=sum(1 for d in M if d.get('prop_kind') == 'цитата практики ЄСПЛ'), expost_bez=sum(1 for d in M if d.get('expost_bez')), bez_rozghliadu=sum(1 for d in L if d['res'] == 'без розгляду'))
 
 
+VK_POLIA = ['doc_id', 'cause_num', 'judge', 'adjudication_date', 'category_code', 'prychyna', 'detali']
+
+
+def kategorii(s):
+    s = (s or '').strip()
+    return None if s.lower() in ('', 'усі', 'usi', 'all') else {x.strip() for x in s.split(',') if x.strip()}
+
+
+def nm(j):
+    return re.sub(r'\s+', ' ', j or '').strip()
+
+
+def vidibraty(inp_files, tdirs, J, ys, yo, kat=frozenset({'40467'}), poza='pokazaty'):
+    """1.3 (аудит ЄДРСР № 27): відбір ухвал без мовчазних пропусків. Кожен відкинутий документ — з причиною в списку
+    vidkynuti (doc_id, справа, суддя, дата, категорія, причина). Ухвали інших категорій не відкидаються мовчки: якщо є
+    текст і він за змістом стосується обшуку (classify), причина — «інша категорія — текст про обшук» (контрольна
+    вибірка поза категорією); з poza='vkliuchaty' вони аналізуються нарівні з категорією. → (rows, skipped, vidkynuti)"""
+    rows, seen, skipped, vidkynuti = [], set(), Counter(), []
+    def vk(x, prychyna, detali=''):
+        vidkynuti.append(dict(doc_id=x.get('doc_id', ''), cause_num=x.get('cause_num', ''), judge=nm(x.get('judge')),
+                              adjudication_date=(x.get('adjudication_date') or '')[:10], category_code=x.get('category_code', ''),
+                              prychyna=prychyna, detali=detali))
+    for f in inp_files:
+        for x in csv.DictReader(open(f, encoding='utf-8'), delimiter='\t'):
+            if x['doc_id'] in seen: continue
+            if x.get('status', '1') == '0':
+                vk(x, 'вилучено (status 0)'); seen.add(x['doc_id']); continue
+            y = int(x['adjudication_date'][:4]); mine = nm(x['judge']) == J
+            if (mine and y not in ys) or (not mine and y not in yo):
+                continue  # поза запитаними роками — не предмет аналізу
+            insha = bool(kat) and bool(x.get('category_code')) and x['category_code'] not in kat
+            p = next((os.path.join(t, x['doc_id'] + '.txt') for t in tdirs if os.path.exists(os.path.join(t, x['doc_id'] + '.txt'))), None)
+            if not p:
+                seen.add(x['doc_id'])
+                vk(x, 'інша категорія — тексту немає' if insha else 'немає тексту')
+                if not insha: print('немає тексту:', x['doc_id'], x['cause_num'], file=sys.stderr)
+                continue
+            d = classify(open(p, encoding='utf-8', errors='ignore').read())
+            seen.add(x['doc_id'])
+            if d is None:
+                vk(x, 'інша категорія — не про обшук' if insha else 'текст не про обшук або закрито'); continue
+            if insha and poza != 'vkliuchaty':
+                vk(x, 'інша категорія — текст про обшук', d['typ']); continue
+            if d['typ'] != 'повна':  # скорочені тексти й виправлення описок не аналізуються
+                skipped[('суддя' if mine else 'інші', y, d['typ'])] += 1; vk(x, d['typ']); continue
+            d.update(doc_id=x['doc_id'], case=x['cause_num'], judge=nm(x['judge']), date=x['adjudication_date'], mine=mine,
+                     poza_kat=insha)
+            rows.append(d)
+    return rows, skipped, vidkynuti
+
+
+DATA_VSTUP = re.compile(r'(\d{1,2})\s*[./]\s*(\d{1,2})\s*[./]\s*(\d{4})|(\d{1,2})\s+(січня|лютого|березня|квітня|травня|червня|липня|серпня|'
+                        r'вересня|жовтня|листопада|грудня)\s+(\d{4})')
+MIS = {m: i + 1 for i, m in enumerate(['січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня', 'вересня',
+                                        'жовтня', 'листопада', 'грудня'])}
+
+
+def data_vstupu(t):
+    """Перша дата у вступній частині (до «ВСТАНОВИВ», не далі 1500 знаків), РРРР-ММ-ДД, або ''."""
+    m = re.search(r'[ВУ]\s*С\s*Т\s*А\s*Н\s*О\s*В\s*И\s*[ВЛ]', t)
+    m = DATA_VSTUP.search(t[:min(m.start() if m else 1500, 1500)])
+    if not m: return ''
+    try:
+        if m.group(1): return date(int(m.group(3)), int(m.group(2)), int(m.group(1))).isoformat()
+        return date(int(m.group(6)), MIS[m.group(5)], int(m.group(4))).isoformat()
+    except ValueError:
+        return ''
+
+
+def povtorni(rows, skipped, vidkynuti):
+    """Повторні публікації (1.3, аудит № 27). Той самий текст (без цифр) у тій самій справі під різними датами —
+    одна ухвала лише тоді, коли збігається номер провадження слідчого судді (1-кс/…): тоді лишається примірник, дата
+    якого у вступній частині збігається з датою в метаданих (а не за роком у номері справи, як до 1.3); інакше —
+    найраніший. Різні чи невідомі номери провадження — різні ухвали (шаблонний текст), обидві лишаються, пара —
+    у vidkynuti з причиною «схожий текст за іншої дати — не об'єднано» (лише для звірки)."""
+    fpg = defaultdict(list)
+    for d in rows: fpg[(d['judge'], d['case'], d['_fp'])].append(d)
+    drop = set()
+    def vk(d, prychyna, detali):
+        vidkynuti.append(dict(doc_id=d['doc_id'], cause_num=d['case'], judge=d['judge'], adjudication_date=d['date'][:10],
+                              category_code='', prychyna=prychyna, detali=detali))
+    for L in fpg.values():
+        if len(L) < 2: continue
+        L.sort(key=lambda d: (d['date'], d['doc_id']))
+        za_pr = defaultdict(list)
+        for d in L: za_pr[d['pr'] or ('?' + d['doc_id'])].append(d)
+        for pr, G in za_pr.items():
+            if len(G) < 2: continue
+            keep = next((d for d in G if d.get('_dv') and d['_dv'] == d['date'][:10]), G[0])
+            for d in G:
+                if d is keep: continue
+                drop.add(d['doc_id']); skipped[('суддя' if d['mine'] else 'інші', int(d['date'][:4]), 'повторна публікація')] += 1
+                vk(d, 'повторна публікація', f"провадження {pr}; залишено {keep['doc_id']} від {keep['date'][:10]}")
+                print('повторна публікація під іншою датою:', d['judge'], d['case'], d['date'], d['doc_id'], '→ залишено', keep['doc_id'], keep['date'])
+        if len(za_pr) > 1:
+            ids = [d['doc_id'] for d in L]
+            for d in L:
+                if d['doc_id'] not in drop:
+                    vk(d, "схожий текст за іншої дати — не об'єднано",
+                       'той самий текст, різні чи невідомі номери провадження; разом з ' + ', '.join(i for i in ids if i != d['doc_id']))
+    rows = [d for d in rows if d['doc_id'] not in drop]
+    # повторні публікації того самого повного тексту (той самий суддя, справа, № провадження, дата, результат) — лишається довший
+    KG = defaultdict(list)
+    for d in rows: KG[(d['judge'], d['case'], d['pr'] or d['doc_id'], d['date'], d['res'])].append(d)
+    drop2 = set()
+    for L in KG.values():
+        if len(L) < 2: continue
+        L.sort(key=lambda d: -d['_len']); reps = []
+        for d in L:  # 1.2: повторною публікацією вважається лише текст, близький до вже залишеного (різні ухвали в одній справі за один день лишаються)
+            r0 = next((r for r in reps if difflib.SequenceMatcher(None, r['_nt'], d['_nt'], autojunk=False).ratio() >= 0.9), None)
+            if r0:
+                drop2.add(d['doc_id']); skipped[('суддя' if d['mine'] else 'інші', int(d['date'][:4]), 'повторна публікація')] += 1
+                vk(d, 'повторна публікація', f"залишено {r0['doc_id']} (довший текст)")
+            else:
+                if reps: print('різні ухвали в одній справі за один день залишено:', d['judge'], d['case'], d['date'], d['doc_id'], 'і', reps[0]['doc_id'])
+                reps.append(d)
+    if drop2: print('повторні публікації відкинуто:', len(drop2))
+    return [d for d in rows if d['doc_id'] not in drop2]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--in', dest='inp', required=True)
@@ -225,58 +356,26 @@ def main():
     ap.add_argument('--kody', action='store_true', help='інших суддів позначити умовними номерами')
     ap.add_argument('--top', type=int, default=7, help='скільки інших суддів показувати окремо')
     ap.add_argument('--min-po-suti', type=int, default=0, help='окремо показувати всіх суддів, які хоча б за один рік розглянули по суті стільки клопотань (замість --top)')
+    ap.add_argument('--kategorii', default='40467', help='коди категорій через кому; «усі» — без фільтра (типово 40467)')
+    ap.add_argument('--poza-katehoriieiu', choices=['pokazaty', 'vkliuchaty'], default='pokazaty',
+                    help='ухвали інших категорій, текст яких стосується обшуку: pokazaty — лише в .vidkynuti.tsv і попередженні '
+                         '(типово), vkliuchaty — включити до аналізу')
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     if a.key:
         KEY[:] = [re.escape(x.strip()) for x in a.key.split('|') if x.strip()]
     tdirs = a.texts.split(',')
     ys, yo = years(a.roky_suddi), years(a.roky_inshi)
-    nm = lambda j: re.sub(r'\s+', ' ', j).strip()
     J = nm(a.suddia)
-    rows, seen, skipped = [], set(), Counter()
-    for f in a.inp.split(','):
-        for x in csv.DictReader(open(f, encoding='utf-8'), delimiter='\t'):
-            if x['doc_id'] in seen or x.get('status', '1') == '0': continue
-            if x.get('category_code') and x['category_code'] != '40467': continue
-            y = int(x['adjudication_date'][:4]); mine = nm(x['judge']) == J
-            if (mine and y not in ys) or (not mine and y not in yo): continue
-            p = next((os.path.join(t, x['doc_id'] + '.txt') for t in tdirs if os.path.exists(os.path.join(t, x['doc_id'] + '.txt'))), None)
-            if not p: print('немає тексту:', x['doc_id'], x['cause_num'], file=sys.stderr); continue
-            d = classify(open(p, encoding='utf-8', errors='ignore').read())
-            if d is None: continue
-            seen.add(x['doc_id'])
-            if d['typ'] != 'повна':  # скорочені тексти й виправлення описок не аналізуються
-                skipped[('суддя' if mine else 'інші', y, d['typ'])] += 1; continue
-            d.update(doc_id=x['doc_id'], case=x['cause_num'], judge=nm(x['judge']), date=x['adjudication_date'], mine=mine)
-            rows.append(d)
-    # 1.2: той самий текст у тій самій справі під іншою датою (різниця лише в цифрах) — лишається примірник, рік якого збігається з роком у номері справи
-    fpg = defaultdict(list)
-    for d in rows: fpg[(d['judge'], d['case'], d['_fp'])].append(d)
-    drop = set()
-    for L in fpg.values():
-        if len(L) > 1:
-            L.sort(key=lambda d: (d['date'], d['doc_id']))
-            keep = next((d for d in L if re.search(r'/(\d\d)-', d['case']) and re.search(r'/(\d\d)-', d['case']).group(1) == d['date'][2:4]), L[0])
-            for d in L:
-                if d is not keep:
-                    drop.add(d['doc_id']); skipped[('суддя' if d['mine'] else 'інші', int(d['date'][:4]), 'повторна публікація')] += 1
-                    print('повторна публікація під іншою датою:', d['judge'], d['case'], d['date'], d['doc_id'], '→ залишено', keep['date'])
-    rows = [d for d in rows if d['doc_id'] not in drop]
-    # повторні публікації того самого повного тексту (той самий суддя, справа, № провадження, дата, результат) — лишається довший
-    KG = defaultdict(list)
-    for d in rows: KG[(d['judge'], d['case'], d['pr'] or d['doc_id'], d['date'], d['res'])].append(d)
-    drop2 = set()
-    for L in KG.values():
-        if len(L) < 2: continue
-        L.sort(key=lambda d: -d['_len']); reps = []
-        for d in L:  # 1.2: повторною публікацією вважається лише текст, близький до вже залишеного (різні ухвали в одній справі за один день лишаються)
-            if any(difflib.SequenceMatcher(None, r['_nt'], d['_nt'], autojunk=False).ratio() >= 0.9 for r in reps):
-                drop2.add(d['doc_id']); skipped[('суддя' if d['mine'] else 'інші', int(d['date'][:4]), 'повторна публікація')] += 1
-            else:
-                if reps: print('різні ухвали в одній справі за один день залишено:', d['judge'], d['case'], d['date'], d['doc_id'], 'і', reps[0]['doc_id'])
-                reps.append(d)
-    if drop2: print('повторні публікації відкинуто:', len(drop2))
-    rows = [d for d in rows if d['doc_id'] not in drop2]
+    rows, skipped, vidkynuti = vidibraty(a.inp.split(','), tdirs, J, ys, yo, kategorii(a.kategorii), a.poza_katehoriieiu)
+    rows = povtorni(rows, skipped, vidkynuti)
+    kand = [v for v in vidkynuti if v['prychyna'] == 'інша категорія — текст про обшук']
+    if kand:
+        print(f'УВАГА: {len(kand)} ухвал(и) інших категорій за текстом стосуються обшуку і до аналізу не ввійшли '
+              f'(--poza-katehoriieiu vkliuchaty — включити): ' + ', '.join(v['doc_id'] for v in kand[:20]) + (' …' if len(kand) > 20 else ''))
+    with open(a.out + '.vidkynuti.tsv', 'w', encoding='utf-8', newline='') as fv:
+        w = csv.DictWriter(fv, fieldnames=VK_POLIA, delimiter='\t', extrasaction='ignore'); w.writeheader(); w.writerows(vidkynuti)
+    print(f'Відкинуті документи з причинами: {a.out}.vidkynuti.tsv ({len(vidkynuti)})')
     # схожість у межах судді
     G = defaultdict(list)
     for d in rows:
@@ -293,7 +392,7 @@ def main():
         next((d['_mot'] for d in rows if d['case'] == a.zrazok_sprava), '')
     for d in rows:
         d['sim_zrazok'] = round(difflib.SequenceMatcher(None, base, d['_mot']).ratio() * 100) if base and d['mine'] and d['merits'] else None
-        for k in ('_sh', '_ev', '_mot', '_len', '_fp', '_nt'): d.pop(k, None)
+        for k in ('_sh', '_ev', '_mot', '_len', '_fp', '_nt', '_dv'): d.pop(k, None)
     # зведення
     mine = [d for d in rows if d['mine']]; oth = [d for d in rows if not d['mine']]
     po = Counter()
@@ -315,7 +414,7 @@ def main():
         for y in yy:
             L = [d for d in rows if f(d) and d['date'][:4] == str(y)]
             if L: S[f'{name} – {y}'] = summary(L)
-    json.dump(dict(rows=rows, zvedennia=S, poriadok=[disp(j) for j in order], vidkynuto={f'{k[0]} {k[1]} {k[2]}': v for k, v in skipped.items()}), open(a.out + '.json', 'w', encoding='utf-8'), ensure_ascii=False)
+    json.dump(dict(rows=rows, zvedennia=S, poriadok=[disp(j) for j in order], vidkynuto={f'{k[0]} {k[1]} {k[2]}': v for k, v in skipped.items()}, vidkynuti_id=vidkynuti, versiia=VERSIIA, kategorii=sorted(kategorii(a.kategorii) or ['усі']), poza_katehoriieiu=a.poza_katehoriieiu), open(a.out + '.json', 'w', encoding='utf-8'), ensure_ascii=False)
     cols = ['usi', 'po_suti', 'chastkovo', 'vidmova_po_suti', 'zadov_povnyi_tekst', 'kliuchovi', 'taiemnytsia', 'proportsiinist', 'yespl', 'typovyi', 'nevidkladni', 'z_normoiu', 'op_kks']
     print('група\t' + '\t'.join(cols))
     for k, v in S.items(): print(k + '\t' + '\t'.join(str(v[c]) for c in cols))
@@ -351,6 +450,8 @@ def xlsx(a, rows, J, disp, top, order, short, groups, yy, skipped):
            ('Обмеження: показники визначено автоматично за словами в тексті; вони свідчать про те, що в ухвалі написано, а не про правильність рішення. Ухвали, тексти яких в ЄДРСР закрито чи не оприлюднено, до реєстру не входять.', False)]
     sk = Counter()
     for (who, y, typ), v in skipped.items(): sk[(who, y)] += v
+    txt.append(('Перелік усіх відкинутих документів із причинами (зокрема ухвали інших категорій, текст яких стосується обшуку) — файл ' +
+                os.path.basename(a.out) + '.vidkynuti.tsv поруч із реєстром.', False))
     txt.append(('Не аналізувалися (скорочені тексти – лише вступна і резолютивна або лише резолютивна частина, виправлення описок, повторні публікації того самого тексту): ' +
                 '; '.join(f"{'суддя ' + short(J) if w == 'суддя' else 'інші судді'}, {y} рік – {v}" for (w, y), v in sorted(sk.items())) + '.', False))
     ws.column_dimensions['A'].width = 130
