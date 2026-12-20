@@ -867,6 +867,25 @@ class AudytRaund3(unittest.TestCase):
     def test_N9_nepovnyi_pereli_oboviazkovykh(self):
         self.assertFalse(self._paket([1, 5], False)["dobre"])
 
+    # етап R3-4 (Н8, Н13): тести протоколу P19 sdi-poshuk — у пакеті і в наборах audyt_testy_paketa.py
+    def test_R3_4_nabir_sdi_poshuk(self):
+        import json, pathlib, tempfile
+        from unittest.mock import patch
+        nabir = [n for n in self.paket.NABORY if n[1] == "sdi-poshuk"]
+        self.assertEqual(nabir, [("sdi-poshuk: test_p19", "sdi-poshuk", ("discover", "tests", "test_p19.py"))])
+        for z_testamy in (True, False):
+            with tempfile.TemporaryDirectory() as t:
+                if z_testamy:
+                    p = pathlib.Path(t) / "03_kod" / "sdi-poshuk" / "tests"
+                    p.mkdir(parents=True)
+                    (p / "test_p19.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_one(self): pass\n")
+                with patch.object(self.paket, "NABORY", nabir), patch("sys.stdout"):
+                    rez = self.paket.vykonaty(pathlib.Path(t))
+            self.assertEqual(rez["nabory"][0]["stan"], "добре" if z_testamy else "немає в пакеті")
+        with open(os.path.join(KORIN, "skily_audyt.json"), encoding="utf-8") as f:
+            faily = json.load(f)["temy"]["praktyka_r3"]["repo_dodatkovo"]["sdi-poshuk"]["faily"]
+        self.assertTrue({"otsinka/p19_matrix.py", "tests/test_p19.py", "zbirka/zberihaty_relizy.txt"} <= set(faily))
+
     # Звірка розбору DOCX ВП ВС з еталоном (vpvs_docx_zvirka.py)
     def test_vpvs_docx_zvirka(self):
         import pathlib, subprocess, tempfile

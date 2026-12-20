@@ -92,7 +92,7 @@
    "sdi_tools_dodatkovo": ["audyt_testy_paketa.py", "audyt_praktyka_statusy.json", "skily_audyt.py", "skily_audyt.json"],
    "dokumenty_dodatkovo": ["Аудит_практики_раунд_1_звіт_аудитора", "Аудит_практики_раунд_1_відповідь_Claude", "Аудит_практики_раунд_2_рецензія", "Аудит_практики_контекст_і_план"],
    "repo_dodatkovo": {
-    "sdi-poshuk": {"repo": "viacheslavpleskach-cpu/sdi-poshuk", "pryvatnyi": true, "klonuvaty": false, "faily": ["README.md", "otsinka/p19_protokol.py", "zbirka/pryklady.json", "zbirka/pryklady.py"], "teky": ["otsinka/p19"]}
+    "sdi-poshuk": {"repo": "viacheslavpleskach-cpu/sdi-poshuk", "pryvatnyi": true, "klonuvaty": false, "faily": ["README.md", "otsinka/p19_matrix.py", "otsinka/p19_protokol.py", "tests/test_p19.py", "zbirka/pryklady.json", "zbirka/pryklady.py", "zbirka/zberihaty_relizy.txt"], "teky": ["otsinka/p19"]}
    },
    "zapusky_zaminy": {
     "P18": {"id": "P18", "opys": "смисловий пошук — регресійний приклад P1 sdi-poshuk (без текстів, з розбором оцінок)", "cmd": ["{T}/smysl_poshuk.py", "--po-rishenniu", "--n", "20", "--uryvok", "0", "--rozbir", "2400/2дп/15-26", "Справу загубили після того, як її здали до архіву суду"], "rezultat": "^ ?1\\. ", "pereviryty": "Очікуваний акт 2400/2дп/15-26 — 1-ше місце (межа 4); потребує підключення приватного sdi-poshuk для читання"},
