@@ -36,11 +36,21 @@ nepoiasneno 0, але povne = false); порожній текст перекла
 всього комплекту, словники — з HUDOC); meta.json збирання має fajly.<файл>.sha256 для кожного файла випуску; розпакована
 база звіряється з SHA-256, записаним під час завантаження, щоразу, коли змінилися її розмір чи час зміни (lokalni.json);
 новий комплект (база + словники) заміняє попередній лише після перевірки всіх частин, інакше — попередній цілий.
+0.10.0 (20.12.2026) — раунд 3 аудиту практики, етап R3-2 (Н3, Н6; патчі аудитора з доповненням): «Резюме» чи «Legal
+summary» будь-де в назві (і перед «[Ukrainian Translation]») — резюме, не повний переклад (Н3). Покоління індексу (Н6):
+комплект випуску пишеться в окрему теку indeks/novyi-*, після перевірки всіх частин стає indeks/gen-*, і лише тоді
+перемикається покажчик indeks/active (один os.replace); словники — у теці покоління; читач закріплює своє покоління на
+весь запуск і тримає його спільним замком (fcntl, indeks/gen-*/.zamok); після оновлення лишаються активне й одне
+попереднє покоління, старші видаляються, якщо їх не тримає читач (повідомлення про звільнене місце); файли розкладки до
+0.10.0 (indeks/hudoc.sqlite, meta.json, lokalni.json, ~/.cache/hudoc/slovnyky.json) — не читаються (стан не
+підтверджено: індекс завантажується знову, ≈62 МБ) і видаляються після першого перемикання. indeks --stan показує
+покоління.
 """
+import contextvars, tempfile
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.9.0"
+VERSIA = "0.10.0"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -363,13 +373,172 @@ class KomplektNeAktyvovano(Exception):
     """Новий комплект індексу не перевірено повністю — не активується."""
 
 
-def indeks_teka():
+_cli_db = contextvars.ContextVar("hudoc_cli_db", default=None)
+_pokolinnia = contextvars.ContextVar("hudoc_generation", default=None)
+
+
+def korin_indeksu():
     return os.path.join(KESH, "indeks")
 
 
+POKOLINNIA_RX = re.compile(r"gen-[A-Za-z0-9_-]+")
+ZAMOK = ".zamok"          # файл-замок покоління: читач тримає спільний замок, прибирання бере виключний
+STARI_FAILY = ("hudoc.sqlite", "meta.json", "lokalni.json")   # розкладка до 0.10.0 — прямо в indeks/
+_zamky = {}               # шлях покоління → відкритий файл замка (тримається до кінця процесу)
+
+
+def _zamok(teka, vykliuchnyi=False, cekaty=True):
+    """Замок покоління teka (fcntl.flock на teka/.zamok). Спільний — читач цього покоління (тримається до кінця процесу),
+    виключний без очікування — прибирання. Повертає відкритий файл або None (зайнято чи замків немає — Windows)."""
+    try:
+        import fcntl
+    except ImportError:       # без fcntl (Windows) прибирання не видаляє чужих поколінь — див. prybraty_pokolinnia
+        return None
+    try:
+        f = open(os.path.join(teka, ZAMOK), "a+b")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(f, (fcntl.LOCK_EX if vykliuchnyi else fcntl.LOCK_SH) | (0 if cekaty else fcntl.LOCK_NB))
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def _trymaty(teka):
+    """Читач закріплює покоління teka спільним замком; False — покоління вже видалено (прибирання встигло раніше)."""
+    if teka in _zamky or teka == korin_indeksu():
+        return True
+    f = _zamok(teka)
+    if f is None:
+        return os.path.isfile(os.path.join(teka, "meta.json"))
+    if not os.path.isfile(os.path.join(teka, "meta.json")):
+        f.close()
+        return False
+    _zamky[teka] = f
+    return True
+
+
+def indeks_teka():
+    """Тека покоління індексу, закріплена за читачем до явного оновлення (0.10.0, Н6 раунду 3 аудиту практики).
+    Комплект випуску лежить у indeks/gen-*; покажчик indeks/active називає активне. Читач тримає спільний замок свого
+    покоління — прибирання його не видалить, поки процес працює. Без покажчика — розкладка до 0.10.0 (корінь indeks/)."""
+    root = korin_indeksu()
+    pinned = _pokolinnia.get()
+    if pinned and pinned[0] == root:
+        return pinned[1]
+    for _ in range(5):
+        try:
+            with open(os.path.join(root, "active"), encoding="ascii") as f:
+                name = f.read().strip()
+            if not POKOLINNIA_RX.fullmatch(name):
+                raise ValueError("некоректний покажчик індексу HUDOC")
+            current = os.path.join(root, name)
+        except FileNotFoundError:
+            current = root
+        if not os.path.isdir(current) or _trymaty(current):
+            break
+    _pokolinnia.set((root, current))
+    return current
+
+
+def rozmir_teky(teka):
+    n = 0
+    for d, _, ff in os.walk(teka):
+        for x in ff:
+            try:
+                n += os.path.getsize(os.path.join(d, x))
+            except OSError:
+                pass
+    return n
+
+
+def pokolinnia(root=None):
+    """Покоління в indeks/: [(назва, повне, час активації або None для незавершеного, розмір у байтах)], новіші — першими."""
+    root = root or korin_indeksu()
+    rez = []
+    try:
+        imena = os.listdir(root)
+    except FileNotFoundError:
+        return rez
+    for x in imena:
+        p = os.path.join(root, x)
+        if not (os.path.isdir(p) and (POKOLINNIA_RX.fullmatch(x) or x.startswith("novyi-"))):
+            continue
+        m = os.path.join(p, "meta.json")
+        rez.append((x, p, os.path.getmtime(m) if x.startswith("gen-") and os.path.isfile(m) else None, rozmir_teky(p)))
+    return sorted(rez, key=lambda r: (r[2] is not None, r[2] or 0), reverse=True)
+
+
+def prybraty_pokolinnia(root=None, zalyshyty_poperednikh=1, tykho=False):
+    """Лишає активне покоління й zalyshyty_poperednikh попередніх завершених; решту видаляє, якщо їх не тримає читач
+    (спільний замок). Незавершені теки (novyi-*, gen-* без meta.json) — лише без замка і старші за добу. Файли розкладки
+    до 0.10.0 у корені indeks/ (і KESH/slovnyky.json) видаляються, коли активне покоління вже є. Без fcntl (Windows) видаляється лише те, що система дозволяє видалити (відкриті файли — ні).
+    Повертає (видалено тек, звільнено байтів, лишено зайнятих)."""
+    root = root or korin_indeksu()
+    try:
+        with open(os.path.join(root, "active"), encoding="ascii") as f:
+            aktyvne = f.read().strip()
+    except FileNotFoundError:
+        return 0, 0, []
+    if not POKOLINNIA_RX.fullmatch(aktyvne) or not os.path.isfile(os.path.join(root, aktyvne, "meta.json")):
+        return 0, 0, []
+    zaversheni = [g for g in pokolinnia(root) if g[2] is not None and g[0] != aktyvne]
+    lyshyty = {aktyvne} | {g[0] for g in zaversheni[:max(zalyshyty_poperednikh, 0)]}
+    vydaleno, zvilneno, zaniati = 0, 0, []
+    for nazva, p, chas, rozmir in pokolinnia(root):
+        if nazva in lyshyty:
+            continue
+        if chas is None and time.time() - os.path.getmtime(p) < 86400:
+            continue          # незавершене покоління може ще писати інший процес
+        z = _zamok(p, vykliuchnyi=True, cekaty=False)
+        if z is None and _fcntl_ie():
+            zaniati.append(nazva)
+            continue
+        try:
+            shutil.rmtree(p)
+            vydaleno += 1
+            zvilneno += rozmir
+        except OSError:
+            zaniati.append(nazva)
+        finally:
+            if z:
+                z.close()
+            _zamky.pop(p, None)
+    # розкладка до 0.10.0: 0.10.0 її не читає (стан не підтверджено — повторне завантаження), тож після першого
+    # перемикання файли кореня не потрібні; відкриті старим процесом файли в Linux і macOS читаються й після видалення
+    stari = [os.path.join(root, x) for x in STARI_FAILY if os.path.isfile(os.path.join(root, x))]
+    if stari:
+        sl = os.path.join(KESH, "slovnyky.json")
+        for f in stari + ([sl] if os.path.isfile(sl) else []):
+            try:
+                r = os.path.getsize(f)
+                os.remove(f)
+                zvilneno += r
+            except OSError:
+                zaniati.append(os.path.basename(f))
+        vydaleno += 1
+    if not tykho and (vydaleno or zaniati):
+        log(f"Індекс HUDOC: прибрано старих поколінь {vydaleno}, звільнено {zvilneno / 1e6:.0f} МБ"
+            + (f"; лишено зайняті читачами: {', '.join(zaniati)}" if zaniati else "") + ".")
+    return vydaleno, zvilneno, zaniati
+
+
+def _fcntl_ie():
+    try:
+        import fcntl  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def indeks_meta():
-    f = os.path.join(indeks_teka(), "meta.json")
-    return json.load(open(f, encoding="utf-8")) if os.path.exists(f) else None
+    try:
+        with open(os.path.join(indeks_teka(), "meta.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
 
 
 def sha_failu(p):
@@ -386,35 +555,28 @@ def vidbytok(p):
 
 
 def lok_stan():
-    p = os.path.join(indeks_teka(), "lokalni.json")
     try:
-        return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
-    except ValueError:
+        with open(os.path.join(indeks_teka(), "lokalni.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
         return {}
 
 
 def zapysaty_stan(st):
-    tmp = os.path.join(indeks_teka(), "lokalni.json.tmp")
-    json.dump(st, open(tmp, "w", encoding="utf-8"), indent=1)
-    os.replace(tmp, os.path.join(indeks_teka(), "lokalni.json"))
+    with tempfile.NamedTemporaryFile(dir=indeks_teka(), mode="w", encoding="utf-8", delete=False) as tmp:
+        json.dump(st, tmp, indent=1)
+    os.replace(tmp.name, os.path.join(indeks_teka(), "lokalni.json"))
 
 
 def lok_tsilyi(nazva, sha256_gz=None):
     """Локальний файл індексу nazva (hudoc.sqlite, slovnyky.json) цілий: SHA-256 = записаному під час завантаження
     (перераховується, коли змінилися розмір чи час зміни) і, якщо задано sha256_gz, належить цьому випуску.
-    Кеш до 0.9.0 (немає lokalni.json): базу прийнято за умови, що meta.json має SHA-256 і файл не порожній, — відбиток
-    записується зараз, далі перевіряється."""
-    p = os.path.join(indeks_teka() if nazva == "hudoc.sqlite" else KESH, nazva)
+    Кеш без підтвердженого стану потребує повторного завантаження."""
+    p = os.path.join(indeks_teka(), nazva)
     if not os.path.isfile(p):
         return False
     st = lok_stan()
     z = st.get(nazva)
-    if z is None and nazva == "hudoc.sqlite":
-        lok = indeks_meta() or {}
-        if not lok.get("sha256_gz") or os.path.getsize(p) == 0:
-            return False
-        z = st[nazva] = {"sha256_gz": lok["sha256_gz"], "sha256": sha_failu(p), "vidbytok": vidbytok(p)}
-        zapysaty_stan(st)
     if not isinstance(z, dict) or not z.get("sha256"):
         return False
     if sha256_gz and z.get("sha256_gz") != sha256_gz:
@@ -431,7 +593,14 @@ def lok_tsilyi(nazva, sha256_gz=None):
 
 def indeks_db():
     f = os.path.join(indeks_teka(), "hudoc.sqlite")
-    return f if os.path.exists(f) and lok_tsilyi("hudoc.sqlite") else None
+    meta = indeks_meta() or {}
+    h = sha_vypusku(meta, "hudoc.sqlite.gz")
+    sl = sha_vypusku(meta, "slovnyky.json")
+    if not h or not lok_tsilyi("hudoc.sqlite", h):
+        return None
+    if sl and not lok_tsilyi("slovnyky.json", sl):
+        return None
+    return f
 
 
 def zavantazhyty(url, shliakh):
@@ -453,12 +622,15 @@ def aktyvuvaty_indeks(viddal):
     """Завантажує й перевіряє всі частини випуску viddal у тимчасові файли; лише після перевірки всіх — заміняє базу,
     словники й meta.json. Частина без SHA-256 у meta.json: база — відмова всього комплекту; словники — не беруться
     з випуску (будуються з HUDOC на вимогу), про що сказано в журналі."""
-    teka = indeks_teka()
+    root = korin_indeksu()
+    os.makedirs(root, exist_ok=True)
     h_gz = sha_vypusku(viddal, "hudoc.sqlite.gz")
     if not h_gz:
         raise KomplektNeAktyvovano("у meta.json випуску немає SHA-256 бази (sha256_gz)")
+    teka = tempfile.mkdtemp(prefix="novyi-", dir=root)   # незавершений комплект — не gen-*: прибирання його не чіпає
+    zamok = _zamok(teka, vykliuchnyi=True)
     gz, novyi = os.path.join(teka, "hudoc.sqlite.gz"), os.path.join(teka, "hudoc.sqlite.novyi")
-    sl_novyi = os.path.join(KESH, "slovnyky.json.novyi")
+    sl_novyi = os.path.join(teka, "slovnyky.json.novyi")
     try:
         try:
             zavantazhyty(f"{RELIZ}/hudoc.sqlite.gz", gz)
@@ -468,9 +640,13 @@ def aktyvuvaty_indeks(viddal):
             raise KomplektNeAktyvovano("база пошкоджена під час завантаження (SHA-256 не збігається)")
         with gzip.open(gz, "rb") as fi, open(novyi + ".tmp", "wb") as fo:
             shutil.copyfileobj(fi, fo, 1 << 20)
+        db = sqlite3.connect(novyi + ".tmp")
+        try:
+            db.execute("SELECT itemid FROM echr LIMIT 1").fetchone()
+        finally:
+            db.close()
         os.replace(novyi + ".tmp", novyi)
         h_sl = sha_vypusku(viddal, "slovnyky.json")
-        sl_ok = False
         if h_sl:
             try:
                 zavantazhyty(f"{RELIZ}/slovnyky.json", sl_novyi)
@@ -478,34 +654,66 @@ def aktyvuvaty_indeks(viddal):
                 raise KomplektNeAktyvovano(f"словники не завантажилися ({e})")
             if sha_failu(sl_novyi) != h_sl:
                 raise KomplektNeAktyvovano("словники пошкоджені під час завантаження (SHA-256 не збігається)")
-            sl_ok = True
+            with open(sl_novyi, encoding="utf-8") as f:
+                if not isinstance(json.load(f), dict):
+                    raise ValueError("некоректний формат словників")
         else:
             log("У meta.json випуску немає SHA-256 словників — словники з випуску не беру (буду брати з HUDOC).")
-        # усі частини перевірено — заміна
-        os.replace(novyi, os.path.join(teka, "hudoc.sqlite"))
-        st = lok_stan()
-        p = os.path.join(teka, "hudoc.sqlite")
-        st["hudoc.sqlite"] = {"sha256_gz": h_gz, "sha256": sha_failu(p), "vidbytok": vidbytok(p)}
-        if sl_ok:
-            ps = os.path.join(KESH, "slovnyky.json")
-            os.replace(sl_novyi, ps)
-            st["slovnyky.json"] = {"sha256_gz": h_sl, "sha256": h_sl, "vidbytok": vidbytok(ps)}
-        zapysaty_stan(st)
-        tmp = os.path.join(teka, "meta.json.tmp")
-        json.dump(viddal, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        os.replace(tmp, os.path.join(teka, "meta.json"))
-    finally:
-        for x in (gz, novyi, novyi + ".tmp", sl_novyi, gz + ".tmp", sl_novyi + ".tmp"):
-            if os.path.exists(x):
-                os.remove(x)
+        # Одне перемикання після запису всього комплекту. Старі читачі
+        # продовжують використовувати каталог свого покоління.
+        st = {}
+        for name, src, digest in [("hudoc.sqlite", novyi, h_gz), ("slovnyky.json", sl_novyi, h_sl)]:
+            if not digest:
+                continue
+            dst = os.path.join(teka, name)
+            os.replace(src, dst)
+            st[name] = {"sha256_gz": digest, "sha256": sha_failu(dst), "vidbytok": vidbytok(dst)}
+        os.remove(gz)
+        for name, data in [("lokalni.json", st), ("meta.json", viddal)]:
+            with open(os.path.join(teka, name), "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+        gen = os.path.join(root, "gen-" + os.path.basename(teka)[len("novyi-"):])
+        os.rename(teka, gen)      # замок іде за текою (той самий inode)
+        teka = gen
+        with tempfile.NamedTemporaryFile(dir=root, mode="w", delete=False, encoding="ascii") as tmp:
+            tmp.write(os.path.basename(teka))
+        try:
+            os.replace(tmp.name, os.path.join(root, "active"))
+        finally:
+            if os.path.exists(tmp.name):
+                os.unlink(tmp.name)
+        _pokolinnia.set((root, teka))
+        if zamok:                 # тепер це покоління читача: виключний замок → спільний
+            import fcntl
+            fcntl.flock(zamok, fcntl.LOCK_SH)
+            _zamky[teka] = zamok
+            zamok = None
+    except (Exception, SystemExit) as exc:
+        # Не вилучати каталог, на який вже міг перемкнутися покажчик.
+        try:
+            with open(os.path.join(root, "active"), encoding="ascii") as f:
+                active = f.read().strip()
+        except FileNotFoundError:
+            active = None
+        if active != os.path.basename(teka):
+            shutil.rmtree(teka, ignore_errors=True)
+        if zamok:
+            zamok.close()
+        if isinstance(exc, (OSError, EOFError, ValueError, sqlite3.Error)):
+            raise KomplektNeAktyvovano(str(exc)) from exc
+        raise
 
 
 def onovyty_indeks(prymusovo=False, tykho=False):
     """Завантажує індекс із релізу espl-hudoc, якщо локального немає, він змінений або вийшов новіший. Повертає шлях
     або None. Новий комплект, який не пройшов перевірки, не активується — лишається попередній цілий (з попередженням)."""
-    os.makedirs(indeks_teka(), exist_ok=True)
+    scoped = _cli_db.get()
+    if scoped is not None and not prymusovo:
+        return scoped[0]
+    _pokolinnia.set(None)
+    os.makedirs(korin_indeksu(), exist_ok=True)
     lok = indeks_meta()
-    perevirka = os.path.join(indeks_teka(), ".perevireno")
+    perevirka = os.path.join(korin_indeksu(), ".perevireno")
     if not prymusovo and lok and indeks_db() and os.path.exists(perevirka) and time.time() - os.path.getmtime(perevirka) < 6 * 3600:
         return indeks_db()
     try:
@@ -516,14 +724,16 @@ def onovyty_indeks(prymusovo=False, tykho=False):
         if not tykho:
             log(f"Реліз індексу недоступний ({e}); працюю {'з локальним індексом' if indeks_db() else 'з HUDOC напряму'}.")
         return indeks_db()
-    open(perevirka, "w").close()
     h = sha_vypusku(viddal, "hudoc.sqlite.gz")
-    if not prymusovo and lok and h and lok_tsilyi("hudoc.sqlite", h) and lok.get("sha256_gz") == h:
+    if not prymusovo and lok == viddal and h and indeks_db():
+        open(perevirka, "w").close()
         return indeks_db()
     log(f"Завантажую індекс HUDOC від {viddal.get('zibrano','?')} ({viddal.get('rozmir_gz',0)/1e6:.0f} МБ; одноразово, ≈5–30 с; "
         f"щоб це не сталося посеред роботи — на початку: indeks --onovyty)…")
     try:
         aktyvuvaty_indeks(viddal)
+        open(perevirka, "w").close()
+        prybraty_pokolinnia()
     except KomplektNeAktyvovano as e:
         db = indeks_db()
         if db:
@@ -549,12 +759,21 @@ def vik_indeksu(m):
 
 # ---------- словники ----------
 def slovnyky(onovyty=False):
-    f = os.path.join(KESH, "slovnyky.json")
-    if os.path.exists(f) and not onovyty and time.time() - os.path.getmtime(f) < 30 * 86400:
-        return json.load(open(f, encoding="utf-8"))
-    os.makedirs(KESH, exist_ok=True)
+    base = indeks_teka()
+    digest = sha_vypusku(indeks_meta() or {}, "slovnyky.json")
+    if digest and not onovyty and lok_tsilyi("slovnyky.json", digest):
+        with open(os.path.join(base, "slovnyky.json"), encoding="utf-8") as f:
+            return json.load(f)
+    # Окремий кеш API не перезаписує дані випуску.
+    os.makedirs(base, exist_ok=True)
+    name = os.path.join(base, "slovnyky-api.json")
+    if not onovyty and os.path.isfile(name) and time.time() - os.path.getmtime(name) < 30 * 86400:
+        with open(name, encoding="utf-8") as f:
+            return json.load(f)
     rez = zibraty_slovnyky()
-    json.dump(rez, open(f, "w", encoding="utf-8"), ensure_ascii=False)
+    with tempfile.NamedTemporaryFile(dir=base, mode="w", encoding="utf-8", delete=False) as f:
+        json.dump(rez, f, ensure_ascii=False)
+    os.replace(f.name, name)
     return rez
 
 
@@ -1681,7 +1900,7 @@ def klasyfikuvaty_pereklad(r):
     duzhky = list(re.finditer(r"\[\s*([^\[\]]*?)\s*\]", nm))
     perekl = next((x for x in reversed(duzhky) if re.search(r"(?i)translation|переклад", x.group(1))), None)
     khvist = re.sub(r"\s+", " ", nm[perekl.end():]).strip(" -") if perekl else ""
-    rezume = bool(REZUME_RX.search((perekl.group(1) if perekl else nm) + " " + khvist))
+    rezume = bool(REZUME_RX.search(nm))
     ukr = bool(perekl and re.fullmatch(r"(?i)ukrainian\s*translation", perekl.group(1)))
     vydavets = re.sub(r"(?i)^(?:legal\s+)?summary\s+|^(?:резюме|короткий\s+виклад)\s+", "", khvist)
     vydavets = re.sub(r"(?i)^by\s+(?:the\s+)?", "", vydavets).strip()
@@ -2012,6 +2231,7 @@ def cmd_vykonannia(a):
         db = onovyty_indeks(tykho=True)
         if not db:
             raise SystemExit(f"HUDOC-EXEC недоступний ({e}), локального індексу немає — стан виконання не встановлено.")
+        ex = slovnyky()["exec"]
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True); con.row_factory = sqlite3.Row
         rows = [dict(r) for r in con.execute(
             "SELECT * FROM exec WHERE execappno LIKE ? AND execlanguage='ENG'", (f"%{a.zaiava}%",))]
@@ -2188,6 +2408,18 @@ def cmd_indeks(a):
             v = vik_indeksu(m)
             if v is not None:
                 print(f"Вік індексу: {v} дн." + (" — застарілий!" if v > STARYI_INDEKS else ""))
+        akt = os.path.basename(indeks_teka())
+        gg = pokolinnia()
+        if gg:
+            print("Покоління індексу (тека " + korin_indeksu() + "; лишаються активне й одне попереднє, старші видаляються "
+                  "після наступного оновлення, якщо їх не тримає читач):")
+            for nazva, _, chas, rozmir in gg:
+                stan = ("активне" if nazva == akt else "незавершене" if chas is None else
+                        f"попереднє від {dt.datetime.fromtimestamp(chas):%d.%m.%Y %H:%M}")
+                print(f"  {nazva}  {rozmir / 1e6:.0f} МБ  {stan}")
+        stari = [x for x in STARI_FAILY if os.path.isfile(os.path.join(korin_indeksu(), x))]
+        if stari and akt != os.path.basename(korin_indeksu()):
+            print(f"Файли розкладки до 0.10.0 у корені: {', '.join(stari)} — видаляться під час наступного оновлення.")
 
 
 def main():
@@ -2248,7 +2480,15 @@ def main():
     p.add_argument("--bez-poznachok", action="store_true", help="не розбирати переклади Мін'юсту (таблиця позначок)")
     p.set_defaults(f=cmd_indeks)
     a = ap.parse_args()
-    a.f(a)
+    # Зафіксувати покоління до першого читання словників, уникнути повторної
+    # активації між частинами однієї команди. API-запити не потребують індексу.
+    use_db = a.f in (cmd_predmet, cmd_report) or (
+        a.f == cmd_meta and a.dzherelo != "api" and not (getattr(a, "tekst", None) or getattr(a, "zapyt", None)))
+    token = _cli_db.set((onovyty_indeks(tykho=True),) if use_db else None)
+    try:
+        a.f(a)
+    finally:
+        _cli_db.reset(token)
 
 
 if __name__ == "__main__":

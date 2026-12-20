@@ -5,6 +5,9 @@
 27б, 28, 29а, 29б, 31, 32а, 32б, 33а, 33б, 34а, 34б; критерії закриття раунду 2), спільні з tests/test_praktyka.py
 (клас AudytEtap4). Модулі: codices-indeks (codices.py, zbir.py), cjeu-cellar (cjeu.py, cellar/zbir.py, cellar/judex.py),
 cjeu-indeks/zbir.py (потрібен duckdb; без нього — «не перевірено»).
+Версія 1.6.0 (20.12.2026): раунд 3, етап R3-2 — перевірки Н3 (резюме «Резюме» / «Legal summary» перед
+«[Ukrainian Translation]») і Н6 (покоління індексу HUDOC: збій перемикання, читач, очищення до активного й одного
+попереднього), спільні з tests/test_praktyka.py (клас AudytRaund3Hudoc).
 Версія 1.5.0 (20.12.2026): раунд 3 аудиту практики — перевірки Н1 (конфлікт дат і проваджень у групі
 ID ЄДРСР ВП ВС), Н2 (межі run у DOCX ВП ВС), Н7 (--porivniaty смислового пошуку); № 26б (Н12) — резолютивна частина
 порівнюється повністю. Версія 1.4.0 (20.12.2026): перевірки етапу 5 — № 9 (09а стале сортування рівних оцінок і межа K; 09б JSON
@@ -71,7 +74,7 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 sys.dont_write_bytecode = True   # код пакета імпортується: __pycache__ не має з'явитися в теці пакета й архіві
 
 MODULI = {
@@ -1392,6 +1395,100 @@ def pN7(m):
     return bool(vady), vady or "усі 6 випадків розпізнано"
 
 
+# ---------- раунд 3, етап R3-2: Н3, Н6 (hudoc.py 0.10.0) ----------
+def pN3(m):
+    """Н3: «Резюме» чи «Legal summary» перед «[Ukrainian Translation]» — не повний переклад і не пара оригіналу."""
+    vady = []
+    for prefix in ("Резюме – ", "Legal summary – "):
+        r = m.klasyfikuvaty_pereklad({"itemid": "B", "ecli": "E",
+                                      "docname": prefix + "CASE X [Ukrainian Translation] by the Ministry of Justice of Ukraine"})
+        if r["vyd"] == "повний переклад":
+            vady.append(f"«{prefix.strip(' –')}»: повний переклад")
+        if m.vybraty_pereklad({"itemid": "A", "ecli": "E"}, [r])[0]:
+            vady.append(f"«{prefix.strip(' –')}»: обрано парою оригіналу")
+    r = m.klasyfikuvaty_pereklad({"itemid": "B", "docname": "CASE X [Ukrainian Translation] by the Ministry of Justice of Ukraine"})
+    if r["vyd"] != "повний переклад":
+        vady.append(f"позитивний контроль: звичайна назва — {r['vyd']}")
+    return bool(vady), vady or "резюме з префіксом розпізнано, звичайний переклад — повний"
+
+
+def pN6(m):
+    """Н6: збій перед перемиканням покажчика лишає активним попередній комплект, а читач — на своєму поколінні;
+    після чотирьох випусків лишаються два покоління (активне й попереднє)."""
+    import contextvars
+    import gzip as _gz
+    import hashlib
+    import shutil
+    import sqlite3
+    if not hasattr(m, "korin_indeksu"):
+        return True, "поколінь індексу немає (hudoc.py до 0.10.0): збій заміни частин комплекту не ізольовано"
+    vady = []
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        kesh = t / "kesh"
+
+        def vypusk(mitka):
+            d = t / ("r" + mitka); d.mkdir()
+            db = d / "x.sqlite"
+            con = sqlite3.connect(db); con.execute("CREATE TABLE echr(itemid TEXT)")
+            con.execute("INSERT INTO echr VALUES (?)", (mitka,)); con.commit(); con.close()
+            (d / "hudoc.sqlite.gz").write_bytes(_gz.compress(db.read_bytes())); db.unlink()
+            (d / "slovnyky.json").write_text(json.dumps({"tag": mitka}), encoding="utf-8")
+            meta = {"zibrano": mitka, "sha256_gz": hashlib.sha256((d / "hudoc.sqlite.gz").read_bytes()).hexdigest(),
+                    "fajly": {"slovnyky.json": {"sha256": hashlib.sha256((d / "slovnyky.json").read_bytes()).hexdigest()}}}
+            (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+            return d
+
+        def onovyty(d, zbii=None):
+            def zav(url, sh):
+                shutil.copy(d / url.rsplit("/", 1)[1], sh)
+
+            def urlopen(req, timeout=None):
+                return _V((d / "meta.json").read_bytes())
+            orig = os.replace
+
+            def replace(a, b):
+                if zbii and os.path.basename(b) == zbii:
+                    raise OSError("імітація збою")
+                orig(a, b)
+
+            def zapusk():
+                with patch.object(m, "KESH", str(kesh)), patch.object(m, "zavantazhyty", zav), \
+                        patch.object(m.urllib.request, "urlopen", urlopen), patch.object(os, "replace", replace), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        return m.onovyty_indeks(prymusovo=True)
+                    except SystemExit:
+                        return None
+            try:
+                return contextvars.Context().run(zapusk)
+            finally:
+                for f in getattr(m, "_zamky", {}).values():
+                    f.close()
+                getattr(m, "_zamky", {}).clear()
+
+        def mitka(db):
+            if not db:
+                return None
+            con = sqlite3.connect(db)
+            try:
+                return con.execute("SELECT itemid FROM echr").fetchone()[0]
+            finally:
+                con.close()
+        if mitka(onovyty(vypusk("A"))) != "A":
+            return True, "перший випуск не активовано"
+        for zbii in ("hudoc.sqlite", "slovnyky.json", "active"):
+            db = onovyty(vypusk("B-" + zbii.replace(".", "_")), zbii)
+            if mitka(db) != "A":
+                vady.append(f"збій перед заміною «{zbii}»: активне — {mitka(db)}")
+        for x in ("C", "D", "E"):
+            onovyty(vypusk(x))
+        gen = [x.name for x in (kesh / "indeks").iterdir() if x.is_dir()]
+        if len(gen) != 2:
+            vady.append(f"після випусків лишилося тек {len(gen)} (очікувано 2: активне й попереднє): {sorted(gen)}")
+    return bool(vady), vady or "збої не змінюють активного; лишається 2 покоління"
+
+
 PEREVIRKY = [
     (3, "praktyka_poshuk", "номери пунктів «2.1.» і «3.Текст»", p03),
     (10, "lpd", "друге рішення позиції за --sprava", p10),
@@ -1445,6 +1542,8 @@ PEREVIRKY = [
     ("Н1", "praktyka_poshuk", "ВП ВС: один ID ЄДРСР, різні дати чи провадження", pN1),
     ("Н2", "praktyka_poshuk", "DOCX ВП ВС: межі run — перенесення рядка, формат, номер пункту", pN2),
     ("Н7", "smysl", "--porivniaty: пропущений чи зайвий запис, NaN, штраф", pN7),
+    ("Н3", "hudoc", "резюме з префіксом перед «[Ukrainian Translation]»", pN3),
+    ("Н6", "hudoc", "покоління індексу HUDOC: збій перемикання, очищення", pN6),
 ]
 
 

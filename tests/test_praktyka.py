@@ -31,6 +31,10 @@ audyt_kontrol_praktyky.py на пакеті аудиту.
 1.1.0 (№ 9 — протокол P19, № 32) і hudoc.py 0.9.0 (№ 32); для AudytEtap5Smysl потрібні numpy, bm25s, PyStemmer (без них
 — пропуск із причиною; у GitHub Actions ставляться окремим кроком). Тести hudoc.py (класи Hudoc…, Daty, AudytRaund1, AudytEtap3) запускає й процес
 «Тести hudoc.py» репозиторію espl-hudoc (tests/testy.sh) — на hudoc.py з push у джерело, до оновлення копії.
+
+Клас AudytRaund3 (з 20.12.2026) — рецензія раунду 3, етапи R3-1 і R3-3 (Н1, Н2, № 3, Н7, Н9, Н12). Клас AudytRaund3Hudoc
+(з 20.12.2026) — етап R3-2: hudoc.py 0.10.0 — Н3 (резюме з префіксом) і Н6 (покоління індексу HUDOC з очищенням; читач
+в окремому процесі); на 0.9.0 падають усі 9, запускає й tests/testy.sh espl-hudoc.
 """
 import argparse
 import importlib.util
@@ -892,6 +896,265 @@ class AudytRaund3(unittest.TestCase):
         self.assertTrue(kontrol.p26b(Parser())[0])
 
 
+class AudytRaund3Hudoc(unittest.TestCase):
+    """Аудит практики, рецензія раунду 3, етап R3-2 (20.12.2026): hudoc.py 0.10.0 — Н3 (резюме перед «[Ukrainian
+    Translation]») і Н6 (покоління індексу: перевірений комплект в окремій теці, одне перемикання покажчика, читач
+    тримає своє покоління, прибирання старих поколінь). Тести аудитора (Praktyka_R3_tests.py: test_N3_prefix_*,
+    test_N6_install; extra.py: test_classification_pair, test_failure_and_reader) і нові тести очищення. На hudoc.py
+    0.9.0 падають усі, крім test_N6_install (позитивний контроль: збій заміни словників і в 0.9.0 не чіпав бази)."""
+
+    def setUp(self):
+        import pathlib, tempfile
+        self._t = tempfile.TemporaryDirectory()
+        self.addCleanup(self._t.cleanup)
+        self.t = pathlib.Path(self._t.name)
+        if hasattr(hudoc, "_zamky"):
+            self.addCleanup(self._kinets_procesu)
+
+    # ---------- Н3 ----------
+    def _rezume(self, tytul):
+        d = hudoc.klasyfikuvaty_pereklad(dict(itemid="test", docname=tytul + " – CASE X [Ukrainian Translation] by the "
+                                                                                  "Ministry of Justice of Ukraine"))
+        self.assertNotEqual(d["vyd"], "повний переклад")
+
+    def test_N3_prefix_ua(self): self._rezume("Резюме")
+
+    def test_N3_prefix_en(self): self._rezume("Legal summary")
+
+    def test_N3_para_perekladu(self):
+        """extra.py test_classification_pair: резюме з префіксом не стає парою оригіналу."""
+        for prefix, ok in [("", True), ("Резюме ", False), ("Legal summary ", False)]:
+            row = hudoc.klasyfikuvaty_pereklad(dict(itemid="B", ecli="E", docname=prefix + "CASE X [Ukrainian Translation]"))
+            self.assertEqual(bool(hudoc.vybraty_pereklad(dict(itemid="A", ecli="E"), [row])[0]), ok, prefix)
+
+    # ---------- Н6: допоміжне ----------
+    def _vypusk(self, mitka):
+        """Тека релізу: hudoc.sqlite.gz (echr з одним рядком mitka), slovnyky.json, meta.json із SHA-256."""
+        import gzip, hashlib, json, sqlite3
+        d = self.t / ("reliz-" + mitka)
+        d.mkdir()
+        db = d / "x.sqlite"
+        con = sqlite3.connect(db); con.execute("CREATE TABLE echr(itemid TEXT)")
+        con.execute("INSERT INTO echr VALUES (?)", (mitka,)); con.commit(); con.close()
+        (d / "hudoc.sqlite.gz").write_bytes(gzip.compress(db.read_bytes()))
+        db.unlink()
+        (d / "slovnyky.json").write_text(json.dumps({"tag": mitka}), encoding="utf-8")
+        meta = {"zibrano": "2026-12-20T00:00:" + mitka[-2:].rjust(2, "0") + "Z", "echr": 1,
+                "sha256_gz": hashlib.sha256((d / "hudoc.sqlite.gz").read_bytes()).hexdigest(),
+                "fajly": {"slovnyky.json": {"sha256": hashlib.sha256((d / "slovnyky.json").read_bytes()).hexdigest()}}}
+        (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        return d
+
+    def _onovyty(self, reliz, kesh):
+        """onovyty_indeks(prymusovo=True) з релізом із теки reliz (мережу підмінено); повертає (шлях бази, журнал)."""
+        import contextlib, contextvars, io, shutil
+        from unittest.mock import patch
+
+        def zav(url, sh):
+            shutil.copy(reliz / url.rsplit("/", 1)[1], sh)
+
+        def urlopen(req, timeout=None):
+            return kontrol._V((reliz / "meta.json").read_bytes())
+
+        def zapusk():
+            with patch.object(hudoc, "KESH", str(kesh)), patch.object(hudoc, "zavantazhyty", zav), \
+                    patch.object(hudoc.urllib.request, "urlopen", urlopen), contextlib.redirect_stderr(io.StringIO()) as e:
+                return hudoc.onovyty_indeks(prymusovo=True), e.getvalue()
+        try:
+            return contextvars.Context().run(zapusk)   # кожен запуск — як окремий процес CLI (свій закріплений покажчик)
+        finally:
+            self._kinets_procesu()
+
+    def _kinets_procesu(self):
+        """Кінець «процесу» CLI: замки поколінь, які він тримав, відпускаються (як під час виходу процесу)."""
+        z = getattr(hudoc, "_zamky", {})
+        for f in z.values():
+            f.close()
+        z.clear()
+
+    def _mitka(self, db):
+        import sqlite3
+        con = sqlite3.connect(db)
+        try:
+            return con.execute("SELECT itemid FROM echr").fetchone()[0]
+        finally:
+            con.close()
+
+    def _pokolinnia(self, kesh):
+        return sorted(x.name for x in (kesh / "indeks").iterdir() if x.is_dir() and x.name.startswith("gen-"))
+
+    def _chytach(self, kesh):
+        """Окремий процес-читач: закріплює активне покоління (indeks_db), друкує мітку, чекає файла stop."""
+        import subprocess, time
+        kod = ("import importlib.util,sys,os,time,sqlite3\n"
+               "s=importlib.util.spec_from_file_location('h',sys.argv[1]);h=importlib.util.module_from_spec(s);"
+               "s.loader.exec_module(h)\n"
+               "h.KESH=sys.argv[2];db=h.indeks_db();c=sqlite3.connect(db);"
+               "print(c.execute('SELECT itemid FROM echr').fetchone()[0],flush=True);c.close()\n"
+               "while not os.path.exists(sys.argv[3]): time.sleep(0.05)\n"
+               "print(sqlite3.connect(h.indeks_db()).execute('SELECT itemid FROM echr').fetchone()[0],flush=True)\n")
+        stop = self.t / ("stop-" + str(time.time_ns()))
+        pr = subprocess.Popen([sys.executable, "-I", "-c", kod, hudoc.__file__, str(kesh), str(stop)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        pershyi = pr.stdout.readline().strip()
+
+        def zupynyty():
+            stop.touch()
+            out, err = pr.communicate(timeout=30)
+            return out.strip(), err
+        return pershyi, zupynyty
+
+    # ---------- Н6: тести аудитора ----------
+    def test_N6_install(self):
+        """Praktyka_R3_tests.py test_N6_install: збій заміни словників не чіпає попередньої бази й словників."""
+        import gzip, hashlib, os
+        from unittest.mock import patch
+        k = self.t / "indeks"; k.mkdir()
+        db = k / "hudoc.sqlite"; db.write_bytes(b"old")
+        sl = self.t / "slovnyky.json"; sl.write_bytes(b"{}")
+        files = {"hudoc.sqlite.gz": gzip.compress(b"new"), "slovnyky.json": b'{"new":1}'}
+        meta = {"sha256_gz": hashlib.sha256(files["hudoc.sqlite.gz"]).hexdigest(),
+                "fajly": {"slovnyky.json": {"sha256": hashlib.sha256(files["slovnyky.json"]).hexdigest()}}}
+        orig = os.replace
+
+        def move(a, b):
+            if os.path.abspath(b) == str(sl):
+                raise OSError("simulated")
+            orig(a, b)
+
+        def download(url, dst):
+            with open(dst, "wb") as f:
+                f.write(files[url.split("/")[-1]])
+        with patch.object(hudoc, "KESH", str(self.t)), patch.object(hudoc, "zavantazhyty", download), \
+                patch.object(os, "replace", move), patch("sys.stderr"):
+            try:
+                hudoc.aktyvuvaty_indeks(meta)
+            except (OSError, hudoc.KomplektNeAktyvovano):
+                pass
+        self.assertEqual((db.read_bytes(), sl.read_bytes()), (b"old", b"{}"))
+
+    def test_N6_zbii_i_chytach(self):
+        """extra.py test_failure_and_reader: читач лишається на своєму поколінні; збій перед заміною бази, словників чи
+        покажчика не змінює активного; новий випуск після збоїв — активний; чужі словники в теці — база не цілісна."""
+        import contextvars, gzip, hashlib, json, os, pathlib, sqlite3
+        from unittest.mock import patch
+        (self.t / "indeks").mkdir()
+
+        def release(tag):
+            f = self.t / tag
+            db = sqlite3.connect(f); db.execute("CREATE TABLE echr(itemid TEXT)")
+            db.execute("INSERT INTO echr VALUES (?)", (tag,)); db.commit(); db.close()
+            files = {"hudoc.sqlite.gz": gzip.compress(f.read_bytes()), "slovnyky.json": json.dumps({"tag": tag}).encode()}
+            meta = {"sha256_gz": hashlib.sha256(files["hudoc.sqlite.gz"]).hexdigest(),
+                    "fajly": {"slovnyky.json": {"sha256": hashlib.sha256(files["slovnyky.json"]).hexdigest()}}}
+
+            def download(url, dst):
+                pathlib.Path(dst).write_bytes(files[url.split("/")[-1]])
+            with patch.object(hudoc, "zavantazhyty", download):
+                hudoc.aktyvuvaty_indeks(meta)
+
+        def current():
+            path = hudoc.indeks_db()
+            self.assertTrue(path)
+            db = sqlite3.connect(path)
+            try:
+                return db.execute("SELECT itemid FROM echr").fetchone()[0], hudoc.slovnyky()["tag"]
+            finally:
+                db.close()
+        with patch.object(hudoc, "KESH", str(self.t)), patch.object(hudoc, "zibraty_slovnyky", side_effect=AssertionError), \
+                patch("sys.stderr"):
+            contextvars.Context().run(release, "A")
+            reader = contextvars.Context()
+            self.assertEqual(reader.run(current), ("A", "A"))
+            move = os.replace
+            for i, name in enumerate(["hudoc.sqlite", "slovnyky.json", "active"]):
+                def crash(src, dst, name=name):
+                    if pathlib.Path(dst).name == name:
+                        raise OSError("simulated")
+                    move(src, dst)
+                with patch.object(os, "replace", crash), self.assertRaises((OSError, hudoc.KomplektNeAktyvovano)):
+                    contextvars.Context().run(release, "B" + str(i))
+                self.assertEqual(contextvars.Context().run(current), ("A", "A"), name)
+            contextvars.Context().run(release, "C")
+            self.assertEqual(contextvars.Context().run(current), ("C", "C"))
+            self.assertEqual(reader.run(current), ("A", "A"))
+            self.assertEqual(len(self._pokolinnia(self.t)), 2, "збій лишив неповну теку покоління")
+
+            def zipsuvaty():
+                pathlib.Path(hudoc.indeks_teka(), "slovnyky.json").write_text('{"tag":"wrong"}')
+                return hudoc.indeks_db()
+            self.assertIsNone(contextvars.Context().run(zipsuvaty))
+
+    # ---------- Н6: очищення поколінь (нові) ----------
+    def test_N6_chotyry_vypusky_dva_pokolinnia(self):
+        """Чотири випуски поспіль: лишаються активне й одне попереднє; у журналі — звільнене місце."""
+        kesh = self.t / "kesh"
+        for i, m in enumerate(["R01", "R02", "R03", "R04"]):
+            db, log = self._onovyty(self._vypusk(m), kesh)
+            self.assertEqual(self._mitka(db), m)
+            self.assertEqual(len(self._pokolinnia(kesh)), min(i + 1, 2), log)
+        self.assertIn("звільнено", log)
+
+    def test_N6_chytach_trymaie_staroie(self):
+        """Читач в окремому процесі тримає покоління R01: два наступні оновлення його не видаляють (читач і далі читає
+        R01), після завершення читача — наступне оновлення видаляє."""
+        kesh = self.t / "kesh"
+        self._onovyty(self._vypusk("R01"), kesh)
+        r01 = self._pokolinnia(kesh)
+        pershyi, zupynyty = self._chytach(kesh)
+        self.assertEqual(pershyi, "R01")
+        for m in ("R02", "R03"):
+            _, log = self._onovyty(self._vypusk(m), kesh)
+        self.assertIn(r01[0], self._pokolinnia(kesh), log)
+        self.assertEqual(len(self._pokolinnia(kesh)), 3)
+        self.assertIn("зайняті читачами", log)
+        out, err = zupynyty()
+        self.assertEqual(out.split(), ["R01"], err[-2000:])   # перший рядок прочитано раніше (pershyi)
+        _, log = self._onovyty(self._vypusk("R04"), kesh)
+        self.assertNotIn(r01[0], self._pokolinnia(kesh), log)
+        self.assertEqual(len(self._pokolinnia(kesh)), 2)
+
+    def test_N6_stara_rozkladka(self):
+        """Розкладка до 0.10.0 (база, meta.json, lokalni.json у корені indeks/, словники в корені кешу) без
+        підтвердженого стану не читається (повторне завантаження в покоління); після першого перемикання файли кореня
+        видаляються, звільнене місце — у журналі."""
+        import json, os, shutil
+        kesh = self.t / "kesh"
+        idx = kesh / "indeks"; idx.mkdir(parents=True)
+        db, _ = self._onovyty(self._vypusk("R00"), self.t / "dzherelo")
+        for x in ("hudoc.sqlite", "meta.json", "lokalni.json"):
+            shutil.copy(os.path.join(os.path.dirname(db), x), idx / x)
+        (kesh / "slovnyky.json").write_text(json.dumps({"tag": "R00"}), encoding="utf-8")
+        db, log = self._onovyty(self._vypusk("R01"), kesh)
+        self.assertEqual(self._mitka(db), "R01")
+        self.assertFalse(any((idx / x).exists() for x in ("hudoc.sqlite", "meta.json", "lokalni.json")), log)
+        self.assertFalse((kesh / "slovnyky.json").exists())
+        self.assertIn("звільнено", log)
+        self.assertEqual(len(self._pokolinnia(kesh)), 1)
+
+    def test_N6_nezavershene_pokolinnia(self):
+        """Незавершена тека novyi-*: свіжа (може писати інший процес) чи під замком — лишається; стара без замка —
+        видаляється."""
+        import os
+        kesh = self.t / "kesh"
+        self._onovyty(self._vypusk("R01"), kesh)
+        idx = kesh / "indeks"
+        svizha, stara, zamknena = idx / "novyi-svizha", idx / "novyi-stara", idx / "novyi-zamknena"
+        for d in (svizha, stara, zamknena):
+            d.mkdir(); (d / "hudoc.sqlite.gz").write_bytes(b"x" * 1000)
+        for d in (stara, zamknena):
+            os.utime(d, (1, 1))
+        z = hudoc._zamok(str(zamknena), vykliuchnyi=True) if hasattr(hudoc, "_zamok") else None
+        try:
+            self._onovyty(self._vypusk("R02"), kesh)
+        finally:
+            if z:
+                z.close()
+        self.assertTrue(svizha.exists())
+        self.assertFalse(stara.exists())
+        self.assertTrue(zamknena.exists())
+
+
 class KontrolSymptomiv(unittest.TestCase):
     """audyt_kontrol_praktyky.py: механіка, а не стан вад (стан — у AudytRaund1)."""
 
@@ -910,7 +1173,7 @@ class KontrolSymptomiv(unittest.TestCase):
                                                  15, 16, "17б", "18б", "18в", 20, "21а", "21б", "21в", "21г", "36а", "36б",
                                                  22, "23а", "23б", "26б", "26в", "26г", "27б", 28, "29а", "29б", 31, "32а",
                                                  "32б", "33а", "33б", "34а", "34б", "9а", "9б", "9в", "32в", "32г",
-                                                 "Н1", "Н2", "Н7"])
+                                                 "Н1", "Н2", "Н7", "Н3", "Н6"])
         self.assertTrue(all(x["stan"] == "не перевірено" for x in rez))
         self.assertIsNone(l06)
 
