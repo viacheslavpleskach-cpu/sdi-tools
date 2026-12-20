@@ -688,6 +688,38 @@ class HudocPoznachkyPerekladiv(unittest.TestCase):
         self.assertEqual(self.zapyty, ["001-5"])   # повторюється лише документ із помилкою
         self.assertEqual(zv["z_poperednoho"], 3, zv)
 
+    def test_staryi_bez_nomeriv_perechytuietsia_raz(self):
+        """hudoc.py 0.10.1: рядок попереднього випуску «без номерів» без жодного пункту, записаний до правила 0.8.1
+        (TSV без поля pozn), — можливо, порожній текст (001-221420 переходив із випуску у випуск як «без номерів»),
+        тож перечитується один раз; рядки з пунктами й рядки за новими правилами (pozn = 2) — без запиту."""
+        import csv, sqlite3
+        stari = [k for k in hudoc.POZN_POLIA if k != "pozn"]
+        poperedni = os.path.join(self.t.name, "stara.tsv")
+        with open(poperedni, "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=stari, delimiter="\t", lineterminator="\n")
+            w.writeheader()
+            for i, punktiv, bez in (("001-1", 4, 0), ("001-2", 7, 0), ("001-3", 0, 1)):
+                w.writerow(dict(dict.fromkeys(stari, ""), itemid=i, createddate="2020-01-01T00:00:00",
+                                rozbir=str(hudoc.ROZBIR_VERSIA), punktiv=punktiv, bez_nomeriv=bez, pereviryno="2026-12-20"))
+        self.html["001-3"] = ""                       # HUDOC віддає порожній текст
+        zv = self.zibraty(poperedni)
+        self.assertEqual(sorted(self.zapyty), ["001-3", "001-5"])
+        self.assertEqual((zv["z_poperednoho"], zv["povtorno_bez_nomeriv"]), (2, 1), zv)
+        con = sqlite3.connect(self.db); con.row_factory = sqlite3.Row
+        r = {x["itemid"]: dict(x) for x in con.execute("SELECT * FROM pozn_perekladiv")}
+        con.close()
+        self.assertIn("порожн", r["001-3"]["pomylka"], r["001-3"])
+        self.assertEqual({x["pozn"] for x in r.values()}, {hudoc.POZN_VERSIA})
+        # справжній текст без номерів за новими правилами — наступного разу без запиту
+        self.html["001-3"] = self.POCH + "<p>Текст без нумерації пунктів, лише абзаци.</p>"
+        self.zibraty(os.path.join(self.t.name, "pereklady_poznachky.tsv"))
+        nova = os.path.join(self.t.name, "nova.tsv")
+        os.replace(os.path.join(self.t.name, "pereklady_poznachky.tsv"), nova)
+        self.zapyty.clear()
+        zv = self.zibraty(nova)
+        self.assertEqual(self.zapyty, ["001-5"])
+        self.assertEqual(zv["povtorno_bez_nomeriv"], 0, zv)
+
     def test_punkt_i_pereklad_pokazuiut(self):
         import io, contextlib
         from types import SimpleNamespace

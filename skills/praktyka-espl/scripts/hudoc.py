@@ -50,7 +50,7 @@ import contextvars, tempfile
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.10.0"
+VERSIA = "0.10.1"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -1667,8 +1667,16 @@ def cmd_struktura(a):
 
 # ---------- позначки нумерації перекладів Мін'юсту (з 0.8.0, № 216 реєстру пропозицій) ----------
 POZN_POLIA = ["itemid", "createddate", "rozbir", "punktiv", "maks_n", "dubli", "vypravleni", "vidokremleni", "propusky",
-              "bez_nomeriv", "pomylka", "pereviryno"]
+              "bez_nomeriv", "pomylka", "pereviryno", "pozn"]
 POZN_TSV = "pereklady_poznachky.tsv"
+# Версія правил позначок (поле pozn). 2 — з 0.10.1: порожній текст — помилка (з 0.8.1). Рядки попереднього випуску без
+# pozn = 2 з bez_nomeriv = 1 і без жодного пункту могли бути порожнім текстом (001-221420), тож перечитуються один раз.
+POZN_VERSIA = "2"
+
+
+def staryi_bez_nomeriv(st):
+    """Рядок попереднього випуску за правилами до 0.8.1 без жодного пункту — можливо, порожній текст, а не «без номерів»."""
+    return st.get("pozn") != POZN_VERSIA and str(st.get("bez_nomeriv")) == "1" and str(st.get("punktiv") or "0") == "0"
 
 
 def poznachky_dokumenta(p):
@@ -1737,7 +1745,8 @@ def zibraty_poznachky(db, teka, poperedni=None, biudzhet_s=None):
     """Після збирання індексу: розбір усіх повних перекладів Мін'юсту / Офісу Уповноваженого (за назвою, як pereklad)
     і таблиця позначок нумерації — у hudoc.sqlite (pozn_perekladiv) і в TSV релізу. Рядки попереднього випуску
     (poperedni — TSV) з тією самою версією розбору й датою документа беруться без запиту; документи з помилкою
-    перечитуються. biudzhet_s — межа часу: що не встигли — «не перевірено (межа часу)». Повертає звіт."""
+    перечитуються, а з 0.10.1 — один раз і рядки «без номерів» без жодного пункту, записані до правила 0.8.1
+    (staryi_bez_nomeriv: порожній текст тоді записувався як «без номерів» — 001-221420, № 216 реєстру пропозицій). biudzhet_s — межа часу: що не встигли — «не перевірено (межа часу)». Повертає звіт."""
     t0 = time.time(); z0 = LICHYLNYK["zapyty"]
     con = sqlite3.connect(db); con.row_factory = sqlite3.Row
     pereklady = [dict(r) for r in con.execute("SELECT itemid, docname, createddate FROM echr WHERE languageisocode='UKR'")
@@ -1747,15 +1756,17 @@ def zibraty_poznachky(db, teka, poperedni=None, biudzhet_s=None):
         with open(poperedni, encoding="utf-8") as f:
             stari = {r["itemid"]: r for r in csv.DictReader(f, delimiter="\t")}
     sohodni = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    rows, novi, z_pop, pomylky, mezha, pidriad = [], 0, 0, 0, 0, 0
+    rows, novi, z_pop, pomylky, mezha, pidriad, povtorno = [], 0, 0, 0, 0, 0, 0
     for i, r in enumerate(sorted(pereklady, key=lambda x: x["itemid"]), 1):
         st = stari.get(r["itemid"])
         if st and st.get("rozbir") == str(ROZBIR_VERSIA) and st.get("createddate") == (r.get("createddate") or "") \
-                and not st.get("pomylka"):
-            rows.append({k: st.get(k, "") for k in POZN_POLIA}); z_pop += 1
+                and not st.get("pomylka") and not staryi_bez_nomeriv(st):
+            rows.append(dict({k: st.get(k, "") for k in POZN_POLIA}, pozn=POZN_VERSIA)); z_pop += 1
             continue
+        if st and not st.get("pomylka") and staryi_bez_nomeriv(st):
+            povtorno += 1
         rr = {"itemid": r["itemid"], "createddate": r.get("createddate") or "", "rozbir": str(ROZBIR_VERSIA),
-              "pereviryno": sohodni}
+              "pereviryno": sohodni, "pozn": POZN_VERSIA}
         if biudzhet_s is not None and time.time() - t0 > biudzhet_s:
             rr.update(pomylka="межа часу збирання — перевірити наступного тижня"); mezha += 1
         elif pidriad >= 20:
@@ -1784,7 +1795,8 @@ def zibraty_poznachky(db, teka, poperedni=None, biudzhet_s=None):
         w = csv.DictWriter(f, fieldnames=POZN_POLIA, delimiter="\t", lineterminator="\n")
         w.writeheader(); w.writerows(rows)
     z_pozn = sum(1 for x in rows if not x.get("pomylka") and opys_poznachok(x).split(" (")[0] != "без позначок")
-    zvit = {"perekladiv": len(pereklady), "pereviryno": novi, "z_poperednoho": z_pop, "pomylok": pomylky,
+    zvit = {"perekladiv": len(pereklady), "pereviryno": novi, "z_poperednoho": z_pop, "povtorno_bez_nomeriv": povtorno,
+            "pomylok": pomylky,
             "mezha_chasu": mezha, "z_poznachkamy": z_pozn, "rozbir": ROZBIR_VERSIA,
             "zapytiv": LICHYLNYK["zapyty"] - z0, "sekund": round(time.time() - t0)}
     log(f"Позначки перекладів Мін'юсту: {json.dumps(zvit, ensure_ascii=False)}")
