@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Тести пакета зовнішнього аудиту на заново розпакованому архіві — без сусідніх репозиторіїв і без мережі.
 
-Автор: В'ячеслав Плескач. Версія 1.2.0 (20.12.2026; рецензія раунду 3, етап R3-4): набір sdi-poshuk —
+Автор: В'ячеслав Плескач. Версія 1.3.0 (20.12.2026; рецензія раунду 3, § 5 п. 4 — пакет раунду 4): --vykliuchyty
+ЧАСТИНА_ID[=причина] — тести, id яких містить частину, не запускаються взагалі (стан «виключено» з причиною; тести
+з викликами Judex — test_judex., Pokhodzhennia31); набір postanovi_VP-VS-monitoring — tests/test_reiestr.py (№ 1; підготовка — публічна копія
+індексу ВП ВС з 06_indeksy_i_dobirky, бо робочого індексу в пакеті немає).
+Версія 1.2.0 (20.12.2026; рецензія раунду 3, етап R3-4): набір sdi-poshuk —
 tests/test_p19.py (протокол P19 і матриця формулювань, Н8, Н13; без мережі й моделі). Версія 1.1.0 (20.12.2026; рецензія раунду 3, Н9): обов'язкові набори — непорожні; повні ID
 обов'язкових методів (POTRIBNI) — кожен рівно один раз; невдалий підтест і ненульовий код процесу — невдача навіть за
 непорожнього результату. Версія 1.0.0 (20.12.2026): аудит «Судова практика у документах ВРП», № 35 (критерій
@@ -38,7 +42,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 sys.dont_write_bytecode = True
 
 # (назва набору, тека в 03_kod, команда: discover (start, pattern) або shell)
@@ -51,6 +55,7 @@ NABORY = [
     ("cjeu-indeks", "cjeu-indeks", ("discover", "tests", "test_*.py")),
     ("espl-hudoc: tests/testy.sh", "espl-hudoc", ("shell", "bash tests/testy.sh ../sdi-tools")),
     ("sdi-poshuk: test_p19", "sdi-poshuk", ("discover", "tests", "test_p19.py")),
+    ("postanovi_VP-VS-monitoring: test_reiestr", "postanovi_VP-VS-monitoring", ("discover", "tests", "test_reiestr.py")),
 ]
 # тест (частина id) → чому обов'язковий
 OBOVIAZKOVI = {
@@ -69,6 +74,7 @@ SKILY_ZI_SKRYPTAMY = ["praktyka-vs-lpd", "praktyka-espl", "praktyka-codices", "p
 ZBIRACH = r'''
 import json, sys, unittest
 start, pattern, top, out = sys.argv[1:5]
+vykl = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
 sys.path.insert(0, top)   # як «python3 -m unittest discover -s tests» з кореня репозиторію (корінь — у sys.path)
 rez = []
 class R(unittest.TextTestResult):
@@ -88,6 +94,16 @@ class R(unittest.TextTestResult):
         st = "не завантажено" if t.__class__.__name__ in ("_FailedTest", "ModuleImportFailure") else "помилка"
         self._z(t, st, self._exc_info_to_string(e, t)[-600:])
 s = unittest.defaultTestLoader.discover(start, pattern=pattern)
+def plasko(n):
+    for i in n:
+        if isinstance(i, unittest.TestSuite): yield from plasko(i)
+        else: yield i
+zalyshyty = []
+for t in plasko(s):
+    ch = next((k for k in vykl if k in t.id()), None)
+    if ch is None: zalyshyty.append(t)
+    else: rez.append({"test": t.id(), "stan": "виключено", "info": vykl[ch]})
+s = unittest.TestSuite(zalyshyty)
 unittest.TextTestRunner(resultclass=R, verbosity=0, stream=open("/dev/null", "w")).run(s)
 json.dump(rez, open(out, "w", encoding="utf-8"), ensure_ascii=False)
 '''
@@ -118,6 +134,16 @@ def pidhotovka(P):
             cil.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(dz, cil)
             dii.append(f"cp -r 02_skily/{s} 03_kod/sdi-tools/skills/{s}")
+    # 1.3.0: test_reiestr.py копіює indeks/Індекс_практики_ВП_ВС.md; робочого індексу (імена — № 8) у пакеті немає —
+    # береться публічна копія з 06_indeksy_i_dobirky
+    pv = P / "03_kod" / "postanovi_VP-VS-monitoring"
+    pub = P / "06_indeksy_i_dobirky" / "Індекс_практики_ВП_ВС_публічний.md"
+    cil = pv / "indeks" / "Індекс_практики_ВП_ВС.md"
+    if (pv / "tests").is_dir() and not cil.exists() and pub.is_file():
+        cil.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(pub, cil)
+        dii.append("cp 06_indeksy_i_dobirky/Індекс_практики_ВП_ВС_публічний.md "
+                   "03_kod/postanovi_VP-VS-monitoring/indeks/Індекс_практики_ВП_ВС.md (публічна копія; робочий індекс у пакет не входить)")
     return dii
 
 
@@ -143,8 +169,11 @@ def seredovyshche(tmp):
     return env
 
 
-def vykonaty(P):
-    rez = {"versiia": VERSION, "paket": P.name, "pidhotovka": pidhotovka(P), "zalezhnosti": versii(), "nabory": []}
+def vykonaty(P, vykliuchyty=None):
+    """vykliuchyty — {частина id тесту: причина}: такі тести не запускаються (стан «виключено»)."""
+    vykliuchyty = dict(vykliuchyty or {})
+    rez = {"versiia": VERSION, "paket": P.name, "pidhotovka": pidhotovka(P), "zalezhnosti": versii(), "nabory": [],
+           "vykliucheno": vykliuchyty}
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
         zbirach = t / "zbirach.py"
@@ -160,11 +189,12 @@ def vykonaty(P):
                 continue
             if vyd == "discover":
                 out = t / f"{teka}_{len(rez['nabory'])}.json"
-                cmd = [sys.executable, "-I", str(zbirach), str(d / arg[0]), arg[1], str(d), str(out)]
+                cmd = [sys.executable, "-I", str(zbirach), str(d / arg[0]), arg[1], str(d), str(out),
+                       json.dumps(vykliuchyty, ensure_ascii=False)]
                 nab["komanda"] = f"cd 03_kod/{teka} && python3 -I -m unittest discover -s {arg[0]} -p '{arg[1]}'"
                 r = subprocess.run(cmd, cwd=str(d), env=env, capture_output=True, text=True, timeout=1800)
                 testy = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else []
-                if r.returncode or not testy:
+                if r.returncode or not [x for x in testy if x["stan"] != "виключено"]:
                     testy += [{"test": "(запуск)", "stan": "не завантажено", "info": (r.stderr or r.stdout or f"код {r.returncode}, набір порожній")[-600:]}]
                 for x in testy:
                     x["test"] = f"{teka}/{x['test']}" if not x["test"].startswith("(") else x["test"]
@@ -179,7 +209,7 @@ def vykonaty(P):
             for x in nab["testy"]:
                 lich[x["stan"]] = lich.get(x["stan"], 0) + 1
             nab["lichba"] = lich
-            nab["stan"] = "добре" if set(lich) <= {"пройдено", "пропущено", "очікувана невдача"} else "є проблеми"
+            nab["stan"] = "добре" if set(lich) <= {"пройдено", "пропущено", "очікувана невдача", "виключено"} else "є проблеми"
             rez["nabory"].append(nab)
     vsi = [x for n in rez["nabory"] for x in n.get("testy", [])]
     obov = []
@@ -215,21 +245,24 @@ def markdown(rez):
               + ").", ""]
     r += ["Підготовка дерева: " + ("; ".join(f"`{d}`" for d in rez["pidhotovka"]) or "не потрібна") + ".", "",
           "Залежності: " + ", ".join(f"{k} {v or '— немає'}" for k, v in rez["zalezhnosti"].items()) + ".", "",
-          "| Набір | Команда | Пройдено | Пропущено | Очікувана невдача | Невдача / помилка | Не завантажено |",
-          "|---|---|---|---|---|---|---|"]
+          "| Набір | Команда | Пройдено | Пропущено | Очікувана невдача | Невдача / помилка | Не завантажено | Виключено |",
+          "|---|---|---|---|---|---|---|---|"]
     for n in rez["nabory"]:
         if n.get("stan") == "немає в пакеті":
-            r.append(f"| {n['nabir']} | — | немає в пакеті | | | | |")
+            r.append(f"| {n['nabir']} | — | немає в пакеті | | | | | |")
             continue
         l = n["lichba"]
         r.append(f"| {n['nabir']} | `{n['komanda']}` | {l.get('пройдено', 0)} | {l.get('пропущено', 0)} | "
                  f"{l.get('очікувана невдача', 0)} | {l.get('невдача', 0) + l.get('помилка', 0) + l.get('неочікуваний успіх', 0)} | "
-                 f"{l.get('не завантажено', 0)} |")
+                 f"{l.get('не завантажено', 0)} | {l.get('виключено', 0)} |")
     r += ["", "Обов'язкові (мають пройти, а не бути пропущеними):"]
     for o in rez["oboviazkovi"]:
         r.append(f"- `{o['kliuch']}` — {o['chomu']}: тестів {o['testiv']}, пройшли {o['proishly']}"
                  + (f"; не пройшли: {'; '.join(o['ne_proishly'])}" if o["ne_proishly"] else ""))
-    prop = [x for n in rez["nabory"] for x in n.get("testy", []) if x["stan"] != "пройдено"]
+    if rez.get("vykliucheno"):
+        r += ["", "Виключено із запуску (не виконувалися): "
+              + "; ".join(f"`{k}` — {v}" for k, v in rez["vykliucheno"].items()) + "."]
+    prop = [x for n in rez["nabory"] for x in n.get("testy", []) if x["stan"] not in ("пройдено", "виключено")]
     if prop:
         r += ["", "Не «пройдено» (з причиною):"]
         r += [f"- {x['test']} — {x['stan']}" + (f": {ostannii(x['info'])}" if x.get("info") else "") for x in prop]
@@ -245,7 +278,10 @@ def main():
     ap.add_argument("--md")
     ap.add_argument("--json")
     ap.add_argument("--do-zvitu", action="store_true", help=argparse.SUPPRESS)  # виклик зі skily_audyt.py
+    ap.add_argument("--vykliuchyty", action="append", default=[], metavar="ЧАСТИНА_ID[=причина]",
+                    help="не запускати тести, id яких містить частину (стан «виключено»); можна кілька разів")
     a = ap.parse_args()
+    vykl = dict((x.split("=", 1) + ["виключено при запуску (--vykliuchyty)"])[:2] for x in a.vykliuchyty)
     if bool(a.paket) == bool(a.arkhiv):
         ap.error("потрібна тека пакета або --arkhiv")
     with tempfile.TemporaryDirectory() as t:
@@ -260,7 +296,7 @@ def main():
         if not (P / "03_kod").is_dir():
             print(f"Немає теки 03_kod у {P}", file=sys.stderr)
             return 2
-        rez = vykonaty(P)
+        rez = vykonaty(P, vykl)
         if arkh:
             rez["arkhiv"] = arkh
             rez["do_zvitu"] = a.do_zvitu

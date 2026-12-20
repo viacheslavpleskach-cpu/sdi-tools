@@ -28,11 +28,20 @@ skily_audyt_instruktsiia_proektu.md. 1.3 (20.12.2026; № 218 реєстру п�
 стадій; код виправлень і тести); ключ matrytsia — матриця «до / після» всіх знахідок (audyt_matrytsia.py на клонах
 edrsr-tool і sdi-tools з історією) → 05_kontrolni_zapusky/matrytsia.md і .json, {MATRYTSIA} у завданні; клон без
 історії чи помилка матриці — у «чого бракує».
+1.8 (20.12.2026; аудит практики, етап R3-5 — пакет раунду 4): bazova успадковується вкладено (praktyka_r4 → praktyka_r3 →
+praktyka); statusy_nazva — ім'я таблиці стану; vykliuchyty_testy / kontrol_bez — тести й перевірки контролю, які не
+запускаються взагалі (виклики Judex; рецензія раунду 3, § 5 п. 4), і в «до», і в «після»; testy_audytora + --dodatok-audytora
+ZIP — тести аудитора (SHA-256 архіву звіряється з конфігом) на пакеті попереднього раунду і на цьому → {TESTY_AUDYTORA},
+05_kontrolni_zapusky/testy_audytora.*; {TESTY_DO_PISLIA} — тести на розпакованому архіві: звіт попереднього пакета з тим
+самим фільтром проти цього; zvirka_kopii — копії скриптів у 02_skily/*/scripts проти джерел у 03_kod (SHA-256, версії)
+→ {ZVIRKA_KOPII}, 05_kontrolni_zapusky/zvirka_kopii.*; протокол передачі поза архівом: <архів>.sha256 і
+<назва>_<дата>_protokol_peredachi.md (SHA-256 кінцевого ZIP, кількість файлів, входи й підсумки перевірок).
 
 Запуск (з будь-якої теки, окрім теки скрипта; спершу — скіл «sdi-tools», get.sh):
   python3 -I <sdi-tools>/skily_audyt.py zibraty --tema edrsr|praktyka|vsi --out /home/claude/audyt \
       [--kloni /home/claude/repos:/home/claude] [--dokumenty /mnt/project] [--bez-zapuskiv] [--pomicheno <файл .md>]
       [--data РРРР-ММ-ДД] [--biudzhet 300000] [--poperednii <ZIP пакета попереднього раунду>]
+      [--dodatok-audytora <ZIP додатка аудитора з тестами>]
 
 Що робить для кожної теми:
   1. 02_ — скіли: теки скілів плагінів (edrsr-court-decisions, sdi-tools) і скілів-карток (за koreni_skiliv).
@@ -79,7 +88,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.7"
+VERSIIA = "1.8"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -455,14 +464,22 @@ def odnym_failom(P, zaholovok, out_base, biudzhet):
 
 # ---------- складання ----------
 
-def kontrol_symptomiv(skrypt, P, K, nenul):
+def bez_arg(slovnyk, kliuch):
+    """{N: причина} → ["--bez", "N=причина", …] (для --vykliuchyty — kliuch="--vykliuchyty")."""
+    rez = []
+    for k, v in (slovnyk or {}).items():
+        rez += [kliuch, f"{k}={v}"]
+    return rez
+
+
+def kontrol_symptomiv(skrypt, P, K, nenul, bez=None):
     """Запускає скрипт контролю на теці пакета; повертає таблицю Markdown. «Не перевірено» — у nenul (перелік «чого бракує»);
     симптоми — лише в таблиці: це стан коду, а не нестача в пакеті."""
     if not skrypt.is_file():
         nenul.append(f"контроль симптомів: немає {skrypt.name}")
         return f"- контроль не виконано: немає `{skrypt.name}`"
     r = zapusk([sys.executable, "-I", str(skrypt), str(P), "--md", str(K / "kontrol_symptomiv.md"),
-                "--json", str(K / "kontrol_symptomiv.json")], cwd=str(K), timeout=300)
+                "--json", str(K / "kontrol_symptomiv.json")] + bez_arg(bez, "--bez"), cwd=str(K), timeout=300)
     jf = K / "kontrol_symptomiv.json"
     if r.returncode == 2 or not jf.is_file():
         nenul.append(f"контроль симптомів: код {r.returncode} — {(r.stderr or r.stdout).strip()[:200]}")
@@ -480,7 +497,7 @@ def tema_konfig(cfg, tema):
     t = dict(cfg["temy"][tema])
     if "bazova" not in t:
         return t
-    b = json.loads(json.dumps(cfg["temy"][t["bazova"]]))
+    b = json.loads(json.dumps(tema_konfig(cfg, t["bazova"])))   # 1.8: вкладене успадкування
     zaminy = t.pop("zapusky_zaminy", {})
     b["zapusky"] = [zaminy.get(z["id"], z) for z in b.get("zapusky", [])]
     for k in [k for k in t if k.endswith("_dodatkovo")]:
@@ -495,7 +512,7 @@ def tema_konfig(cfg, tema):
     return b
 
 
-def kontrol_poperednii(skrypt, arkhiv_zip):
+def kontrol_poperednii(skrypt, arkhiv_zip, bez=None):
     """Контроль симптомів на пакеті попереднього раунду (розпакованому в тимчасову теку). → {n: (stan, vyvid)}."""
     import tempfile
     import zipfile
@@ -508,7 +525,8 @@ def kontrol_poperednii(skrypt, arkhiv_zip):
             z.extractall(t)
         korin = next(d for d in pathlib.Path(t).iterdir() if d.is_dir())
         jf = pathlib.Path(t) / "k.json"
-        zapusk([sys.executable, "-I", str(skrypt), str(korin), "--json", str(jf)], cwd=t, timeout=600)
+        zapusk([sys.executable, "-I", str(skrypt), str(korin), "--json", str(jf)] + bez_arg(bez, "--bez"),
+               cwd=t, timeout=600)
         if not jf.is_file():
             return {}
         return {str(x["n"]): (x["stan"], x["vyvid"]) for x in json.loads(jf.read_text(encoding="utf-8"))["perevirky"]}
@@ -537,7 +555,8 @@ def statusy_tablytsia(shliakh, pislia, do, do_dzherelo):
         y = dict(x, do_faktychno=d, pislia_faktychno=pis)
         rez.append(y)
         kom = [str(c).replace("|", "¦").replace("\n", " ") for c in
-               (x["n"], x["status"], f"{x.get('etap', '')}: {x.get('versii', '')}", x.get("fail", ""), x.get("vkhid", ""),
+               (x["n"], x["status"] + (f" (рецензія R3: {x['rishennia_r3']})" if x.get("rishennia_r3") else ""),
+                f"{x.get('etap', '')}: {x.get('versii', '')}", x.get("fail", ""), x.get("vkhid", ""),
                 x.get("ochikuvano", ""), d, pis, x.get("testy", ""), x.get("zalyshok", ""))]
         ryadky.append("| " + " | ".join(kom) + " |")
     shapka = (f"Джерело «до» для перевірок контролю: {do_dzherelo}." if do else
@@ -545,13 +564,14 @@ def statusy_tablytsia(shliakh, pislia, do, do_dzherelo):
     return shapka + "\n\n" + "\n".join(ryadky), rez
 
 
-def testy_paketa(skrypt, arkhiv_zip, K, nenul):
+def testy_paketa(skrypt, arkhiv_zip, K, nenul, vykliuchyty=None):
     """Тести на заново розпакованому архіві (audyt_testy_paketa.py; № 35) → Markdown; проблеми — у nenul."""
     if not skrypt.is_file():
         nenul.append(f"тести пакета: немає {skrypt.name}")
         return f"- тести не запускалися: немає `{skrypt.name}`"
     r = zapusk([sys.executable, "-I", str(skrypt), "--arkhiv", str(arkhiv_zip), "--do-zvitu",
-                "--md", str(K / "testy_paketa.md"), "--json", str(K / "testy_paketa.json")], cwd=str(K), timeout=3600)
+                "--md", str(K / "testy_paketa.md"), "--json", str(K / "testy_paketa.json")]
+               + bez_arg(vykliuchyty, "--vykliuchyty"), cwd=str(K), timeout=3600)
     jf = K / "testy_paketa.json"
     if r.returncode == 2 or not jf.is_file():
         nenul.append(f"тести пакета: код {r.returncode} — {(r.stderr or r.stdout).strip()[-200:]}")
@@ -585,6 +605,232 @@ def matrytsia_paketa(skrypt, edrsr, sdi, K, nenul):
             return f"- матрицю не сформовано (код {r.returncode})"
     print(f"  матриця «до / після»: код {r.returncode} — {(r.stdout or '').strip().splitlines()[-1:]}")
     return md.read_text(encoding="utf-8").strip()
+
+
+VERSIIA_RE = re.compile(r"""^(?:VERSION|VERSIA|VERSIIA|__version__)\s*=\s*["']([^"']+)["']""", re.M)
+
+
+def _versiia(f):
+    try:
+        m = VERSIIA_RE.search(f.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
+
+
+def zvirka_kopii(P):
+    """1.8: копії скриптів у 02_skily/*/scripts/ проти джерел у 03_kod/ (крім копій sdi-tools/skills/) — за іменем файла
+    і найдовшим спільним кінцем шляху; SHA-256 і рядок версії. → [{kopiia, dzherelo, stan, versii}]."""
+    P = pathlib.Path(P)
+    dzherela = [f for f in (P / "03_kod").rglob("*.py")
+                if f.is_file() and "skills" not in f.relative_to(P / "03_kod").parts[1:2]] if (P / "03_kod").is_dir() else []
+    rez = []
+    for k in sorted((P / "02_skily").glob("*/scripts/**/*.py")):
+        rel = k.relative_to(P / "02_skily").parts[2:]          # шлях усередині scripts/
+        kand = [f for f in dzherela if f.name == k.name]
+        if not kand:
+            rez.append({"kopiia": k.relative_to(P).as_posix(), "dzherelo": "", "stan": "джерела в пакеті немає",
+                        "versii": _versiia(k)})
+            continue
+
+        def spilne(f):
+            a, b = list(reversed(rel)), list(reversed(f.relative_to(P / "03_kod").parts))
+            n = 0
+            while n < min(len(a), len(b)) and a[n] == b[n]:
+                n += 1
+            return n
+        d = max(kand, key=spilne)
+        hk, hd = (hashlib.sha256(x.read_bytes()).hexdigest() for x in (k, d))
+        vk, vd = _versiia(k), _versiia(d)
+        rez.append({"kopiia": k.relative_to(P).as_posix(), "dzherelo": d.relative_to(P).as_posix(),
+                    "stan": "збігається" if hk == hd else "різниться",
+                    "versii": vk if vk == vd else f"{vk or '—'} / {vd or '—'}", "sha256": hk[:16]})
+    return rez
+
+
+def zvirka_kopii_md(rez):
+    if not rez:
+        return "- копій скриптів у `02_skily/*/scripts/` немає"
+    r = ["| Копія (02_skily) | Джерело (03_kod) | Стан | Версія (копія / джерело) |", "|---|---|---|---|"]
+    r += [f"| `{x['kopiia']}` | {('`' + x['dzherelo'] + '`') if x['dzherelo'] else '—'} | {x['stan']} | {x['versii'] or '—'} |"
+          for x in rez]
+    n = sum(1 for x in rez if x["stan"] == "збігається")
+    return f"Копії скриптів скілів проти джерел у пакеті: збігаються {n} з {len(rez)} (побайтово, SHA-256).\n\n" + "\n".join(r)
+
+
+UT_ZAHOLOVOK = re.compile(r"^(\w+) \(([\w.]+)\)(?: \[[^\]]*\])?\s*\.\.\.", re.M)
+UT_STAN = re.compile(r"(?:^|\s)(ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)\s*$")
+UT_NAZVY = {"ok": "OK", "FAIL": "FAIL", "ERROR": "ERROR", "expected failure": "очікувана невдача",
+            "unexpected success": "неочікуваний успіх"}
+
+
+def rozibraty_unittest(vyvid):
+    """Вивід unittest -v → {Клас.тест: OK / FAIL / ERROR / пропущено / …} (1.8; тести аудитора)."""
+    rez = {}
+    zah = list(UT_ZAHOLOVOK.finditer(vyvid))
+    for i, m in enumerate(zah):
+        kinets = zah[i + 1].start() if i + 1 < len(zah) else len(vyvid)
+        seg = vyvid[m.end():kinets]
+        for stop in ("\n\n=====", "\n=====", "\n-----", "\nRan "):
+            if stop in seg:
+                seg = seg[:seg.index(stop)]
+        stan = "невідомо"
+        for ryadok in seg.splitlines():
+            s2 = UT_STAN.search(ryadok.strip())
+            if s2:
+                st = s2.group(1)
+                stan = "пропущено" if st.startswith("skipped") else UT_NAZVY.get(st, st)
+        nazva, dzh = m.group(1), m.group(2)
+        povna = dzh if dzh.endswith("." + nazva) else f"{dzh}.{nazva}"
+        if povna.startswith("__main__."):
+            povna = povna[len("__main__."):]
+        rez[povna] = stan
+    return rez
+
+
+def testy_audytora(opys, dodatok, do_zip, P, K, nenul):
+    """1.8: тести з додатка аудитора (ZIP; SHA-256 звіряється з конфігом) на пакеті попереднього раунду («до») і на цьому
+    («після»); кожен файл: python3 -B -E -s <файл> <корінь пакета>, мережу закрито, HOME і кеші тимчасові, корінь — копія.
+    → Markdown; 05_kontrolni_zapusky/testy_audytora.json і журнали testy_audytora/<файл>_<до|після>.txt."""
+    import tempfile
+    import zipfile
+    if not dodatok:
+        nenul.append("тести аудитора: --dodatok-audytora не задано")
+        return "- тести аудитора не запускалися: --dodatok-audytora не задано"
+    h = hashlib.sha256(pathlib.Path(dodatok).read_bytes()).hexdigest()
+    if h != opys["sha256"]:
+        nenul.append(f"тести аудитора: SHA-256 додатка {h[:16]}… не збігається з конфігом")
+        return f"- тести аудитора не запускалися: інший архів (SHA-256 {h[:16]}…)"
+    zh = K / "testy_audytora"
+    zh.mkdir(exist_ok=True)
+    rez = {"dodatok": pathlib.Path(dodatok).name, "sha256": h, "faily": {}}
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        dod = t / "dodatok"
+        with zipfile.ZipFile(dodatok) as z:
+            for i in z.infolist():
+                pp = pathlib.PurePosixPath(i.filename)
+                if pp.is_absolute() or ".." in pp.parts:
+                    raise SystemExit(f"Небезпечний шлях в архіві {dodatok}: {i.filename}")
+            z.extractall(dod)
+        korinni = {}
+        if do_zip:
+            with zipfile.ZipFile(do_zip) as z:
+                for i in z.infolist():
+                    pp = pathlib.PurePosixPath(i.filename)
+                    if pp.is_absolute() or ".." in pp.parts:
+                        raise SystemExit(f"Небезпечний шлях в архіві {do_zip}: {i.filename}")
+                z.extractall(t / "do")
+            korinni["до"] = next(d for d in (t / "do").iterdir() if d.is_dir())
+        else:
+            nenul.append("тести аудитора: --poperednii не задано — колонки «до» немає")
+        korinni["після"] = t / "pislia" / P.name
+        shutil.copytree(P, korinni["після"], ignore=shutil.ignore_patterns("*_chastyna*.md", "*_odnym_failom.md"))
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        bez = "http://127.0.0.1:9"
+        env.update(HTTPS_PROXY=bez, HTTP_PROXY=bez, https_proxy=bez, http_proxy=bez, NO_PROXY="", no_proxy="",
+                   HOME=str(t / "home"), XDG_CACHE_HOME=str(t / "kesh"), PYTHONDONTWRITEBYTECODE="1")
+        (t / "home").mkdir()
+        for f in opys["faily"]:
+            rez["faily"][f] = {}
+            for etap, korin in korinni.items():
+                r = zapusk([sys.executable, "-B", "-E", "-s", str(dod / f), str(korin)], cwd=str(dod), timeout=1800, env=env)
+                vyvid = ((r.stdout or "") + (r.stderr or "")).replace(str(t), "<тимч>")
+                (zh / f"{pathlib.Path(f).stem}_{'do' if etap == 'до' else 'pislia'}.txt").write_text(vyvid, encoding="utf-8")
+                testy = rozibraty_unittest(vyvid)
+                if not testy:     # не unittest (test_matrix.py): за кодом виходу й останнім рядком
+                    ost = [x for x in vyvid.strip().splitlines() if x.strip()][-1:] or [""]
+                    testy = {f: "OK" if r.returncode == 0 else f"код {r.returncode}: {ost[0][:120]}"}
+                rez["faily"][f][etap] = {"kod": r.returncode, "testy": testy}
+    (K / "testy_audytora.json").write_text(json.dumps(rez, ensure_ascii=False, indent=1), encoding="utf-8")
+    ryadky = ["| Файл | Тест | До (попередній пакет) | Після (цей пакет) |", "|---|---|---|---|"]
+    pidsumok = []
+    for f, etapy in rez["faily"].items():
+        imena = list(dict.fromkeys(list(etapy.get("до", {}).get("testy", {})) + list(etapy.get("після", {}).get("testy", {}))))
+        for n in imena:
+            ryadky.append(f"| `{f}` | {n} | {etapy.get('до', {}).get('testy', {}).get(n, '—')} | "
+                          f"{etapy.get('після', {}).get('testy', {}).get(n, '—')} |")
+        for etap in ("до", "після"):
+            if etap in etapy:
+                tt = list(etapy[etap]["testy"].values())
+                pidsumok.append(f"`{f}`, {etap}: OK {tt.count('OK')} з {len(tt)} (код {etapy[etap]['kod']})")
+        pis = etapy.get("після", {})
+        if pis and pis.get("kod"):
+            nenul.append(f"тести аудитора `{f}` на цьому пакеті: код {pis['kod']} — див. testy_audytora.md")
+    print("  тести аудитора: " + "; ".join(pidsumok))
+    return (f"Додаток аудитора `{rez['dodatok']}` (SHA-256 `{h}`), файли: {', '.join('`' + f + '`' for f in opys['faily'])}. "
+            "Кожен файл — окремим процесом на копії пакета, без мережі; журнали — `05_kontrolni_zapusky/testy_audytora/`.\n\n"
+            + "; ".join(pidsumok) + ".\n\n" + "\n".join(ryadky))
+
+
+def testy_do_pislia(do_zip, K, vykliuchyty):
+    """1.8: тести на розпакованому архіві — звіт попереднього пакета (05_kontrolni_zapusky/testy_paketa.json) з тим
+    самим фільтром vykliuchyty проти звіту цього пакета, за наборами."""
+    import zipfile
+    pis = K / "testy_paketa.json"
+    if not pis.is_file():
+        return "- порівняння не виконано: звіту тестів цього пакета немає"
+    pis = json.loads(pis.read_text(encoding="utf-8"))
+    do = None
+    if do_zip:
+        with zipfile.ZipFile(do_zip) as z:
+            imia = next((n for n in z.namelist() if n.endswith("05_kontrolni_zapusky/testy_paketa.json")), None)
+            if imia:
+                do = json.loads(z.read(imia).decode("utf-8"))
+    vykl = list((vykliuchyty or {}).keys())
+
+    def lich(rez):
+        out = {}
+        for n in rez["nabory"]:
+            l = {}
+            for x in n.get("testy", []):
+                st = "виключено" if any(k in x["test"] for k in vykl) else x["stan"]
+                l[st] = l.get(st, 0) + 1
+            out[n["nabir"]] = l if n.get("testy") else {n.get("stan", "—"): 0}
+        return out
+    ld, lp = (lich(do) if do else {}), lich(pis)
+
+    def f(l):
+        if not l:
+            return "—"
+        return ", ".join(f"{k} {v}" if v else k for k, v in sorted(l.items()))
+    r = [f"Фільтр в обох колонках: {', '.join('`' + k + '`' for k in vykl) or 'немає'} (у «до» — вилучено з лічби звіту "
+         "попереднього пакета; у «після» — не запускалися).", "",
+         "| Набір | До (звіт попереднього пакета) | Після (цей пакет) |", "|---|---|---|"]
+    for n in list(dict.fromkeys(list(ld) + list(lp))):
+        r.append(f"| {n} | {f(ld.get(n))} | {f(lp.get(n))} |")
+
+    def razom(l):
+        s = {}
+        for x in l.values():
+            for k, v in x.items():
+                s[k] = s.get(k, 0) + v
+        return s
+    r += ["", f"Разом: до — {f(razom(ld))}; після — {f(razom(lp))}."]
+    return "\n".join(r)
+
+
+def protokol_peredachi(arkhiv, dani, zaholovok):
+    """1.8: протокол передачі поза архівом (рецензія раунду 3, № 35: «хеш кінцевого ZIP — зовнішнім протоколом»):
+    <архів>.sha256 у форматі sha256sum і <назва архіву без .zip>_protokol_peredachi.md. → шлях протоколу."""
+    arkhiv = pathlib.Path(arkhiv)
+    h = hashlib.sha256(arkhiv.read_bytes()).hexdigest()
+    pathlib.Path(str(arkhiv) + ".sha256").write_text(f"{h}  {arkhiv.name}\n", encoding="utf-8")
+    r = [f"# Протокол передачі: {zaholovok}", "",
+         f"Сформовано {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} скриптом "
+         f"`skily_audyt.py` {VERSIIA}. Протокол — поза архівом: архів не може містити власного хешу.", "",
+         "| Поле | Значення |", "|---|---|",
+         f"| Архів | `{arkhiv.name}` |", f"| SHA-256 | `{h}` |", f"| Розмір, байт | {arkhiv.stat().st_size} |"]
+    for k, v in dani.items():
+        if isinstance(v, dict):
+            for k2, v2 in v.items():
+                r.append(f"| {k}: {k2} | {v2} |")
+        else:
+            r.append(f"| {k} | {v} |")
+    r += ["", f"Перевірка: `sha256sum -c {arkhiv.name}.sha256` у теці з архівом."]
+    f = arkhiv.with_name(arkhiv.stem + "_protokol_peredachi.md")
+    f.write_text("\n".join(r) + "\n", encoding="utf-8")
+    return f
 
 
 def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
@@ -726,7 +972,7 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     # 4а. контроль відомих симптомів на коді пакета (без мережі; і з --bez-zapuskiv)
     kontrol_md = ""
     if t.get("kontrol"):
-        kontrol_md = kontrol_symptomiv(TUT / t["kontrol"], P, K, nenul)
+        kontrol_md = kontrol_symptomiv(TUT / t["kontrol"], P, K, nenul, t.get("kontrol_bez"))
     # 4б. стан знахідок з фактичними «до» і «після» (1.4)
     statusy_md = ""
     if t.get("statusy"):
@@ -736,7 +982,7 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
                       json.loads((K / "kontrol_symptomiv.json").read_text(encoding="utf-8"))["perevirky"]}
         do, do_dz = {}, ""
         if a.poperednii and t.get("kontrol"):
-            do = kontrol_poperednii(TUT / t["kontrol"], a.poperednii)
+            do = kontrol_poperednii(TUT / t["kontrol"], a.poperednii, t.get("kontrol_bez"))
             hsh = hashlib.sha256(pathlib.Path(a.poperednii).read_bytes()).hexdigest()
             do_dz = (f"`{t['kontrol']}` поточної версії на пакеті `{pathlib.Path(a.poperednii).name}` "
                      f"(SHA-256 {hsh[:16]}…)")
@@ -746,12 +992,27 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
             if not do:
                 nenul.append("контроль на пакеті попереднього раунду не дав результату")
         statusy_md, rez = statusy_tablytsia(TUT / t["statusy"], pislia, do, do_dz)
-        (K / "statusy_1_36.md").write_text(statusy_md + "\n", encoding="utf-8")
-        (K / "statusy_1_36.json").write_text(json.dumps(rez, ensure_ascii=False, indent=1), encoding="utf-8")
+        sn = t.get("statusy_nazva", "statusy_1_36")
+        (K / f"{sn}.md").write_text(statusy_md + "\n", encoding="utf-8")
+        (K / f"{sn}.json").write_text(json.dumps(rez, ensure_ascii=False, indent=1), encoding="utf-8")
     # 4в. матриця «до / після» (1.7)
     matr_md = ""
     if t.get("matrytsia"):
         matr_md = matrytsia_paketa(TUT / "audyt_matrytsia.py", kloni_temy.get("edrsr-tool"), TUT, K, nenul)
+    # 4г. звірка копій скриптів і тести аудитора до / після (1.8)
+    zvirka_md = ""
+    if t.get("zvirka_kopii"):
+        zk = zvirka_kopii(P)
+        zvirka_md = zvirka_kopii_md(zk)
+        (K / "zvirka_kopii.md").write_text(zvirka_md + "\n", encoding="utf-8")
+        (K / "zvirka_kopii.json").write_text(json.dumps(zk, ensure_ascii=False, indent=1), encoding="utf-8")
+        for x in zk:
+            if x["stan"] != "збігається":
+                nenul.append(f"копія {x['kopiia']}: {x['stan']}" + (f" ({x['dzherelo']})" if x["dzherelo"] else ""))
+        print(f"  звірка копій: {sum(1 for x in zk if x['stan'] == 'збігається')} з {len(zk)} збігаються")
+    ta_md = ""
+    if t.get("testy_audytora"):
+        ta_md = testy_audytora(t["testy_audytora"], getattr(a, "dodatok_audytora", None), a.poperednii, P, K, nenul)
     # 5. завдання
     shablon = (TUT / t["shablon"]).read_text(encoding="utf-8")
     pomicheno = pathlib.Path(a.pomicheno).read_text(encoding="utf-8").strip() if a.pomicheno else "- нічого"
@@ -761,9 +1022,12 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
             .replace("{TABLYTSIA_ZAPUSKIV}", tablytsia(rezultaty)).replace("{POMICHENO}", pomicheno)
             .replace("{NEMAIE}", nemaie_md).replace("{KONTROL}", kontrol_md or "- контроль симптомів для цієї теми не передбачено")
             .replace("{STATUSY}", statusy_md or "- таблицю стану для цієї теми не передбачено")
-            .replace("{MATRYTSIA}", matr_md or "- матрицю для цієї теми не передбачено"))
+            .replace("{MATRYTSIA}", matr_md or "- матрицю для цієї теми не передбачено")
+            .replace("{ZVIRKA_KOPII}", zvirka_md or "- звірку копій для цієї теми не передбачено")
+            .replace("{TESTY_AUDYTORA}", ta_md or "- тести аудитора для цієї теми не передбачено"))
     if not t.get("testy_paketa"):
         zavd = zavd.replace("{TESTY}", "- тести пакета для цієї теми не передбачено")
+        zavd = zavd.replace("{TESTY_DO_PISLIA}", "- тести пакета для цієї теми не передбачено")
     (P / "00_ЗАВДАННЯ_АУДИТОРУ.md").write_text(zavd, encoding="utf-8")
     # 6. адреси, секрети, суми, архів, версія одним файлом
     sekrety, _ = znaity(P, zaminyty_noreply=True, rozshyrennia=TEKSTOVI, propustyty=())
@@ -785,13 +1049,15 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
         # архів і версія одним файлом перескладаються (інші файли ті самі — SHA256SUMS.txt)
         sk = P / "03_kod" / "sdi-tools" / t["testy_paketa"]
         nenul_do = len(nenul)
-        testy_md = testy_paketa(sk if sk.is_file() else TUT / t["testy_paketa"], arkhiv, K, nenul)
+        testy_md = testy_paketa(sk if sk.is_file() else TUT / t["testy_paketa"], arkhiv, K, nenul,
+                                t.get("vykliuchyty_testy"))
+        dp_md = testy_do_pislia(a.poperednii, K, t.get("vykliuchyty_testy"))
         nove = nenul[nenul_do:]
         vse_nemaie = nemaie + nenul
         nemaie_md = "\n".join(f"- {x[:1].upper()}{x[1:]}." for x in vse_nemaie) if vse_nemaie else \
             "- Нічого з того, що збирає скрипт, не бракує."
         zavd = (P / "00_ЗАВДАННЯ_АУДИТОРУ.md").read_text(encoding="utf-8")
-        zavd = zavd.replace("{TESTY}", testy_md)
+        zavd = zavd.replace("{TESTY}", testy_md).replace("{TESTY_DO_PISLIA}", dp_md)
         if nove:
             zavd = zavd.replace("- Нічого з того, що збирає скрипт, не бракує.", nemaie_md)
             for x in nove:
@@ -813,6 +1079,34 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
 
     shutil.copy2(P / "00_ЗАВДАННЯ_АУДИТОРУ.md", out / f"00_Завдання_аудитору_{tema}.md")
     vsogo = sum(1 for x in P.rglob("*") if x.is_file())
+    # 7. протокол передачі поза архівом (1.8): SHA-256 кінцевого ZIP, входи, підсумки
+    dani = {"файлів у пакеті": vsogo, "SHA256SUMS.txt (SHA-256)": hashlib.sha256((P / "SHA256SUMS.txt").read_bytes()).hexdigest()
+            if (P / "SHA256SUMS.txt").is_file() else "немає"}
+    vkhody = {}
+    if a.poperednii:
+        vkhody[f"попередній пакет {pathlib.Path(a.poperednii).name}"] = hashlib.sha256(pathlib.Path(a.poperednii).read_bytes()).hexdigest()
+    if getattr(a, "dodatok_audytora", None):
+        vkhody[f"додаток аудитора {pathlib.Path(a.dodatok_audytora).name}"] = hashlib.sha256(pathlib.Path(a.dodatok_audytora).read_bytes()).hexdigest()
+    if vkhody:
+        dani["входи (SHA-256)"] = vkhody
+    pidsumky = {}
+    for imia, klych in (("kontrol_symptomiv.json", "контроль симптомів"), ("testy_paketa.json", "тести на розпакованому архіві")):
+        jf = K / imia
+        if jf.is_file():
+            d = json.loads(jf.read_text(encoding="utf-8"))
+            if "perevirky" in d:
+                st = {}
+                for x in d["perevirky"]:
+                    st[x["stan"]] = st.get(x["stan"], 0) + 1
+                pidsumky[klych] = ", ".join(f"{k} {v}" for k, v in st.items())
+            else:
+                pidsumky[klych] = ", ".join(f"{k} {v}" for k, v in d.get("usogo", {}).items()) + f"; dobre = {d.get('dobre')}"
+    if pidsumky:
+        dani["підсумки"] = pidsumky
+    if vse_nemaie:
+        dani["чого бракує / ненульові запуски"] = len(vse_nemaie)
+    prot = protokol_peredachi(arkhiv, dani, t["zaholovok"])
+    print(f"  протокол передачі: {prot.name}; SHA-256 архіву — {arkhiv.name}.sha256")
     print(f"ПАКЕТ {tema}: {arkhiv} ({arkhiv.stat().st_size // 1024} КБ, файлів {vsogo}); одним файлом: "
           + ", ".join(f"{f.name} (≈{len(f.read_text(encoding='utf-8')) // 3} токенів)" for f in odn))
     nemaie_vsi += [f"[{tema}] {x}" for x in vse_nemaie]
@@ -842,7 +1136,7 @@ def main():
     ap = argparse.ArgumentParser(description="Пакет для зовнішнього аудиту скілів СДІ (sdi-tools skily_audyt.py " + VERSIIA + ")")
     sp = ap.add_subparsers(dest="komanda", required=True)
     z = sp.add_parser("zibraty", help="скласти пакет")
-    z.add_argument("--tema", required=True, help="тема зі skily_audyt.json (edrsr, edrsr_r3, praktyka, praktyka_r3) або vsi")
+    z.add_argument("--tema", required=True, help="тема зі skily_audyt.json (edrsr, edrsr_r3, praktyka, praktyka_r3, praktyka_r4) або vsi")
     z.add_argument("--out", required=True, help="тека результату (пакети, zip, версії одним файлом)")
     z.add_argument("--kloni", help="теки з готовими клонами через «:» (назва теки = назва репозиторію)")
     z.add_argument("--dokumenty", default="/mnt/project", help="тека документів проєкту (claude_*.md), типово /mnt/project")
@@ -851,6 +1145,7 @@ def main():
     z.add_argument("--data", help="дата пакета РРРР-ММ-ДД (типово — сьогодні)")
     z.add_argument("--biudzhet", type=int, help="бюджет токенів однієї частини версії одним файлом")
     z.add_argument("--poperednii", help="ZIP пакета попереднього раунду: контроль симптомів на ньому — колонка «до» (1.4)")
+    z.add_argument("--dodatok-audytora", help="ZIP додатка аудитора з тестами (ключ теми testy_audytora; SHA-256 — з конфігу) (1.8)")
     z.add_argument("--z-uchasnykamy", action="store_true",
                    help="не знеособлювати результати запусків (лише для внутрішньої перевірки)")
     a = ap.parse_args()

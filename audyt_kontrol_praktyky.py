@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Контроль відомих симптомів у коді скілів практики на пакеті зовнішнього аудиту.
 
-Автор: В'ячеслав Плескач. Версія 1.3.0 (20.12.2026): перевірки етапу 4 — CODICES і Суд ЄС (№ 22, 23а, 23б, 26б–26г,
+Автор: В'ячеслав Плескач. Версія 1.8.0 (20.12.2026; раунд 3, етап R3-5 — пакет раунду 4): --bez N (кілька разів;
+«N=причина») — перевірку не виконувати, стан «виключено» з причиною (рецензія раунду 3, § 5 п. 4: без викликів Judex —
+перевірка 31); код 0 — коли всі невиключені без симптому. Версія 1.3.0 (20.12.2026): перевірки етапу 4 — CODICES і Суд ЄС (№ 22, 23а, 23б, 26б–26г,
 27б, 28, 29а, 29б, 31, 32а, 32б, 33а, 33б, 34а, 34б; критерії закриття раунду 2), спільні з tests/test_praktyka.py
 (клас AudytEtap4). Модулі: codices-indeks (codices.py, zbir.py), cjeu-cellar (cjeu.py, cellar/zbir.py, cellar/judex.py),
 cjeu-indeks/zbir.py (потрібен duckdb; без нього — «не перевірено»).
@@ -76,7 +78,7 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 sys.dont_write_bytecode = True   # код пакета імпортується: __pycache__ не має з'явитися в теці пакета й архіві
 
 MODULI = {
@@ -1620,13 +1622,18 @@ def lichba_01(korin):
     return {"fail": kandydaty[0].name, "riadkiv": len(rows), "id": len(set(ids)), "dubli": dubli}
 
 
-def vykonaty(korin):
+def vykonaty(korin, bez=None):
+    """bez — {номер перевірки: причина}: такі перевірки не виконуються (стан «виключено»)."""
+    bez = {str(k): v for k, v in (bez or {}).items()}
     kod = korin / "03_kod"
     moduli, prychyny = {}, {}
     for imia, rel in MODULI.items():
         moduli[imia], prychyny[imia] = zavantazhyty(imia, kod / rel)
     rez = []
     for n, mod, opys, f in PEREVIRKY:
+        if str(n) in bez:
+            rez.append({"n": n, "opys": opys, "stan": "виключено", "vyvid": f"не запускалася: {bez[str(n)]}"})
+            continue
         if moduli[mod] is None:
             rez.append({"n": n, "opys": opys, "stan": "не перевірено", "vyvid": prychyny[mod]})
             continue
@@ -1669,12 +1676,15 @@ def main():
     ap.add_argument("paket", help="тека розпакованого пакета аудиту (з 03_kod/)")
     ap.add_argument("--md", help="записати таблицю Markdown у файл")
     ap.add_argument("--json", help="записати результат JSON у файл")
+    ap.add_argument("--bez", action="append", default=[], metavar="N[=причина]",
+                    help="не виконувати перевірку N (стан «виключено»); можна кілька разів")
     a = ap.parse_args()
+    bez = dict((x.split("=", 1) + ["виключено при запуску (--bez)"])[:2] for x in a.bez)
     korin = pathlib.Path(a.paket).resolve()
     if not (korin / "03_kod").is_dir():
         print(f"Немає теки 03_kod у {korin}", file=sys.stderr)
         return 2
-    rez, l06 = vykonaty(korin)
+    rez, l06 = vykonaty(korin, bez)
     md = markdown(rez, l06)
     print(md)
     if a.md:
@@ -1682,7 +1692,7 @@ def main():
     if a.json:
         pathlib.Path(a.json).write_text(json.dumps({"versiia": VERSION, "perevirky": rez, "n6": l06},
                                                    ensure_ascii=False, indent=1), encoding="utf-8")
-    return 0 if all(x["stan"] == "симптому немає" for x in rez) else 1
+    return 0 if all(x["stan"] in ("симптому немає", "виключено") for x in rez) else 1
 
 
 if __name__ == "__main__":

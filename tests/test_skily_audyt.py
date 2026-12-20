@@ -9,6 +9,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 KORIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, KORIN)
@@ -21,7 +22,7 @@ class TestKonfig(unittest.TestCase):
         self.temy = {tema: S.tema_konfig(self.cfg, tema) for tema in self.cfg["temy"]}
 
     def test_temy_i_shablony(self):
-        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "edrsr_r3", "praktyka", "praktyka_r3"})
+        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "edrsr_r3", "praktyka", "praktyka_r3", "praktyka_r4"})
         for tema, t in self.temy.items():
             s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
             for k in ("{DATA}", "{VERSII}", "{TABLYTSIA_ZAPUSKIV}", "{NEMAIE}", "{POMICHENO}"):
@@ -315,6 +316,145 @@ class TestOdnymFailom(unittest.TestCase):
             chastyny = S.odnym_failom(P, "Тест", str(pathlib.Path(d) / "T2"), 600)
             self.assertGreater(len(chastyny), 1)
             self.assertTrue(all("_chastyna" in f.name for f in chastyny))
+
+
+class TestRaund4(unittest.TestCase):
+    """1.8 (20.12.2026; аудит практики, етап R3-5): пакет раунду 4 — тема praktyka_r4 на основі praktyka_r3 (вкладене
+    успадкування), стан № 1–36 і Н1–Н13, тести аудитора до / після, фільтр тестів і перевірок із викликами Judex,
+    звірка копій скриптів, протокол передачі з SHA-256 кінцевого ZIP."""
+
+    def setUp(self):
+        self.cfg = S.konfig()
+
+    def test_tema_r4(self):
+        t = S.tema_konfig(self.cfg, "praktyka_r4")
+        r3 = S.tema_konfig(self.cfg, "praktyka_r3")
+        self.assertEqual(t["nazva"], "Audyt_Praktyka_R4")
+        # вкладене успадкування: склад R3 (P18, P19 без текстів, P19ф) — без змін
+        self.assertEqual([z["id"] for z in t["zapusky"]], [z["id"] for z in r3["zapusky"]])
+        self.assertEqual({z["id"]: z["cmd"] for z in t["zapusky"]}, {z["id"]: z["cmd"] for z in r3["zapusky"]})
+        for d in ("Аудит_практики_раунд_2_рецензія", "Аудит_практики_раунд_3_рецензія",
+                  "Аудит_практики_раунд_3_рішення_і_план", "Аудит_практики_контекст_і_план"):
+            self.assertIn(d, t["dokumenty"])
+        pv = t["repo"]["postanovi_VP-VS-monitoring"]["faily"]
+        for f in ("vpvs_daidzhest.py", "indeks/Реєстр_постанов_ВП_ВС.csv", "tests/test_reiestr.py",
+                  "indeks/Реєстр_ВП_ВС_альтернативні_записи.csv"):
+            self.assertIn(f, pv)
+        self.assertIn("otsinka/p19", t["repo"]["sdi-poshuk"]["teky"])
+        self.assertEqual(set(t["vykliuchyty_testy"]), {"test_judex.", "Pokhodzhennia31"})
+        self.assertEqual(set(t["kontrol_bez"]), {"31"})
+        self.assertEqual(t["testy_audytora"]["sha256"], "698c38f3b77d460c331e6c055e8fbaa41005d75731ec22ec0f7d9f13e21a45b0")
+        self.assertTrue(t.get("zvirka_kopii"))
+        s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
+        for k in ("{STATUSY}", "{TESTY}", "{KONTROL}", "{TESTY_AUDYTORA}", "{ZVIRKA_KOPII}", "{TESTY_DO_PISLIA}"):
+            self.assertIn(k, s)
+        for f in (t["statusy"], "audyt_kontrol_praktyky.py", "audyt_testy_paketa.py", "vpvs_docx_zvirka.py"):
+            self.assertIn(f, t["sdi_tools"])
+
+    def test_statusy_r4(self):
+        t = S.tema_konfig(self.cfg, "praktyka_r4")
+        d = json.loads(pathlib.Path(KORIN, t["statusy"]).read_text(encoding="utf-8"))
+        ids = [str(x["n"]) for x in d["punkty"]]
+        self.assertEqual(ids, [str(i) for i in range(1, 37)] + [f"Н{i}" for i in range(1, 14)])
+        import audyt_kontrol_praktyky as K
+        vidomi = {str(n) for n, *_ in K.PEREVIRKY}
+        for x in d["punkty"]:
+            for k in ("status", "rishennia_r3", "etap", "versii", "testy", "zalyshok"):
+                self.assertIn(k, x, f"{x['n']}: {k}")
+            for k in x.get("kontrol", []):
+                self.assertIn(str(k), vidomi, f"{x['n']}: перевірки {k} немає в контролі")
+
+    def test_kontrol_bez(self):
+        import audyt_kontrol_praktyky as K
+        vyklykano = []
+        perevirky = [(31, "judex_cj", "judex", lambda m: vyklykano.append(31) or (False, "")),
+                     ("Н1", "praktyka_poshuk", "інша", lambda m: (False, "ок"))]
+        with tempfile.TemporaryDirectory() as d, patch.object(K, "PEREVIRKY", perevirky), \
+                patch.object(K, "zavantazhyty", return_value=(object(), "")):
+            (pathlib.Path(d) / "03_kod").mkdir()
+            rez, _ = K.vykonaty(pathlib.Path(d), bez={"31": "виклики Judex"})
+        self.assertEqual(vyklykano, [])
+        self.assertEqual([(x["n"], x["stan"]) for x in rez], [(31, "виключено"), ("Н1", "симптому немає")])
+        self.assertIn("Judex", rez[0]["vyvid"])
+
+    def test_vykliuchennia_testiv(self):
+        import audyt_testy_paketa as A
+        with tempfile.TemporaryDirectory() as d:
+            P = pathlib.Path(d) / "pak"
+            tt = P / "03_kod" / "cjeu-cellar" / "tests"
+            tt.mkdir(parents=True)
+            slid = pathlib.Path(d) / "vykonano.txt"
+            (tt / "test_judex.py").write_text(
+                "import unittest\nclass Judex(unittest.TestCase):\n    def test_a(self):\n"
+                f"        open({str(slid)!r}, 'a').write('judex')\n", encoding="utf-8")
+            (tt / "test_inshyi.py").write_text(
+                "import unittest\nclass Pokhodzhennia31(unittest.TestCase):\n    def test_b(self): raise RuntimeError\n"
+                "class Inshyi(unittest.TestCase):\n    def test_c(self): pass\n", encoding="utf-8")
+            with patch.object(A, "NABORY", [("cjeu-cellar", "cjeu-cellar", ("discover", "tests", "test_*.py"))]), \
+                    patch.object(A, "OBOVIAZKOVI", {}):
+                rez = A.vykonaty(P, vykliuchyty={"test_judex.": "Judex", "Pokhodzhennia31": "Judex"})
+            self.assertFalse(slid.exists(), "виключений тест виконано")
+            st = {x["test"]: x["stan"] for x in rez["nabory"][0]["testy"]}
+            self.assertEqual(st["cjeu-cellar/test_judex.Judex.test_a"], "виключено")
+            self.assertEqual(st["cjeu-cellar/test_inshyi.Pokhodzhennia31.test_b"], "виключено")
+            self.assertEqual(st["cjeu-cellar/test_inshyi.Inshyi.test_c"], "пройдено")
+            self.assertTrue(rez["dobre"])
+            self.assertEqual(rez["vykliucheno"], {"test_judex.": "Judex", "Pokhodzhennia31": "Judex"})
+
+    def test_postanovi_u_naborakh(self):
+        import audyt_testy_paketa as A
+        self.assertIn(("discover", "tests", "test_reiestr.py"),
+                      [n[2] for n in A.NABORY if n[1] == "postanovi_VP-VS-monitoring"])
+
+    def test_pidhotovka_postanovi(self):
+        # test_reiestr.py копіює indeks/Індекс_практики_ВП_ВС.md; робочого індексу (з іменами — № 8) у пакеті немає —
+        # підготовка дерева бере публічну копію з 06_indeksy_i_dobirky і записує це у звіт
+        import audyt_testy_paketa as A
+        with tempfile.TemporaryDirectory() as d:
+            P = pathlib.Path(d)
+            (P / "03_kod/postanovi_VP-VS-monitoring/tests").mkdir(parents=True)
+            (P / "03_kod/postanovi_VP-VS-monitoring/indeks").mkdir()
+            (P / "06_indeksy_i_dobirky").mkdir()
+            (P / "06_indeksy_i_dobirky/Індекс_практики_ВП_ВС_публічний.md").write_text("# публічний\n", encoding="utf-8")
+            dii = A.pidhotovka(P)
+            self.assertEqual((P / "03_kod/postanovi_VP-VS-monitoring/indeks/Індекс_практики_ВП_ВС.md").read_text(encoding="utf-8"),
+                             "# публічний\n")
+            self.assertTrue(any("Індекс_практики_ВП_ВС_публічний.md" in x for x in dii))
+
+    def test_zvirka_kopii(self):
+        with tempfile.TemporaryDirectory() as d:
+            P = pathlib.Path(d)
+            for f, t in (("02_skily/praktyka-espl/scripts/hudoc.py", 'VERSIA = "0.10.0"\n'),
+                         ("03_kod/espl-hudoc/hudoc.py", 'VERSIA = "0.10.0"\n'),
+                         ("02_skily/praktyka-codices/scripts/codices.py", 'VERSION = "1.7.0"\n'),
+                         ("03_kod/codices-indeks/codices.py", 'VERSION = "1.6.0"\n'),
+                         ("02_skily/praktyka-cjeu/scripts/cjeu.py", "x = 1\n")):
+                (P / f).parent.mkdir(parents=True, exist_ok=True)
+                (P / f).write_text(t, encoding="utf-8")
+            rez = {x["kopiia"]: x for x in S.zvirka_kopii(P)}
+            self.assertEqual(rez["02_skily/praktyka-espl/scripts/hudoc.py"]["stan"], "збігається")
+            self.assertEqual(rez["02_skily/praktyka-codices/scripts/codices.py"]["stan"], "різниться")
+            self.assertEqual(rez["02_skily/praktyka-codices/scripts/codices.py"]["versii"], "1.7.0 / 1.6.0")
+            self.assertEqual(rez["02_skily/praktyka-cjeu/scripts/cjeu.py"]["stan"], "джерела в пакеті немає")
+
+    def test_rozbir_unittest(self):
+        vyvid = ("test_a (__main__.R3.test_a) ... ok\n"
+                 "test_b (__main__.R3.test_b) ... zhyvo: з кешу\nFAIL\n"
+                 "test_c (__main__.R3.test_c) ... ERROR\n"
+                 "test_d (__main__.R3.test_d) ... skipped 'немає'\n\nRan 4 tests in 0.1s\n")
+        self.assertEqual(S.rozibraty_unittest(vyvid),
+                         {"R3.test_a": "OK", "R3.test_b": "FAIL", "R3.test_c": "ERROR", "R3.test_d": "пропущено"})
+
+    def test_protokol_peredachi(self):
+        with tempfile.TemporaryDirectory() as d:
+            z = pathlib.Path(d) / "Audyt_X_2026-12-20.zip"
+            z.write_bytes(b"PK test")
+            f = S.protokol_peredachi(z, {"faiiv": 3, "vkhody": {"попередній пакет": "abc"}}, "Аудит X")
+            import hashlib
+            h = hashlib.sha256(b"PK test").hexdigest()
+            self.assertIn(h, f.read_text(encoding="utf-8"))
+            self.assertEqual(pathlib.Path(str(z) + ".sha256").read_text(encoding="utf-8"), f"{h}  {z.name}\n")
+            self.assertFalse(f.name.endswith(".zip"))
 
 
 class TestSekrety(unittest.TestCase):
