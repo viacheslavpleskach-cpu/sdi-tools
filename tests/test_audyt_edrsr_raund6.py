@@ -13,9 +13,8 @@ import kesh_perevirka as kp  # noqa: E402
 
 
 def parquet(path, n=3):
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-    pq.write_table(pa.table({'x': list(range(n))}), path)
+    import duckdb                       # є в CI sdi-tools (pyarrow — немає)
+    duckdb.sql(f"COPY (SELECT range AS x FROM range({n})) TO '{path}' (FORMAT parquet)")
 
 
 class Kesh48(unittest.TestCase):
