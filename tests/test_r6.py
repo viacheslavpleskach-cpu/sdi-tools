@@ -51,7 +51,7 @@ class Choice(unittest.TestCase):
         self.rules=U.dubli_tablytsia(str(Path(U.__file__).with_name("ua_dubli.csv")))
         self.kk=[riadok("155308aec607",d="2021-02-06"),riadok("a2c2100e2970",d="2021-02-11")]
     def test_no_real_approval(self):
-        self.assertFalse(self.rules[self.i]["skhvalyv"])
+        self.rules[self.i]["skhvalyv"]=""  # у пам’яті тесту: без погодження — зупинка (чинний рядок погоджено 22.12.2026)
         self.assertEqual(U.rozviazaty_dubli({self.i:self.kk},self.rules)[2],[self.i])
     def test_unchanged_and_reversed(self):
         for kk in (self.kk,self.kk[::-1]):

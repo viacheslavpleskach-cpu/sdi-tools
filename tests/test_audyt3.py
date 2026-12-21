@@ -159,7 +159,7 @@ class Reiestr(unittest.TestCase):
     def test_tablytsia_rishen(self):
         r = U.dubli_tablytsia(os.path.join(KORIN, "ua_dubli.csv"))
         self.assertIn("ВРП:330/0/15-21", r)
-        self.assertEqual(r["ВРП:330/0/15-21"]["skhvalyv"], "")                       # погодження — лише власник
+        self.assertEqual((r["ВРП:330/0/15-21"]["skhvalyv"], r["ВРП:330/0/15-21"]["pidpys"]), ("так", "a2c2100e2970"))   # власник, 22.12.2026
         with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as f:
             f.write("id;pidpys;pidstava;dzherelo;data;skhvalyv\nX;;;;;\n")
         with self.assertRaises(SystemExit):
