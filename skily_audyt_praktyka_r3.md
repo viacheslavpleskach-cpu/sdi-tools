@@ -21,7 +21,7 @@
 | `02_skily/` | `SKILL.md` п'яти скілів (оновлені); у чотирьох — `scripts/` (копії скриптів, які запускає ШІ); `praktyka-vrp-vp-vs` — скіл-картка |
 | `03_kod/` | код джерел і копій: `case-law-supreme-court_lpd`, `espl-hudoc`, `codices-indeks`, `cjeu-cellar`, `cjeu-indeks` (без даних IUROPA), `postanovi_VP-VS-monitoring`, `sdi-poshuk` (лише README, протокол P19 з еталонами без текстів, матриця формулювань `otsinka/p19_matrix.py` з результатами `otsinka/p19/matrytsia/`, тести `tests/test_p19.py`, перелік збережених релізів і регресійні приклади), `sdi-tools` (зокрема `audyt_kontrol_praktyky.py`, `audyt_testy_paketa.py`, `audyt_praktyka_statusy.json`) |
 | `04_dokumenty/` | документи проєкту: звіт аудитора (раунд 1), відповідь Claude, рецензія (раунд 2), план виправлень з результатами етапів 1–5, плани напрямів |
-| `05_kontrolni_zapusky/` | контрольні запуски (`*.log`, `zapusky.json`), контроль симптомів (`kontrol_symptomiv.*`, `kontrol_do.json` — на пакеті раунду 1), тести на розпакованому архіві (`testy_paketa.*`), стан № 1–36 (`statusy_1_36.*`); протокол P19 — `03_kod/sdi-poshuk/otsinka/p19/` і запуски P19, P19ф |
+| `05_kontrolni_zapusky/` | контрольні запуски (`*.log`, `zapusky.json` — лише в пакеті, зібраному з контрольними запусками, без `--bez-zapuskiv`), контроль симптомів (`kontrol_symptomiv.*`, `kontrol_do.json` — на пакеті раунду 1), тести на розпакованому архіві (`testy_paketa.*`), стан № 1–36 (`statusy_1_36.*`); протокол P19 — `03_kod/sdi-poshuk/otsinka/p19/` і запуски P19, P19ф |
 | `06_indeksy_i_dobirky/` | публічні індекси практики ВРП і ВП ВС, реєстри (на дату пакета) |
 
 ## Стан знахідок № 1–36

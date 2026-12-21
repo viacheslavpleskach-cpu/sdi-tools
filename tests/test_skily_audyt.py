@@ -445,6 +445,24 @@ class TestRaund4(unittest.TestCase):
         self.assertEqual(S.rozibraty_unittest(vyvid),
                          {"R3.test_a": "OK", "R3.test_b": "FAIL", "R3.test_c": "ERROR", "R3.test_d": "пропущено"})
 
+    def test_dani_v_paketi_u_protokoli(self):
+        # 1.8.3 («Можливості покращення» R4): SHA-256 і коміт файлів dani/ пакета — у протоколі передачі
+        import hashlib
+        with tempfile.TemporaryDirectory() as t:
+            P = pathlib.Path(t) / "Pak"
+            d = P / "03_kod" / "sdi-tools" / "dani"
+            d.mkdir(parents=True)
+            (d / "vpvs_docx_etalon.csv").write_bytes(b"id\n1\n")
+            et = S.dani_v_paketi(P)
+            kl = "`dani/vpvs_docx_etalon.csv`"
+            self.assertIn(kl, et)
+            self.assertIn(hashlib.sha256(b"id\n1\n").hexdigest(), et[kl])
+            z = pathlib.Path(t) / "a.zip"
+            z.write_bytes(b"x")
+            txt = S.protokol_peredachi(z, {"дані sdi-tools у пакеті (SHA-256 · коміт)": et}, "т").read_text(encoding="utf-8")
+            self.assertIn("vpvs_docx_etalon.csv", txt)
+            self.assertEqual(S.dani_v_paketi(pathlib.Path(t) / "nema"), {})
+
     def test_ochikuvani_vidminnosti(self):
         # 1.8.1 (реєстр пропозицій № 249): відома за задумом невдача тесту аудитора — не нестача пакета й не код 1;
         # нова невдача іншого тесту і «очікувана» відмінність, що зникла, — видно в «чого бракує»

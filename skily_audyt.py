@@ -36,6 +36,8 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 самим фільтром проти цього; zvirka_kopii — копії скриптів у 02_skily/*/scripts проти джерел у 03_kod (SHA-256, версії)
 → {ZVIRKA_KOPII}, 05_kontrolni_zapusky/zvirka_kopii.*; протокол передачі поза архівом: <архів>.sha256 і
 <назва>_<дата>_protokol_peredachi.md (SHA-256 кінцевого ZIP, кількість файлів, входи й підсумки перевірок).
+1.8.3 (21.12.2026; «Можливості покращення» R4): у протоколі передачі — SHA-256 і коміт кожного файла
+03_kod/sdi-tools/dani/ пакета (dani_v_paketi); у шаблоні praktyka_r4 — zapusky.json позначено «лише з контрольними запусками».
 1.8.2 (21.12.2026; рецензія раунду 4 аудиту практики, Н22): testy_audytora.md записується в пакет (на нього посилається
 завдання); у протоколі передачі — команда для файла хешу з доданим під час передачі суфіксом .txt; у пакет praktyka_r4 —
 dani/vpvs_docx_etalon.csv (лише агрегати: слова, номери, SHA-256 — без тексту актів).
@@ -94,7 +96,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.8.2"
+VERSIIA = "1.8.3"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -841,6 +843,25 @@ def testy_do_pislia(do_zip, K, vykliuchyty):
     return "\n".join(r)
 
 
+def dani_v_paketi(P):
+    """1.8.3: файли 03_kod/sdi-tools/dani/ у пакеті → {шлях: «SHA-256 · коміт»} для протоколу передачі. Аудитор звіряє
+    еталон саме з цим хешем; коміт — останній, що змінював файл у клоні sdi-tools (рецензія R4: SHA еталона в рецензії
+    не збігся з жодною ревізією репозиторію)."""
+    d = pathlib.Path(P) / "03_kod" / "sdi-tools" / "dani"
+    rez = {}
+    for f in sorted(d.rglob("*")) if d.is_dir() else []:
+        if not f.is_file():
+            continue
+        rel = f.relative_to(pathlib.Path(P) / "03_kod" / "sdi-tools").as_posix()
+        try:
+            k = subprocess.run(["git", "-C", str(TUT), "log", "-1", "--format=%h", "--", rel], capture_output=True,
+                               text=True, timeout=30).stdout.strip() or "не в git"
+        except (OSError, subprocess.SubprocessError):
+            k = "не в git"
+        rez[f"`{rel}`"] = f"`{hashlib.sha256(f.read_bytes()).hexdigest()}` · {k}"
+    return rez
+
+
 def protokol_peredachi(arkhiv, dani, zaholovok):
     """1.8: протокол передачі поза архівом (рецензія раунду 3, № 35: «хеш кінцевого ZIP — зовнішнім протоколом»):
     <архів>.sha256 у форматі sha256sum і <назва архіву без .zip>_protokol_peredachi.md. → шлях протоколу."""
@@ -1148,6 +1169,9 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
             pidsumky[f"тести аудитора {f}"] = "; ".join(chastyny)
     if pidsumky:
         dani["підсумки"] = pidsumky
+    et = dani_v_paketi(P)
+    if et:
+        dani["дані sdi-tools у пакеті (SHA-256 · коміт)"] = et
     if vse_nemaie:
         dani["чого бракує / ненульові запуски"] = len(vse_nemaie)
     prot = protokol_peredachi(arkhiv, dani, t["zaholovok"])
