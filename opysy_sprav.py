@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Описи перебігу судових справ судді для проєкту рішення ДП (скіл «opysy-sudovykh-sprav-suddi»).
 
-Автор: В'ячеслав Плескач. Версія 1.0 (19.12.2026): дев'ять скриптів, що жили в тексті скіла
+Автор: В'ячеслав Плескач. Версія 1.1 (22.12.2026; аудит ЄДРСР, № 68): brief і rr знаходять частини рішень суддів-жінок і
+колегій («ВСТАНОВИЛА», «УХВАЛИЛИ») — раніше резолютивна частина в них була порожня. Версія 1.0 (19.12.2026): дев'ять скриптів, що жили в тексті скіла
 (ocr_fetch, facts, brief, rr, draft, build, znakhidky, mklint, fixlint), зібрано в один скрипт sdi-tools
 з підкомандами й тестами (tests/test_opysy_sprav.py). Відмінності від вбудованих версій:
 - `ocr` розпаковує ZIP і 7z через bezpechne_rozpakuvannia.py (раніше — лише ZIP з власною перевіркою шляхів);
@@ -41,7 +42,8 @@ import time
 
 TEKA = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEKA)  # під python3 -I тека скрипта не в sys.path
-VERSIIA = "1.0"
+import zaholovky_akta as za  # noqa: E402  (аудит ЄДРСР, № 68: спільні заголовки частин акта)
+VERSIIA = "1.1"
 AVTOR = "В'ячеслав Плескач"
 MEZHA = r'Справа № \S+ · \d\d\.\d\d\.\d{4} ·'
 
@@ -147,10 +149,10 @@ def cmd_facts(a):
 # ---------------------------------------------------------------- brief
 def chastyny_rishennia(t, L):
     t = re.sub(r'\s+', ' ', t)
-    k = max(t.find('ВСТАНОВИВ'), t.find('В С Т А Н О В И В'))
-    vstan = t[k:k + L] if k >= 0 else t[:L]
-    k = max(t.rfind(x) for x in ('ПОСТАНОВИВ', 'УХВАЛИВ', 'У Х В А Л И В', 'ВИРІШИВ', 'П О С Т А Н О В И В'))
-    rez = t[k:k + L] if k >= 0 else ''
+    v = za.pochatok_vstan(t)                      # № 68: «ВСТАНОВИЛА», «УХВАЛИЛИ» тощо — спільний zaholovky_akta.py
+    vstan = t[v[0]:v[0] + L] if v else t[:L]
+    r = za.pochatok_rez(t)
+    rez = t[r[0]:r[0] + L] if r else ''
     return vstan, rez
 
 
@@ -180,13 +182,14 @@ def cmd_rr(a):
     t = tekst_rishennia(r, a.sprava, a.mezha)
     if t is None:
         sys.exit('рішення немає в r.txt — брати текст з ЄДРСР (brief)')
-    k0 = max(t.find('ВСТАНОВИВ'), 0)
+    k0 = (za.pochatok_vstan(t) or (0, 0))[0]
     print('#H', t[k0:k0 + 900])
     for pat in a.shablony:
         for x in list(re.finditer(pat, t[k0:]))[:2]:
             s = k0 + x.start()
             print('#', pat, ':', t[max(k0, s - 200):s + 500])
-    k = t.find('УХВАЛИВ', k0)
+    r_ = za.REZ.search(t, k0)
+    k = r_.start() if r_ else -1
     e = t.find('може бути оскаржен', k)
     print('#R', t[k:(e if e > 0 else k + 2500)] if k >= 0 else '(резолютивну частину не знайдено)')
     print('#LEN', len(t))

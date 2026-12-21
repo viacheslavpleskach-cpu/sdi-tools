@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Пошук протоколів автоматизованого розподілу прямо у відкритих даних (без покажчика на Диску).
 
-Автор: В'ячеслав Плескач. Версія 2.5 (20.12.2026): --case — ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10).
+Автор: В'ячеслав Плескач. Версія 2.6 (22.12.2026): --judge — за особою в будь-якому записі ПІБ, а не за частиною рядка.
+Версія 2.5 (20.12.2026): --case — ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10).
 Версія 2.4 (13.12.2026): колонка uchasnyky — учасники справи з протоколу (як їх записав суд;
 у категоріях, де закон забороняє оприлюднення, їх немає); розбір дня — і для покажчика protokoly_indeks.py.
 Версія 2.3 (27.11.2026): --dzherelo auto — основне джерело сайт ДСА (повніший набір:
@@ -319,12 +320,22 @@ def pdate(s, name):
     sys.exit(f'{name}: не розпізнано дату «{s}» (потрібно РРРР-ММ-ДД або ДД.ММ.РРРР).')
 
 
+def suddia_u_skladi(pole, judge):
+    """2.6: чи є суддя у полі JUDGES — за особою (той самий збіг, що й protokoly_poshuk.py), а не за частиною рядка:
+    «Вовк С. В.» знаходить «Вовк Сергій Володимирович», а «Вовк» не знаходить «Вовкотруб»."""
+    import protokoly_poshuk as pp                  # тут, а не вгорі: той модуль потребує fcntl (лише Linux)
+    pary = pp.sklad(pole)
+    if pary is None:                               # невідомий формат складу — лишити для ручної перевірки
+        return pp.osoba(judge)[0] in (pole or '').lower().translate(pp.APOS)
+    return any(pp.zbig_osoby(judge, imia) for _, imia in pary)
+
+
 def match(x, a):
     if a.case and case_key(x.get('CAUSE_NUMBER', '')) not in a.case:
         return False
     if a.court and str(x.get('EDRSR_CODE_2007', '')).lstrip('0') not in a.court:
         return False
-    if a.judge and a.judge.lower() not in (x.get('JUDGES', '') or '').lower():
+    if a.judge and not suddia_u_skladi(x.get('JUDGES', ''), a.judge):
         return False
     return True
 
@@ -363,7 +374,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--case', help='номер(и) справи через кому (точно)')
     ap.add_argument('--court', help='код(и) суду ЄДРСР через кому')
-    ap.add_argument('--judge', help='частина ПІБ судді (поле JUDGES: «Прізвище Ім’я По батькові»)')
+    ap.add_argument('--judge', help='ПІБ судді в будь-якому записі: «Вовк С. В.», «Вовк Сергій Володимирович» чи лише прізвище (доповідач або член колегії)')
     ap.add_argument('--from', dest='dfrom'); ap.add_argument('--to', dest='dto')
     ap.add_argument('--around', help='дата, навколо якої шукати (РРРР-ММ-ДД)'); ap.add_argument('--days', type=int, default=3)
     ap.add_argument('--threads', type=int, default=2)
@@ -376,6 +387,9 @@ def main():
     a = ap.parse_args()
     if not (a.case or a.court or a.judge):
         sys.exit('Задайте --case, --court або --judge.')
+    if a.judge:
+        import protokoly_poshuk as pp
+        pp.prizvyshche_zapytu(a.judge)             # порожній після очищення запит — помилка до завантаження
     if a.around:
         c = pdate(a.around, '--around')
         d1, d2 = c - dt.timedelta(days=1), c + dt.timedelta(days=a.days)
