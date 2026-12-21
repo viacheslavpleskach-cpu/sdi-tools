@@ -432,13 +432,26 @@ def povtory(spysok, kliuch):
     return sorted(str(k) for k, n in c.items() if n > 1 or k in (None, ""))
 
 
+def reiestry_origin():
+    from ua_dysc import judex_origin
+    return judex_origin(os.path.join(HERE, "ua_vypravlennia.csv"), os.path.join(HERE, "ua_dubli.csv"))
+
+
 def perevirka_publikatsii(st, nv, dozvoly=(), test=False, sudw=None):
     """Спільна перевірка С5 (з 1.5): старий стан st → новий стан nv (словники {файл: JSON}). Повертає (problemy,
     poperedzhennia). Викликається в С5 до коміту і в push_khab перед кожною спробою push (пара origin/main → HEAD).
     dozvoly — id старих адрес, для яких власник окремо дозволив вилучити чи змінити перенаправлення; test — тестовий
     режим із технічно заблокованою публікацією (непогоджене — попередження, а не проблема)."""
     problemy, poper = [], []
+    try:
+        expected = reiestry_origin()
+    except OSError as exc:
+        expected = None
+        (poper if test else problemy).append(f"Реєстри недоступні: {exc}")
     for path in ("ua/dani.json", "ua/perenapravlennia.json"):
+        origin = ((nv.get(path) or {}).get("meta") or {}).get("judex_origin")
+        if expected is None or origin != expected:
+            (poper if test else problemy).append(f"{path}: не підтверджено походження збірки")
         if "judex_test_only" in ((nv.get(path) or {}).get("meta") or {}):
             (poper if test else problemy).append(f"{path}: тестова збірка, публікацію заборонено")
     sr_l = st.get("ua/dani.json", {}).get("rishennia", []) or []
@@ -457,6 +470,20 @@ def perevirka_publikatsii(st, nv, dozvoly=(), test=False, sudw=None):
     sdod, ndod = st.get("ua/dodatky.json", {}) or {}, nv.get("ua/dodatky.json", {}) or {}
     sper = (st.get("ua/perenapravlennia.json", {}) or {}).get("perenapravlennia", {}) or {}
     nper = (nv.get("ua/perenapravlennia.json", {}) or {}).get("perenapravlennia", {}) or {}
+    from ua_dysc import vypravlennia, dubli_tablytsia
+    try:
+        rules = vypravlennia(os.path.join(HERE, "ua_vypravlennia.csv"), True)[0]
+        duplicates = dubli_tablytsia(os.path.join(HERE, "ua_dubli.csv"))
+        if expected != reiestry_origin():
+            problemy.append("Під час С5 змінилися реєстри погоджень")
+        for i in sorted(rules.keys() & nper.keys()):
+            if not rules[i]["pohodzheno"] or any(rules[i][k] != nper[i].get(k) for k in ("dia", "do")):
+                (poper if test else problemy).append(f"{i}: перенаправлення не підтверджене реєстром")
+        for i in sorted(duplicates.keys() & nr.keys()):
+            if not duplicates[i]["skhvalyv"]:
+                (poper if test else problemy).append(f"{i}: вибір дубля не погоджено в реєстрі")
+    except (OSError, ValueError, SystemExit) as exc:
+        problemy.append(f"Помилка реєстру погоджень: {exc}")
     dozvoly = set(dozvoly or ())
 
     # перенаправлення: стара таблиця → нова (до checkout і незалежно від того, які записи зникли саме зараз)

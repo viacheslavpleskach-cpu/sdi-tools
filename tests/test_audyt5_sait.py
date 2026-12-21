@@ -38,6 +38,8 @@ class Sait:
         dani = {"meta": {"onovleno": onovleno, "nabir": "2026-11-19"}, "rishennia": self.ua}
         for f, v in zip(S.FAILY, [dani, self.dod, {"meta": {"onovleno": onovleno}, "p": self.vp},
                                   {"meta": {"onovleno": onovleno}, "perenapravlennia": self.red}]):
+            if f in ("ua/dani.json", "ua/perenapravlennia.json"):
+                v["meta"]["judex_origin"] = S.reiestry_origin()
             p = os.path.join(self.d, f)
             if f == "ua/perenapravlennia.json" and not z_tablytseiu:
                 if os.path.exists(p):

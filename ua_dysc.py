@@ -698,6 +698,37 @@ def vp_z_lanc(t0, dzh):
     return ""
 
 
+def judex_origin(vypravlennia, dubli, test=False):
+    import hashlib
+    def digest(path):
+        with open(path, "rb") as stream:
+            return hashlib.sha256(stream.read()).hexdigest()
+    return {"mode": "test" if test else "production",
+            "vypravlennia": digest(vypravlennia), "dubli": digest(dubli)}
+
+
+def zviryty_dp(rec):
+    """Дві адресні відповідності за реєстром ВРП. Зміна входів потребує звірки."""
+    for vid, date, url, raw, did, dd, du in (
+        ("ВРП:1127/0/15-19", "2019-04-11", "10725", "3658/3дп/15-18", "1дп:3658/1дп/15-18", "2018-11-30", "155"),
+        ("ВРП:3437/0/15-18", "2018-11-08", "19598", "2356/2дп/15-17", "2дп:2356/2дп/15-18", "2018-07-23", "125"),
+    ):
+        v = rec.get(vid)
+        if not v:
+            continue
+        d = rec.get(did, {})
+        base = "https://hcj.gov.ua/doc/doc/"
+        num = did.split(":")[1]
+        if (v.get("d") != date or v.get("hcj") != base + url or v.get("_dp") not in (raw, num)
+                or d.get("d") != dd or d.get("hcj") != base + du or d.get("n") != num
+                or any(x.get("o") != "ВРП" and x is not d and nnum(x["n"]) in (nnum(raw), nnum(num))
+                       for x in rec.values())):
+            sys.exit(f"{vid}: повторно звірити предмет перегляду ДП")
+        if v["_dp"] == raw:
+            v["dpn_source"] = raw
+            v["_dp"] = num
+
+
 def testovyi_vypusk(a):
     """Прапорці тесту та позначки у вхідних реєстрах поширюються на обидва файли."""
     if a.nepohodzheni or a.dubli_avtomatychno:
@@ -734,6 +765,7 @@ def main():
     ap.add_argument("--dubli-avtomatychno", action="store_true",
                     help="лише тестовий запуск: нерозв'язаний повтор id — за детермінованим правилом, а не помилка")
     a = ap.parse_args()
+    initial_origin = judex_origin(a.vypravlennia, a.dubli)
     test_only = testovyi_vypusk(a)
     na = types.SimpleNamespace(onovyty=a.onovyty)
 
@@ -923,6 +955,7 @@ def main():
             r["od"] = [HCJ_OD + x for x in hcj_faily(nnum(r["n"]), r["d"], od=True)]
         od_hcj += bool(r["od"])
 
+    zviryty_dp(rec)
     # ланцюжки ДП → ВРП
     dp_by_num = {nnum(r["n"]): r for r in rec.values() if r["o"] != "ВРП"}
     chains_dp = 0
@@ -950,7 +983,10 @@ def main():
     prev = {}
     if a.poperedni and os.path.exists(a.poperedni):
         previous = json_bez_povtoriv(a.poperedni)
-        test_only = test_only or "judex_test_only" in (previous.get("meta") or {})
+        pm = previous.get("meta") or {}
+        test_only = test_only or "judex_test_only" in pm or (
+            "judex_origin" in pm and (not isinstance(pm["judex_origin"], dict)
+                                     or pm["judex_origin"].get("mode") != "production"))
         prev_l = previous.get("rishennia", [])
         pv = [i for i, n in collections.Counter(r.get("id") for r in prev_l).items() if n > 1 or not i]
         if pv:      # з 1.13: повтор id у попередньому файлі — до згортання за ключем (інакше лишився б останній)
@@ -1447,6 +1483,9 @@ def main():
             "ostannii_akt": {o: max((r["d"] for r in out if r["o"] == o and r.get("d")), default="") for o in ORG},
             "prohalyny": prohalyny(nabir, nabir_do)}
     stamp = {"judex_test_only": True} if test_only else {}
+    if judex_origin(a.vypravlennia, a.dubli) != initial_origin:
+        sys.exit("Реєстри погоджень змінилися під час збірки")
+    stamp["judex_origin"] = dict(initial_origin, mode="test" if test_only else "production")
     meta.update(stamp)
     if stj_nab_data:
         meta["nabir_stiahnen"] = stj_nab_data
