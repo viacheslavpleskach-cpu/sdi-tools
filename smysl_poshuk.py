@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.2.0 (20.12.2026; рецензія раунду 3, Н6 — патч аудитора з доповненням): кожен новий
+Автор: В'ячеслав Плескач. Версія 1.2.1 (21.12.2026; рецензія раунду 4 аудиту практики, Н15): похідні дані
+(pokhidne/<SHA>) тримаються спільним замком під час читання і прибираються лише під виключним замком — зокрема для
+зовнішнього SDI_POSHUK_DIR; якщо тека похідних даних змінилася під час відкриття — повторити пошук. Версія 1.2.0 (20.12.2026; рецензія раунду 3, Н6 — патч аудитора з доповненням): кожен новий
 комплект релізу — окреме покоління ~/.cache/sdi-poshuk/gen-* (і для переопублікованого тегу); попередні теки не
 перезаписуються, перемикається лише aktyvnyi.json (поле teka); процес-читач тримає теку свого комплекту спільним замком
 (.zamok); після активації лишаються активний і один попередній комплект, старші (і теки за тегом до 1.2.0, залишки
@@ -66,7 +68,7 @@ import tempfile
 import argparse, fcntl, gzip, hashlib, json, os, pickle, platform, re, shutil, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.2.0'
+VERSIIA = '1.2.1'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 # Модель запиту — фіксована ревізія (аудит № 9: раніше файли бралися з main без перевірки). SHA-256 — LFS-oid
 # huggingface.co для ревізії; Constant_7_attr__value — не LFS, сума пораховано після завантаження з тієї ж ревізії.
@@ -467,6 +469,10 @@ def prybraty_komplekty(poperednikh=1, tykho=False):
         p = os.path.join(ph, x)
         if x in potribni or not os.path.isdir(p):
             continue
+        z = _zamok(p, vykliuchnyi=True, cekaty=False)
+        if z is None:
+            zaniati.append('pokhidne/' + x)
+            continue
         try:
             r = _rozmir(p)
             shutil.rmtree(p)
@@ -474,6 +480,8 @@ def prybraty_komplekty(poperednikh=1, tykho=False):
             zvilneno += r
         except OSError:
             zaniati.append('pokhidne/' + x)
+        finally:
+            z.close()
     if not tykho and (vydaleno or zaniati):
         log(f'Кеш смислового пошуку: прибрано {vydaleno} (старі комплекти й похідні файли), звільнено '
             f'{zvilneno / 1e6:.0f} МБ' + (f'; лишено зайняті читачами: {", ".join(zaniati)}' if zaniati else '') + '.')
@@ -536,6 +544,13 @@ class Indeks:
         # похідні файли — у кеші, за SHA-256 вхідних (аудит № 32: раніше — за тегом, і переопублікований тег
         # лишав старі метадані й BM25)
         kd = os.path.join(CACHE, 'pokhidne', f'{sumy["fragmenty.jsonl.gz"][:16]}_{sumy["bm25_stem.tar.gz"][:16]}')
+        # Зовнішній SDI_POSHUK_DIR також використовує спільний кеш.
+        os.makedirs(kd, exist_ok=True)
+        _trymaty(kd)
+        lock = _zamky.get(os.path.abspath(kd))
+        if lock is None or not os.path.exists(os.path.join(kd, ZAMOK)) or not os.path.samestat(
+                os.fstat(lock.fileno()), os.stat(os.path.join(kd, ZAMOK))):
+            raise KomplektNeAktyvovano('Похідний кеш змінився під час відкриття. Повторіть пошук.')
         pk = os.path.join(kd, 'fragmenty.pkl')         # розібрані метадані, довжини, дублікати — швидше за JSON
         if not os.path.exists(pk):
             def fill(tmp):

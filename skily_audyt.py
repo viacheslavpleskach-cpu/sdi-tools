@@ -36,6 +36,9 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 самим фільтром проти цього; zvirka_kopii — копії скриптів у 02_skily/*/scripts проти джерел у 03_kod (SHA-256, версії)
 → {ZVIRKA_KOPII}, 05_kontrolni_zapusky/zvirka_kopii.*; протокол передачі поза архівом: <архів>.sha256 і
 <назва>_<дата>_protokol_peredachi.md (SHA-256 кінцевого ZIP, кількість файлів, входи й підсумки перевірок).
+1.8.2 (21.12.2026; рецензія раунду 4 аудиту практики, Н22): testy_audytora.md записується в пакет (на нього посилається
+завдання); у протоколі передачі — команда для файла хешу з доданим під час передачі суфіксом .txt; у пакет praktyka_r4 —
+dani/vpvs_docx_etalon.csv (лише агрегати: слова, номери, SHA-256 — без тексту актів).
 1.8.1 (20.12.2026; реєстр пропозицій № 249): testy_audytora.ochikuvani_vidminnosti — {тест: причина} відомих за задумом
 невдач тестів аудитора: у таблиці — «відмінність за задумом» з причиною, у «чого бракує» й коді виходу не враховуються;
 нова невдача, падіння процесу без розібраних тестів і «очікувана» відмінність, що зникла (тест пройшов), — видно.
@@ -91,7 +94,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.8.1"
+VERSIIA = "1.8.2"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -855,7 +858,8 @@ def protokol_peredachi(arkhiv, dani, zaholovok):
                 r.append(f"| {k}: {k2} | {v2} |")
         else:
             r.append(f"| {k} | {v} |")
-    r += ["", f"Перевірка: `sha256sum -c {arkhiv.name}.sha256` у теці з архівом."]
+    r += ["", f"Перевірка: `sha256sum -c {arkhiv.name}.sha256` у теці з архівом.",
+          f"Якщо під час передачі додано .txt, виконайте `sha256sum -c {arkhiv.name}.sha256.txt`."]
     f = arkhiv.with_name(arkhiv.stem + "_protokol_peredachi.md")
     f.write_text("\n".join(r) + "\n", encoding="utf-8")
     return f
@@ -1041,6 +1045,7 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     ta_md = ""
     if t.get("testy_audytora"):
         ta_md = testy_audytora(t["testy_audytora"], getattr(a, "dodatok_audytora", None), a.poperednii, P, K, nenul)
+        (K / "testy_audytora.md").write_text(ta_md, encoding="utf-8")
     # 5. завдання
     shablon = (TUT / t["shablon"]).read_text(encoding="utf-8")
     pomicheno = pathlib.Path(a.pomicheno).read_text(encoding="utf-8").strip() if a.pomicheno else "- нічого"

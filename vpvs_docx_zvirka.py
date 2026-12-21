@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Звірка розбору DOCX постанов ВП ВС (praktyka_poshuk.convert) з еталоном на справжніх файлах Диска.
 
-Автор: В'ячеслав Плескач. Версія 1.0.0 (20.12.2026; аудит практики, раунд 3, Н2 — реєстр пропозицій). Синтетичні тести
+Автор: В'ячеслав Плескач. Версія 1.1.0 (21.12.2026; рецензія раунду 4, Н18): повторний id у реєстрі чи еталоні, id еталона,
+якого немає в реєстрі, — код 1; --zapysaty не замінює еталон, якщо є недоступні чи нерозібрані файли або зі старого
+еталона зникли id; новий еталон пишеться через тимчасовий файл (os.replace). Версія 1.0.0 (20.12.2026; аудит практики, раунд 3, Н2 — реєстр пропозицій). Синтетичні тести
 межі run не ловлять: патч аудитора до convert() проходив їх, а на 168 справжніх DOCX склеював ≈ 50 тис. пар слів.
 Скрипт бере перелік DOCX з реєстру постанов ВП ВС (id файла на Диску), завантажує файли (або бере з --teka),
 розбирає їх чинним praktyka_poshuk.py і порівнює з еталоном dani/vpvs_docx_etalon.csv: кількість слів, номери
@@ -16,7 +18,7 @@
 """
 import argparse, csv, hashlib, importlib.util, os, subprocess, sys, tempfile, time
 
-VERSIIA = '1.0.0'
+VERSIIA = '1.1.0'
 HERE = os.path.dirname(os.path.abspath(__file__))
 ETALON = os.path.join(HERE, 'dani', 'vpvs_docx_etalon.csv')
 POLIA = ['id', 'title', 'sha256_docx', 'slova', 'punkty', 'nomery_punktiv', 'sha256_tekstu']
@@ -63,13 +65,21 @@ def main():
     if not rows:
         print('У реєстрі немає DOCX з id файла на Диску', file=sys.stderr)
         return 2
+    ids = {r['id'] for r in rows}
+    if len(ids) != len(rows):
+        print('Повторний id у реєстрі DOCX', file=sys.stderr)
+        return 1
     etalon = {}
     if not a.zapysaty:
         if not os.path.isfile(a.etalon):
             print(f'Немає еталона {a.etalon} (--zapysaty — створити)', file=sys.stderr)
             return 2
         with open(a.etalon, encoding='utf-8') as fh:
-            etalon = {r['id']: r for r in csv.DictReader(fh)}
+            entries = list(csv.DictReader(fh))
+            etalon = {r['id']: r for r in entries}
+        if len(entries) != len(etalon) or set(etalon) - ids:
+            print('Повторний id в еталоні або неповний реєстр DOCX', file=sys.stderr)
+            return 1
     m = praktyka()
     tmp = None if a.teka else tempfile.TemporaryDirectory()
     teka = a.teka or tmp.name
@@ -103,11 +113,23 @@ def main():
                 opys += f'; пункти зникли: {sorted(stari - novi_n)[:10]}, з\'явилися: {sorted(novi_n - stari)[:10]}'
             rozbizhni.append((r, opys or 'інший текст за тієї самої кількості слів'))
     if a.zapysaty:
-        os.makedirs(os.path.dirname(os.path.abspath(a.etalon)), exist_ok=True)
-        with open(a.etalon, 'w', encoding='utf-8', newline='') as fh:
-            w = csv.DictWriter(fh, POLIA)
-            w.writeheader()
-            w.writerows(sorted(novi, key=lambda x: x['id']))
+        if nedostupni or rozbizhni or len(novi) != len(rows):
+            print(f'Еталон збережено без змін. Недоступні {len(nedostupni)}, помилки {len(rozbizhni)}', file=sys.stderr)
+            return 1
+        directory = os.path.dirname(os.path.abspath(a.etalon))
+        os.makedirs(directory, exist_ok=True)
+        if os.path.isfile(a.etalon):
+            with open(a.etalon, encoding='utf-8') as old:
+                if {r['id'] for r in csv.DictReader(old)} - ids:
+                    print('Спочатку звірте вилучення і створіть окремий еталон', file=sys.stderr)
+                    return 1
+        with tempfile.TemporaryDirectory(dir=directory) as stage:
+            target = os.path.join(stage, 'ref.csv')
+            with open(target, 'w', encoding='utf-8', newline='') as fh:
+                w = csv.DictWriter(fh, POLIA)
+                w.writeheader()
+                w.writerows(sorted(novi, key=lambda x: x['id']))
+            os.replace(target, a.etalon)
         print(f'Еталон записано: {a.etalon} — {len(novi)} файлів; недоступні: {len(nedostupni)}')
         return 1 if nedostupni else 0
     print(f'vpvs_docx_zvirka.py {VERSIIA}: DOCX у реєстрі {len(rows)}, звірено {len(novi) - len(zmineni) - len(bez_etalona)}, '

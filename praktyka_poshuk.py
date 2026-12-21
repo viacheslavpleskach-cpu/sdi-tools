@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.5.0 (20.12.2026; аудит практики, рецензія раунду 3, Н1, Н2, № 3): DOCX постанов
+Автор: В'ячеслав Плескач. Версія 1.6.0 (21.12.2026; рецензія раунду 4 аудиту практики, Н2 і Н20 — пошукова частина): межа run
+іншого формату між літерами чи цифрами, яку convert() вирішує за словником документа, зберігається в кеші .vpvs3.txt
+(службові U+0001 — склеєно, U+0002 — пробіл; .vpvs2.txt більше не читається — перше звернення завантажує DOCX знову);
+text_of повертає чистий текст (той самий, що й раніше, — еталон 168 DOCX не змінюється), а пошук в абзаці з такими
+межами перевіряє обидва написання кожного стику (до 6 стиків — усі комбінації, понад 6 — крайні варіанти і «ПЕРЕГЛЯД
+НЕПОВНИЙ»). У виводі такий абзац має ◊ на неоднозначних межах, номер абзацу й попередження «лише кандидат, звірте DOCX»;
+◊ — редакторська позначка, не частина цитати. Явні пробіли й дефіси — як у 1.5.0. Відмінність від
+патча аудитора: номер пункту відокремлюється за чистим текстом (poznachyty) — інакше на справжніх постановах вивід
+обрізав перші літери пункту, якщо в ньому є склеєна межа (напр., «990◊SCGC»). Версія 1.5.0 (20.12.2026; аудит практики, рецензія раунду 3, Н1, Н2, № 3): DOCX постанов
 ВП ВС розбираються в порядку XML (convert(): перенесення рядка PDF — пробіл, зміна формату всередині слова — без пробілу,
 номер пункту окремим run — пункт; звірка з еталоном на 168 файлах Диска — vpvs_docx_zvirka.py), кеш тексту — «.vpvs2.txt»
 (старий розбір не читається); конфлікт реквізитів у групі ID ЄДРСР — за всіма відомими датами, справами й провадженнями
@@ -44,6 +52,7 @@ https://drive.google.com/drive/folders/1u3pg4mfNgqvmp7h_WagnwXUeZWomCBzG («Рі
 """
 import argparse, collections, csv, datetime as dt, html, os, re, subprocess, sys, zipfile
 import concurrent.futures as cf
+import itertools
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, '_cache')
@@ -53,7 +62,66 @@ MEZHA_PISLIA = re.compile(r'[,.;:)»”]$')          # кінець попере
 MEZHA_PERED = re.compile(r'[A-Za-zА-ЯІЇЄҐа-яіїєґ’\'`ʼ0-9«(“]')   # початок наступного — слово, число, дужка, лапки
 
 
-def convert(path):
+# XML 1.0 не допускає U+0001/2. Тільки у внутрішньому кеші DOCX.
+JOIN, SPACE = '\x01', '\x02'
+RUN = re.compile(r'[\x01\x02]')
+
+
+def plain(raw):
+    return raw.replace(JOIN, '').replace(SPACE, ' ')
+
+
+def unpack(row, raw):
+    if not row.get('_vpvs'):
+        return raw
+    row['_mezhi'] = {i: b for i, b in enumerate(raw.split('\n\n')) if RUN.search(b)}
+    return plain(raw)
+
+
+def variants(rx, text, raw):
+    """Пошук у межах абзацу без перенесення альтернативної нумерації."""
+    if not raw:
+        return bool(rx.search(text)), False
+    # Розмітка знімає лише префікс номера. Не змінювати його.
+    prefix = len(plain(raw)) - len(text)
+    if prefix < 0 or not plain(raw).endswith(text):
+        return bool(rx.search(text)), True
+    offset = 0
+    while prefix and offset < len(raw):
+        prefix -= raw[offset] != JOIN
+        offset += 1
+    parts = RUN.split(raw[offset:])
+    if rx.search(text):
+        return True, False
+    count = len(parts) - 1
+    # Ліміт 64 варіанти на абзац навіть для довільного регулярного виразу.
+    if count > 6:
+        return any(rx.search(sep.join(parts)) for sep in ('', ' ')), True
+    for gaps in itertools.product(('', ' '), repeat=count):
+        candidate = parts[0] + ''.join(gap + part for gap, part in zip(gaps, parts[1:]))
+        if candidate != text and rx.search(candidate):
+            return True, False
+    return False, False
+
+
+def poznachyty(raw, text):
+    """Абзац для виводу: ◊ на неоднозначних межах лише в text (абзац без префікса номера) → (рядок, номер неоднозначний).
+    Префікс відрізається за чистим текстом, як у variants(): склеєна межа (U+0001) знака не займає, а ◊ — займає, тож
+    зріз за довжиною рядка з ◊ (додаток R4 Plus) обрізав початок пункту («аким чином» замість «Таким чином»)."""
+    pl = plain(raw)
+    if not pl.endswith(text):
+        return text, False
+    prefix = len(pl) - len(text)
+    offset = 0
+    while prefix and offset < len(raw):
+        prefix -= raw[offset] != JOIN
+        offset += 1
+    if RUN.search(raw[:offset]):
+        return RUN.sub('◊', raw), True
+    return RUN.sub('◊', raw[offset:]), False
+
+
+def convert(path, *, marked=False):
     """Текст DOCX у порядку XML (з 1.5.0; рецензія раунду 3, Н2). Межа run сама по собі пробілу не додає: зміна
     форматування всередині слова («дисцип» + «лінарна», різні rPr) не розриває його; дефіс на межі («судово-» +
     «медична») — справжній. Пробіл додається: (1) після розділового знака перед літерою, цифрою, відкривною дужкою
@@ -118,14 +186,17 @@ def convert(path):
                                 for w in re.findall(L + '+', ''.join(x if x is not None else ' ' for x in parts)))
     out = []
     for parts in abzatsy:
-        tekst = ''
+        tekst, encoded = '', []
         for i, x in enumerate(parts):
             if x is None:
                 livo = re.search(L + '+$', tekst).group(0)
                 pravo = re.match(L + '+', next(y for y in parts[i + 1:] if y is not None)).group(0)
                 x = '' if slova[(livo + pravo).lower()] else ' '
+                encoded.append(SPACE if x else JOIN)
+            else:
+                encoded.append(x)
             tekst += x
-        text = ' '.join(tekst.split())
+        text = ' '.join((''.join(encoded) if marked else tekst).split())
         if text:
             out.append(text)
     return '\n\n'.join(out)
@@ -227,10 +298,11 @@ def text_of(row):
         if s is None:
             NEDOSTUPNI.setdefault(i or row.get('case', '?'), 'текст ЄДРСР не отримано')
         return s or ''
-    t = os.path.join(CACHE, row['id'] + ('.vpvs2.txt' if row.get('_vpvs') else '.txt'))
+    # Старий .vpvs2.txt не зберігає неоднозначні межі run.
+    t = os.path.join(CACHE, row['id'] + ('.vpvs3.txt' if row.get('_vpvs') else '.txt'))
     s = kesh(t)
     if s is not None:
-        return s
+        return unpack(row, s)
     ext = os.path.splitext(row['title'])[1].lower()
     f = os.path.join(CACHE, row['id'] + '.zavantazhennia' + ext)
     k = subprocess.run(['curl', '-sS', '-f', '-L', '-m', '120', '-o', f, '-w', '%{http_code}',
@@ -245,7 +317,7 @@ def text_of(row):
         return ''
     if row.get('_vpvs'):
         try:
-            s = convert(f)
+            s = convert(f, marked=True)
         except (zipfile.BadZipFile, KeyError, ValueError) as e:
             NEDOSTUPNI[row['id']] = f'DOCX не розібрано ({e})'
             return ''
@@ -271,7 +343,7 @@ def text_of(row):
         NEDOSTUPNI.setdefault(row['id'], 'порожній текст після конвертації')
         return ''
     zapysaty_atomarno(t, s)
-    return s
+    return unpack(row, s)
 
 
 # --- номери пунктів (№ 3) ---
@@ -476,6 +548,7 @@ def main(argv=None):
     prefetch_edrsr(rows)
     rx = re.compile(a.pattern, re.I)
     hits = prochytano = pokazano = 0
+    incomplete = 0
     nedostupni = []
     with cf.ThreadPoolExecutor(8) as ex:   # паралельне завантаження з Диска
         list(ex.map(text_of, [r for r in rows[:40] if r.get('id')]))
@@ -485,7 +558,15 @@ def main(argv=None):
             nedostupni.append(r); continue
         prochytano += 1
         ps = paragraphs_vpvs(tekst) if r.get('_vpvs') else paragraphs(tekst)
-        found = [i for i, (_, p) in enumerate(ps) if rx.search(p)]
+        found = []
+        boundaries = r.get('_mezhi', {}) if r.get('_vpvs') else {}
+        for i, (_, p) in enumerate(ps):
+            hit, limited = variants(rx, p, boundaries.get(i))
+            if limited:
+                incomplete += 1
+                print(f"ПЕРЕГЛЯД НЕПОВНИЙ — {r.get('id')}, абзац {i+1}, не всі межі перевірено. Звірте DOCX.")
+            if hit:
+                found.append(i)
         if not found:
             continue
         print(f"\n=== {cite(r)} — {r.get('about') or r.get('subject', '')} [{r['result']}; {r.get('qual_106', '')}] (id {r.get('id') or edrsr_id(r)})")
@@ -497,6 +578,15 @@ def main(argv=None):
                 print(f"  [розділ: «{rz[:120]}»]")
             for j in range(max(0, i - a.context), min(len(ps), i + a.context + 1)):
                 n, p = ps[j]
+                if j in boundaries:
+                    print(f'  [абзац {j+1} · ◊ позначає неоднозначну межу. Лише кандидат, звірте DOCX перед цитуванням]')
+                    if n and 'продовження' not in n:
+                        shown, neodnoznachnyi = poznachyty(boundaries[j], p)
+                        if neodnoznachnyi:
+                            n = '— (неоднозначний номер, звірте DOCX)'
+                    else:
+                        shown = RUN.sub('◊', boundaries[j])
+                    p = shown
                 vyvid = p if a.povnyi or len(p) <= MEZHA else p[:MEZHA] + f' […скорочено: ще {len(p) - MEZHA} знаків; --povnyi]'
                 print(f"  п. {n or '— (номер не розпізнано)'}: {vyvid}")
             pokazano += 1
@@ -512,8 +602,8 @@ def main(argv=None):
     if nedostupni:
         print('Недоступні тексти: ' + '; '.join(f"{i} — {NEDOSTUPNI.get(i, 'текст не отримано')}" for i in nedostupni_id[:20])
               + (' …' if len(nedostupni) > 20 else ''))
-    if prochytano < pislia_filtriv:
-        prychyny = []
+    if prochytano < pislia_filtriv or incomplete:
+        prychyny = [f'обмежено перебір у {incomplete} абзацах'] if incomplete else []
         if hits >= a.max:
             prychyny.append(f'зупинено після --max {a.max} актів зі збігами')
         if a.offset or a.offset + a.limit < pislia_filtriv:
@@ -523,7 +613,7 @@ def main(argv=None):
         print('ПЕРЕГЛЯД НЕПОВНИЙ (' + '; '.join(prychyny) + f'): прочитано {prochytano} з {pislia_filtriv}. '
               'Висновок «практики немає» не допускається — лише «у переглянутих актах не знайдено»; '
               'решта — --offset, --do чи вужчі фільтри.')
-    return {'pislia_filtriv': pislia_filtriv, 'uziato': len(rows), 'prochytano': prochytano,
+    return {**({'nepovni_abzatsy': incomplete} if incomplete else {}), 'pislia_filtriv': pislia_filtriv, 'uziato': len(rows), 'prochytano': prochytano,
             'nedostupno': len(nedostupni), 'zi_zbihamy': hits, 'pokazano': pokazano}
 
 

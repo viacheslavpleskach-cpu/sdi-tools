@@ -123,7 +123,7 @@
    "kontrol_bez": {"31": "вихід для Judex (cjeu-cellar judex.py) — рецензія раунду 3, § 5 п. 4; перевірка — у чаті «! Judex»"},
    "testy_audytora": {"arkhiv": "Praktyka_R3_fixes.zip", "sha256": "698c38f3b77d460c331e6c055e8fbaa41005d75731ec22ec0f7d9f13e21a45b0", "faily": ["Praktyka_R3_tests.py", "extra.py", "test_matrix.py"], "ochikuvani_vidminnosti": {"R3.test_N2_run": "межу run іншого формату склеюємо, лише якщо склеєне слово є в тексті документа (рішення R3-1 за звіркою 168 справжніх DOCX ВП ВС: варіант тесту склеював ≈ 50 тис. пар слів у 153 файлах); адаптований тест — AudytRaund3 у tests/test_praktyka.py sdi-tools, еталон — vpvs_docx_zvirka.py"}},
    "zvirka_kopii": true,
-   "sdi_tools_dodatkovo": ["audyt_praktyka_statusy_r4.json", "vpvs_docx_zvirka.py"],
+   "sdi_tools_dodatkovo": ["audyt_praktyka_statusy_r4.json", "vpvs_docx_zvirka.py", "dani/vpvs_docx_etalon.csv"],
    "dokumenty_dodatkovo": ["Аудит_практики_раунд_3_рецензія", "Аудит_практики_раунд_3_рішення_і_план"],
    "repo_dodatkovo": {"postanovi_VP-VS-monitoring": {"repo": "viacheslavpleskach-cpu/postanovi_VP-VS-monitoring", "pryvatnyi": true, "klonuvaty": false, "faily": ["README.md", "PROMT.md", "vpvs_daidzhest.py", "indeks/Реєстр_постанов_ВП_ВС.csv", "tests/test_reiestr.py", "indeks/Реєстр_ВП_ВС_альтернативні_записи.csv"], "teky": []}}
   }

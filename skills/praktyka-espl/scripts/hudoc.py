@@ -50,7 +50,7 @@ import contextvars, tempfile
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.10.1"
+VERSIA = "0.10.2"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -474,7 +474,7 @@ def pokolinnia(root=None):
 def prybraty_pokolinnia(root=None, zalyshyty_poperednikh=1, tykho=False):
     """Лишає активне покоління й zalyshyty_poperednikh попередніх завершених; решту видаляє, якщо їх не тримає читач
     (спільний замок). Незавершені теки (novyi-*, gen-* без meta.json) — лише без замка і старші за добу. Файли розкладки
-    до 0.10.0 у корені indeks/ (і KESH/slovnyky.json) видаляються, коли активне покоління вже є. Без fcntl (Windows) видаляється лише те, що система дозволяє видалити (відкриті файли — ні).
+    до 0.10.0 у корені indeks/ (і KESH/slovnyky.json) видаляються, коли активне покоління вже є. Без fcntl очищення пропускаємо.
     Повертає (видалено тек, звільнено байтів, лишено зайнятих)."""
     root = root or korin_indeksu()
     try:
@@ -484,10 +484,13 @@ def prybraty_pokolinnia(root=None, zalyshyty_poperednikh=1, tykho=False):
         return 0, 0, []
     if not POKOLINNIA_RX.fullmatch(aktyvne) or not os.path.isfile(os.path.join(root, aktyvne, "meta.json")):
         return 0, 0, []
-    zaversheni = [g for g in pokolinnia(root) if g[2] is not None and g[0] != aktyvne]
+    if not _fcntl_ie():
+        return 0, 0, []
+    snapshot = pokolinnia(root)
+    zaversheni = [g for g in snapshot if g[2] is not None and g[0] != aktyvne]
     lyshyty = {aktyvne} | {g[0] for g in zaversheni[:max(zalyshyty_poperednikh, 0)]}
     vydaleno, zvilneno, zaniati = 0, 0, []
-    for nazva, p, chas, rozmir in pokolinnia(root):
+    for nazva, p, chas, rozmir in snapshot:
         if nazva in lyshyty:
             continue
         if chas is None and time.time() - os.path.getmtime(p) < 86400:
@@ -497,6 +500,10 @@ def prybraty_pokolinnia(root=None, zalyshyty_poperednikh=1, tykho=False):
             zaniati.append(nazva)
             continue
         try:
+            # Поки тримаємо замок, перевіряємо, чи не було перемикання.
+            with open(os.path.join(root, "active"), encoding="ascii") as f:
+                if f.read().strip() != aktyvne:
+                    return vydaleno, zvilneno, zaniati
             shutil.rmtree(p)
             vydaleno += 1
             zvilneno += rozmir

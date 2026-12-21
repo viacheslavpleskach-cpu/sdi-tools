@@ -36,6 +36,11 @@ audyt_kontrol_praktyky.py на пакеті аудиту.
 (з 20.12.2026) — етап R3-2: hudoc.py 0.10.0 — Н3 (резюме з префіксом) і Н6 (покоління індексу HUDOC з очищенням; читач
 в окремому процесі); на 0.9.0 падають усі 9, запускає й tests/testy.sh espl-hudoc. Клас AudytRaund3Smysl (з 20.12.2026) —
 Н6 для smysl_poshuk.py 1.2.0 (та сама схема поколінь і очищення; на 1.1.1 падають усі 5).
+
+Класи AudytRaund4Hudoc, AudytRaund4Cjeu, AudytRaund4Smysl і AudytRaund4 (з 21.12.2026) — рецензія раунду 4 і додаток
+аудитора R4 Plus: Н14 (hudoc.py 0.10.2), Н16 і Н6 (cjeu.py 1.5.1), Н15 (smysl_poshuk.py 1.2.1), Н18, Н19, Н21, Н22 і
+пошукова частина Н2 / Н20 (praktyka_poshuk.py 1.6.0); перенесено з audit4/regression.py і extra4/test_plus.py.
+test_N20_convert_napysannia — @unittest.expectedFailure: точне написання в convert() — рішення власника.
 """
 import argparse
 import importlib.util
@@ -870,7 +875,7 @@ class AudytRaund3(unittest.TestCase):
     def test_N2_kesh_novoho_rozboru(self):
         """Старий кеш тексту ВП ВС (розбір до 1.5.0) не читається: інша назва файла кешу."""
         import inspect
-        self.assertIn(".vpvs2.txt", inspect.getsource(praktyka.text_of))
+        self.assertIn(".vpvs3.txt", inspect.getsource(praktyka.text_of))
 
     # № 3: повтор підпункту
     def test_03_povtor_pidpunktu(self):
@@ -1357,6 +1362,288 @@ class KontrolSymptomiv(unittest.TestCase):
                                                  "Н1", "Н2", "Н7", "Н3", "Н6", "Н6с"])
         self.assertTrue(all(x["stan"] == "не перевірено" for x in rez))
         self.assertIsNone(l06)
+
+
+class _R4(unittest.TestCase):
+    def setUp(self):
+        import pathlib, tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = pathlib.Path(tmp.name)
+
+
+class AudytRaund4Hudoc(_R4):
+    """Рецензія раунду 4 аудиту практики, Н14 (hudoc.py 0.10.2): перемикання active між переліком поколінь і видаленням
+    не призводить до видалення активної теки. Тест аудитора regression.py test_14_active; на 0.10.1 — невдача."""
+
+    def test_N14_aktyvne_ne_vydaliaietsia(self):
+        from unittest.mock import patch
+        t = self.t
+
+        def opublikuvaty(nazva):
+            (t / nazva).mkdir()
+            (t / nazva / "meta.json").write_text("{}")
+            (t / "active").write_text(nazva)
+        opublikuvaty("gen-a")
+        perelik = hudoc.pokolinnia
+
+        def peremknuty(root):
+            znimok = perelik(root)
+            if not (t / "gen-b").exists():
+                opublikuvaty("gen-b")
+            return znimok
+        with patch.object(hudoc, "pokolinnia", peremknuty):
+            hudoc.prybraty_pokolinnia(str(t), tykho=True)
+        self.assertTrue((t / (t / "active").read_text() / "meta.json").exists())
+
+
+class AudytRaund4Cjeu(_R4):
+    """Рецензія раунду 4, Н16 (cjeu.py 1.5.1): локальний файл зі станом до 1.5.0 (лише SHA архіву) і файл без очікуваного
+    SHA архіву з маніфесту не вважаються перевіреними; переривання активації (Н6, вузький висновок R3-3). Тести аудитора
+    regression.py test_16_*; на 1.5.0 перші два — невдача."""
+
+    def kesh(self):
+        from unittest.mock import patch
+        import contextlib
+        st = contextlib.ExitStack()
+        st.enter_context(patch.object(cjeu, "KESH", str(self.t)))
+        st.enter_context(patch.object(cjeu, "FAILY", cjeu.FAILY_CELLAR))
+        self.addCleanup(st.close)
+
+    def test_N16_staryi_stan(self):
+        import pathlib
+        self.kesh()
+        pathlib.Path(cjeu.shliakh("meta")).write_bytes(b"broken")
+        cjeu.zapysaty_stan({cjeu.FAILY["meta"] + ".gz": "1" * 64})
+        self.assertFalse(cjeu.lok_tsilyi("meta", "1" * 64))
+
+    def test_N16_bez_khesha_manifestu(self):
+        import pathlib
+        self.kesh()
+        p = cjeu.shliakh("meta")
+        pathlib.Path(p).write_bytes(b"old")
+        cjeu.zapysaty_stan({cjeu.FAILY["meta"] + ".gz": dict(sha256=cjeu.sha_failu(p), vidbytok=cjeu.vidbytok(p),
+                                                              sha256_gz="1" * 64)})
+        self.assertTrue(cjeu.lok_tsilyi("meta", "1" * 64))
+        self.assertFalse(cjeu.lok_tsilyi("meta", None))
+
+    def test_N6_pereryvannia_aktyvatsii(self):
+        import pathlib
+        from unittest.mock import patch
+        self.kesh()
+        c = cjeu
+
+        def manifest(i):
+            return {"fajly": {c.FAILY[k] + ".gz": {"sha256": i * 64} for k in ("meta", "C")}}
+
+        def zavantazhennia(nazva, sha, tmp):
+            pathlib.Path(tmp).write_bytes(b"first" if sha[0] == "1" else b"second")
+        zaminyty = c.os.replace
+
+        def zupynka(src, dst):
+            if dst == c.shliakh("C"):
+                raise OSError("simulated stop")
+            return zaminyty(src, dst)
+        with patch.object(c, "log"), patch.object(c, "zavantazhyty_gz", zavantazhennia):
+            c.aktyvuvaty(manifest("1"), None, ["C"])
+            with patch.object(c.os, "replace", zupynka), self.assertRaises(OSError):
+                c.aktyvuvaty(manifest("2"), manifest("1"), ["C"])
+            self.assertEqual([pathlib.Path(c.shliakh(k)).read_bytes() for k in ("meta", "C")], [b"second", b"first"])
+            for i in ("1", "2"):
+                self.assertFalse(all(c.lok_tsilyi(k, i * 64) for k in ("meta", "C")))
+            c.aktyvuvaty(manifest("2"), manifest("1"), ["C"])
+            self.assertTrue(all(c.lok_tsilyi(k, "2" * 64) for k in ("meta", "C")))
+
+
+class AudytRaund4Smysl(_R4):
+    """Рецензія раунду 4, Н15 (smysl_poshuk.py 1.2.1): похідні дані зовнішнього SDI_POSHUK_DIR не видаляються, поки
+    читач живий, і прибираються після його завершення. Тест аудитора regression.py test_15_external; на 1.2.0 — невдача.
+    Потрібні numpy, bm25s, PyStemmer."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            kontrol._smysl_paket()
+        except Exception as e:  # noqa: BLE001
+            raise unittest.SkipTest(f"немає залежностей смислового пошуку: {e}")
+        cls.m = zavantazhyty("smysl_poshuk_r4", "smysl_poshuk.py")
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self._kinets_procesu)
+
+    def _kinets_procesu(self):
+        z = getattr(self.m, "_zamky", {})
+        for f in z.values():
+            f.close()
+        z.clear()
+
+    def _prybraty(self, k):
+        from unittest.mock import patch
+        g = k / "gen-A"
+        kontrol._smysl_reliz(self.m, g, teg="indeks-A", teksty=[x + " раз" for x in kontrol.SMYSL_TEKSTY])
+        (g / ".aktyvovano").touch()
+        (k / "aktyvnyi.json").write_text('{"teka":"gen-A"}')
+        with patch.object(self.m, "CACHE", str(k)):
+            self.m.prybraty_komplekty(tykho=True)
+
+    def test_N15_zovnishnii_komplekt(self):
+        ext, k = self.t / "external", self.t / "cache"
+        kontrol._smysl_reliz(self.m, ext)
+        kontrol._smysl_ix(self.m, ext, k)
+        pk = next((k / "pokhidne").glob("*/fragmenty.pkl"))
+        self._prybraty(k)
+        self.assertTrue(pk.exists(), "похідні дані живого читача видалено")
+        self._kinets_procesu()
+        import shutil
+        shutil.rmtree(k / "gen-A")
+        self._prybraty(k)
+        self.assertFalse(pk.parent.exists(), "після завершення читача похідні дані не прибрано")
+
+
+class AudytRaund4(_R4):
+    """Рецензія раунду 4 аудиту практики і додаток R4 Plus (21.12.2026): Н18 (vpvs_docx_zvirka.py 1.1.0), Н19
+    (audyt_kontrol_praktyky.py 1.8.1), Н21 (мова цитати в SKILL.md), Н22 (skily_audyt.py 1.8.2), Н2 і Н20 — пошукова
+    частина (praktyka_poshuk.py 1.6.0). Тести аудитора regression.py (test_18_*, test_19, test_21, test_20_space) і
+    extra4/test_plus.py; на попередніх версіях — невдачі, крім test_explicit."""
+
+    # --- Н18
+    def zvirka(self, *dod):
+        import contextlib, io
+        from unittest.mock import patch
+        v = zavantazhyty("vpvs_docx_zvirka", "vpvs_docx_zvirka.py")
+        cmd = ["check", "--teka", str(self.t), "--reg-vpvs", str(self.t / "reg"), "--etalon", str(self.t / "ref"), *dod]
+        with patch.object(sys, "argv", cmd), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return v.main()
+
+    def korpus(self):
+        import pathlib
+        for nazva in ("a", "b"):
+            pathlib.Path(kontrol._docx(self.t, [[("Суд", False)]])).rename(self.t / (nazva + ".docx"))
+        (self.t / "reg").write_text("id,title\na,a.docx\nb,b.docx\n")
+        self.assertEqual(self.zvirka("--zapysaty"), 0)
+        self.assertEqual(self.zvirka(), 0)
+
+    def test_N18_vidsutnii_riadok_reiestru(self):
+        self.korpus()
+        (self.t / "reg").write_text("id,title\na,a.docx\n")
+        self.assertNotEqual(self.zvirka(), 0)
+
+    def test_N18_poshkodzhenyi_docx_ne_zaminiuie_etalon(self):
+        self.korpus()
+        bulo = (self.t / "ref").read_bytes()
+        (self.t / "b.docx").write_bytes(b"bad")
+        self.assertTrue(self.zvirka("--zapysaty"))
+        self.assertEqual((self.t / "ref").read_bytes(), bulo)
+
+    # --- Н19
+    def test_N19_vtrata_ostannoho_abzatsu(self):
+        from unittest.mock import patch
+        m = zavantazhyty("praktyka_poshuk_r4", "praktyka_poshuk.py")
+        orig = m.convert
+        with patch.object(m, "convert", lambda f: orig(f).rsplit("\n\n", 1)[0]):
+            self.assertTrue(kontrol.pN2(m)[0])
+
+    # --- Н21
+    def test_N21_mova_tsytaty(self):
+        for skil in ("codices", "cjeu", "espl"):
+            with self.subTest(skil=skil):
+                with open(os.path.join(KORIN, "skills", "praktyka-" + skil, "SKILL.md"), encoding="utf-8") as f:
+                    pravylo = f.read()
+                self.assertFalse("англійським оригіналом" in pravylo or "англійський оригінал" in pravylo)
+                self.assertIn("мовою фактично використаного джерела", pravylo)
+
+    # --- Н22
+    def test_N22_paket(self):
+        import ast, json, pathlib
+        s = pathlib.Path(KORIN, "skily_audyt.py").read_text(encoding="utf-8")
+        tree = ast.parse(s)
+        tree.body = [x for x in tree.body if isinstance(x, ast.FunctionDef) and x.name in ("tema_konfig", "protokol_peredachi")]
+        import datetime, hashlib, re as _re, shutil  # noqa: F401 — потрібні функціям
+        env = dict(globals(), VERSIIA="test", datetime=datetime, hashlib=hashlib, re=_re, shutil=shutil, json=json,
+                   pathlib=pathlib)
+        exec(compile(tree, "helpers", "exec"), env)
+        cfg = env["tema_konfig"](json.loads(pathlib.Path(KORIN, "skily_audyt.json").read_bytes()), "praktyka_r4")
+        self.assertIn("dani/vpvs_docx_etalon.csv", cfg["sdi_tools"])
+        self.assertIn('(K / "testy_audytora.md").write_text(ta_md', s)
+        z = self.t / "a.zip"
+        z.write_bytes(b"test")
+        self.assertIn("a.zip.sha256.txt", env["protokol_peredachi"](z, {}, "test").read_text(encoding="utf-8"))
+
+    # --- Н2 / Н20: пошук обох написань неоднозначного стику
+    def poshuk(self, abzatsy, zapyt):
+        import contextlib, io, shutil
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        m = praktyka
+        doc = kontrol._docx(self.t, abzatsy)
+        reg = self.t / "r.csv"
+        reg.write_text("id,title,date,case,result,edrsr\nabc,a.docx,01.01.2024,1/2,x,123\n")
+        (self.t / "abc.vpvs2.txt").write_text("OLD DATA")
+
+        def otrymaty(cmd, **kw):
+            shutil.copyfile(doc, cmd[cmd.index("-o") + 1])
+            return SimpleNamespace(stdout="200", returncode=0)
+        out = io.StringIO()
+        with patch.object(m, "CACHE", str(self.t)), patch.object(m.subprocess, "run", otrymaty), \
+                contextlib.redirect_stdout(out):
+            r = m.main([zapyt, "--vpvs", "--reg-vpvs", str(reg)])
+        t = out.getvalue()
+        self.assertNotIn("OLD DATA", t)
+        self.assertNotRegex(t, r"[\x01\x02]")
+        return r, t
+
+    def test_N2_skleiene_slovo(self):
+        for z in ("дисциплінарна", r"дисцип\s+лінарна"):
+            with self.subTest(z=z):
+                r, t = self.poshuk([[("1. дисцип", False), ("лінарна", True)]], z)
+                self.assertEqual(r["zi_zbihamy"], 1)
+                self.assertIn("дисцип◊лінарна", t)
+                self.assertIn("кандидат", t)
+
+    def test_N20_obydva_napysannia(self):
+        for z in ("Суд не має права", "Суд немає права"):
+            with self.subTest(z=z):
+                r, t = self.poshuk([[("Доказів немає.", False)], [("Суд не", False), ("має права", True)]], z)
+                self.assertEqual(r["zi_zbihamy"], 1)
+                self.assertIn("Суд не◊має права", t)
+
+    def test_yavnyi_probil_ne_zmishuietsia(self):
+        r, _ = self.poshuk([[("реальне ", False), ("слово", True)]], "реальнеслово")
+        self.assertEqual(r["zi_zbihamy"], 0)
+
+    def test_dva_styky(self):
+        r, _ = self.poshuk([[("пра", False), ("во", True), ("суду", False)]], "^право суду$")
+        self.assertEqual(r["zi_zbihamy"], 1)
+
+    def test_nomer_zi_stykom(self):
+        _, t = self.poshuk([[("10. Текст", False)], [("1", False), ("0. Новий", True)]], "Новий")
+        self.assertIn("1◊0.", t)
+
+    def test_nomer_neodnoznachnyi(self):
+        _, t = self.poshuk([[("1", False), ("0. Новий", True)], [("10. Раніше", False)]], "Новий")
+        self.assertIn("неоднозначний номер", t)
+
+    def test_mezha_pereboru(self):
+        _, t = self.poshuk([[(str(i), bool(i % 2)) for i in range(9)]], "немає")
+        self.assertIn("ПЕРЕГЛЯД НЕПОВНИЙ", t)
+
+    def test_nomer_i_skleiena_mezha_v_tekst(self):
+        """Знайдено на справжніх постановах 21.12.2026 (вада патча R4 Plus): склеєна межа в тексті пункту («990◊SCGC»)
+        зсувала зріз номера — вивід «п. 38: аким чином» замість «Таким чином»."""
+        _, t = self.poshuk([[("4. Справа 990SCGC раніше.", False)],
+                            [("5. Таким чином, справа № 990", False), ("SCGC", True), ("/7/24 і далі", False)]], "SCGC")
+        self.assertIn("п. 5: Таким чином, справа № 990◊SCGC/7/24", t)
+
+    @unittest.expectedFailure
+    def test_N20_convert_napysannia(self):
+        """Відома відмінність за задумом (як R3.test_N2_run): convert() зберігає написання R4 для еталона 168 DOCX
+        («Суд немає права» тут), а обидва написання знаходить пошук. Чи вимагати точного написання вже в convert —
+        рішення власника (план раунду 4, розд. 3 п. 4). Якщо тест почне проходити — переглянути еталон."""
+        path = kontrol._docx(self.t, [[("Доказів немає.", False)], [("Суд не", False), ("має права", True)]])
+        self.assertIn("Суд не має права", praktyka.convert(path))
+
 
 if __name__ == "__main__":
     unittest.main()
