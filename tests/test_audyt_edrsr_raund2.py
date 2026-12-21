@@ -55,7 +55,7 @@ class Audyt01StanSprav(unittest.TestCase):
 
     def zapusk(self, inshi, end="2025-01-31", protokoly=None):
         t = self.tmp.name
-        k = pd.DataFrame([dict(doc_id="1", cause_num="757/1/25", adjudication_date="2025-01-01", kind="OPEN",
+        k = pd.DataFrame([dict(doc_id="1", court_code="2606", cause_num="757/1/25", adjudication_date="2025-01-01", kind="OPEN",
                                judgment_form="Ухвала", category_name="Цивільні", judge=self.SUDDIA)])
         allc = pd.DataFrame([dict(judge=self.SUDDIA, cause_num="757/1/25", adjudication_date="2025-01-01")]
                             + [dict(judge=j, cause_num="757/1/25", adjudication_date=d) for j, d in inshi])
@@ -66,8 +66,9 @@ class Audyt01StanSprav(unittest.TestCase):
             p = os.path.join(t, "pr.tsv")
             with open(p, "w", encoding="utf-8", newline="") as fh:
                 w = csv.writer(fh, delimiter="\t")
-                w.writerow(["date_any", "case_number", "reporting_judge", "protocol_type"])
-                w.writerows(protokoly)
+                w.writerow(["date_any", "case_number", "reporting_judge", "protocol_type",
+                            "court_code", "proc_number", "distribution_start", "zvireno_doc_id"])
+                w.writerows([*row, "2606", "2/757/1/25", row[0], "1"] for row in protokoly)
             argv += ["--protokoly", p]
         with contextlib.redirect_stdout(io.StringIO()):
             self.U.run_cases(argv)

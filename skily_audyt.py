@@ -36,6 +36,11 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 самим фільтром проти цього; zvirka_kopii — копії скриптів у 02_skily/*/scripts проти джерел у 03_kod (SHA-256, версії)
 → {ZVIRKA_KOPII}, 05_kontrolni_zapusky/zvirka_kopii.*; протокол передачі поза архівом: <архів>.sha256 і
 <назва>_<дата>_protokol_peredachi.md (SHA-256 кінцевого ZIP, кількість файлів, входи й підсумки перевірок).
+1.9.0 (21.12.2026; незалежний аудит ЄДРСР, рецензія раунду 3, № 44): маніфест експортованих байтів (manifest_bajtiv —
+шлях, розмір і SHA-256 кожного файла пакета після знеособлення) поза архівом — <архів>.manifest.json; кінцевий ZIP
+звіряється з ним точно (pereviryty_zip: зайвий, відсутній, повторний чи змінений файл, небезпечне ім'я — пакет не
+створено, код 2); у протоколі передачі — SHA-256 маніфесту. Звіт знеособлення без обіцянки повного знеособлення
+(«потрібна ручна перевірка»; патч аудитора).
 1.8.3 (21.12.2026; «Можливості покращення» R4): у протоколі передачі — SHA-256 і коміт кожного файла
 03_kod/sdi-tools/dani/ пакета (dani_v_paketi); у шаблоні praktyka_r4 — zapusky.json позначено «лише з контрольними запусками».
 1.8.2 (21.12.2026; рецензія раунду 4 аудиту практики, Н22): testy_audytora.md записується в пакет (на нього посилається
@@ -89,6 +94,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import zipfile
 import sys
 import time
 import urllib.request
@@ -96,7 +102,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.8.3"
+VERSIIA = "1.9.0"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -886,6 +892,43 @@ def protokol_peredachi(arkhiv, dani, zaholovok):
     return f
 
 
+def manifest_bajtiv(P):
+    """1.9.0 (аудит ЄДРСР R3 № 44): маніфест експортованих байтів — кожен файл пакета після знеособлення й вилучення
+    {відносний шлях: {bajtiv, sha256}}; це саме те, що отримає аудитор."""
+    P = pathlib.Path(P)
+    return {f.relative_to(P).as_posix(): {"bajtiv": f.stat().st_size, "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}
+            for f in sorted(x for x in P.rglob("*") if x.is_file())}
+
+
+def pereviryty_zip(arkhiv_zip, manifest, korin=""):
+    """1.9.0 (№ 44): кінцевий ZIP — точно маніфест: жодного зайвого, відсутнього, повторного чи небезпечного імені,
+    кожен файл — ті самі байти (розмір і SHA-256). → перелік розбіжностей (порожній — збігається)."""
+    p, bachyly = [], set()
+    pref = f"{korin}/" if korin else ""
+    with zipfile.ZipFile(arkhiv_zip) as z:
+        for i in z.infolist():
+            if i.is_dir():
+                continue
+            n = i.filename
+            if n.startswith("/") or ".." in n.split("/") or (pref and not n.startswith(pref)):
+                p.append(f"небезпечне чи стороннє ім'я в архіві: {n}")
+                continue
+            rel = n[len(pref):]
+            if rel in bachyly:
+                p.append(f"повторне ім'я в архіві: {rel}")
+                continue
+            bachyly.add(rel)
+            if rel not in manifest:
+                p.append(f"зайвий файл в архіві (немає в маніфесті): {rel}")
+                continue
+            dani = z.read(i)
+            m = manifest[rel]
+            if len(dani) != m["bajtiv"] or hashlib.sha256(dani).hexdigest() != m["sha256"]:
+                p.append(f"SHA-256 чи розмір не збігаються з маніфестом: {rel}")
+    p += [f"в архіві немає файла з маніфесту: {rel}" for rel in sorted(set(manifest) - bachyly)]
+    return p
+
+
 def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     t = tema_konfig(cfg, tema)
     data = a.data or datetime.date.today().isoformat()
@@ -989,10 +1032,10 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
             vyluch_28, perev_pdf = vyluchyty_neperevireni(K, dviikovi)   # 1.6 (аудит № 28, залишок)
             dviikovi = [f for f in dviikovi if f not in {v for v, _ in vyluch_28} and f not in perev_pdf]
             zvit = ["Знеособлення результатів контрольних запусків (skily_audyt.py " + VERSIIA + ", audyt_spilne.zneosobyty):",
-                    "учасники справ і дати народження замінено позначками «[вилучено: …]»; значення не збережено.", ""]
+                    "Автоматично замінено розпізнані значення. Потрібна ручна перевірка всього пакета до передавання.", ""]
             zvit += [f"- {f}: замін {n}" for f, n in zminy] or ["- текстових замін не було"]
             if perev_pdf:
-                zvit += ["", "PDF перевірено за текстом — учасників справ і дат народження не знайдено:"]
+                zvit += ["", "PDF без збігів за шаблонами. Потрібна ручна перевірка:"]
                 zvit += [f"- {f}" for f in perev_pdf]
             if vyluch_28:
                 zvit += ["", "Вилучено з пакета (не знеособлюються або містять дані учасників):"]
@@ -1131,10 +1174,24 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
             print(f"ПОМИЛКА: {pomylka}", file=sys.stderr)
             return 2, None
 
+    # 6б. маніфест експортованих байтів і перевірка кінцевого ZIP (1.9.0; аудит ЄДРСР R3 № 44): маніфест — поза
+    # архівом (<архів>.manifest.json, як .sha256); ZIP має містити точно ці файли з тими самими байтами
+    manifest = manifest_bajtiv(P)
+    rozb = pereviryty_zip(arkhiv, manifest, t["nazva"])
+    if rozb:
+        print("ПОМИЛКА: кінцевий архів не відповідає маніфесту експортованих байтів — пакет не передавати:\n  "
+              + "\n  ".join(rozb[:20]), file=sys.stderr)
+        return 2, None
+    mf = pathlib.Path(str(arkhiv) + ".manifest.json")
+    mf.write_text(json.dumps({"arkhiv": arkhiv.name, "korin": t["nazva"], "skily_audyt": VERSIIA, "failiv": len(manifest),
+                              "bajtiv": sum(v["bajtiv"] for v in manifest.values()), "faily": manifest},
+                             ensure_ascii=False, indent=1), encoding="utf-8")
     shutil.copy2(P / "00_ЗАВДАННЯ_АУДИТОРУ.md", out / f"00_Завдання_аудитору_{tema}.md")
     vsogo = sum(1 for x in P.rglob("*") if x.is_file())
     # 7. протокол передачі поза архівом (1.8): SHA-256 кінцевого ZIP, входи, підсумки
-    dani = {"файлів у пакеті": vsogo, "SHA256SUMS.txt (SHA-256)": hashlib.sha256((P / "SHA256SUMS.txt").read_bytes()).hexdigest()
+    dani = {"маніфест експортованих байтів": f"{mf.name}: {len(manifest)} файлів, кінцевий ZIP звірено — збігається "
+            f"(SHA-256 маніфесту {hashlib.sha256(mf.read_bytes()).hexdigest()})",
+            "файлів у пакеті": vsogo, "SHA256SUMS.txt (SHA-256)": hashlib.sha256((P / "SHA256SUMS.txt").read_bytes()).hexdigest()
             if (P / "SHA256SUMS.txt").is_file() else "немає"}
     vkhody = {}
     if a.poperednii:

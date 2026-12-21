@@ -21,6 +21,12 @@
         у пакет не йдуть без перевірки: PDF — текст (pypdf) на учасників справ і дати народження, знайдено чи текст не
         прочитано — файл вилучається з пакета; parquet, архіви, DOCX, XLS, RTF — вилучаються завжди (результати
         запусків є в TSV); причина кожного вилучення — у переліку.
+        1.4 (21.12.2026; незалежний аудит ЄДРСР, рецензія раунду 3, № 44; патч аудитора): рядки з ролями учасників
+        («Позивач», «Відповідач», «Заявник», «Свідок», «Скаржник», «Представник», «Потерпілий», «Обвинувачений»)
+        знеособлюються в журналах і в рядкових значеннях JSON; файли з невідомим розширенням ідуть у перелік
+        неперевірених (і вилучаються); PDF — посторінково: сторінка без тексту, із зображенням чи анотаціями, вкладення
+        у файлі — «текст не прочитано», файл вилучається. Знеособлення за шаблонами не є повним — вільний текст і
+        вкладення перевіряються вручну до передачі.
 """
 import csv
 import io
@@ -30,7 +36,7 @@ import pathlib
 import re
 import zipfile
 
-VERSIIA = "1.3"
+VERSIIA = "1.4"
 VLASNYK_NOREPLY = "viacheslavpleskach-cpu@users.noreply.github.com"
 POZNACHKA_ADRESY = "<noreply-адреса власника на GitHub>"
 DOZVOLENI_ADRESY = {VLASNYK_NOREPLY, "noreply@anthropic.com", "41898282+github-actions[bot]@users.noreply.github.com"}
@@ -95,7 +101,7 @@ KOLONKY_UCHASNYKIV = {"uchasnyky", "case_involved", "participants", "involved", 
 VYLUCHENO = "[вилучено: учасники справи]"
 DATA_NAR = re.compile(r"(?i)(дат[аиі]\s+народження|д\.\s?н\.|р\.\s?н\.|н\.\s?р\.|народ(?:ився|илася|ження))[^\n,;)]*"
                       r"|\b\d{1,2}[./]\d{1,2}[./](?:19|20)\d{2}\s*(?:р\.\s?н\.|року\s+народження)")
-RIADOK_UCHASNYKIV = re.compile(r"(?im)^(\s*(?:Учасник[иі]?(?:\s+справи)?|participants|case_involved|uchasnyky)\b[^:\n]*:).*$")
+RIADOK_UCHASNYKIV = re.compile(r"(?im)^(\s*(?:Позивач\w*|Відповідач\w*|Заявник\w*|Свідок\w*|Скаржник\w*|Представник\w*|Потерпіл\w*|Обвинувачен\w*|Учасник[иі]?(?:\s+справи)?|participants|case_involved|uchasnyky)\b[^:\n]*:).*$")
 TEKSTOVI_ZNEOSOB = {".tsv", ".csv", ".log", ".txt", ".json", ".md", ".out", ".err", ""}
 DVIIKOVI_PEREVIRYTY = {".xlsx", ".xls", ".pdf", ".parquet", ".docx", ".zip", ".gz", ".xz", ".rtf"}
 
@@ -138,6 +144,8 @@ def _json(o):
             o[i], m = _json(v)
             n += m
     elif isinstance(o, str):
+        o, k = RIADOK_UCHASNYKIV.subn(lambda m: m.group(1) + " " + VYLUCHENO, o)
+        n += k
         o, m = DATA_NAR.subn("[вилучено: дата народження]", o)
         n += m
     return o, n
@@ -184,7 +192,16 @@ PDF_DATA_NAR = re.compile(r"\b\d{1,2}[./]\d{1,2}[./](?:19|20)\d{2}\s*(?:р\.\s?�
 def _pdf_tekst(f):
     try:
         from pypdf import PdfReader
-        return "\n".join((p.extract_text() or "") for p in PdfReader(str(f)).pages)
+        doc = PdfReader(str(f))
+        pages = []
+        for page in doc.pages:
+            value = page.extract_text() or ""
+            if not value.strip() or len(page.images) or page.get('/Annots'):
+                return None
+            pages.append(value)
+        if doc.attachments or not pages:
+            return None
+        return "\n".join(pages)
     except Exception:  # noqa: BLE001 — немає pypdf чи файл пошкоджено
         return None
 
@@ -200,7 +217,7 @@ def vyluchyty_neperevireni(T, dviikovi):
             continue
         if f.suffix.lower() == ".pdf":
             t = _pdf_tekst(f)
-            if t is None or (not t.strip() and f.stat().st_size > 2048):
+            if not t or not t.strip():
                 prychyna = "PDF: текст не прочитано — не перевірено на учасників справ"
             elif PDF_UCHASNYK.search(t) or PDF_DATA_NAR.search(t):
                 prychyna = "PDF: є учасники справи чи дата народження"
@@ -232,6 +249,7 @@ def zneosobyty(T):
             dviikovi.append(rel)
             continue
         if suf not in TEKSTOVI_ZNEOSOB:
+            dviikovi.append(rel)
             continue
         try:
             t = f.read_text(encoding="utf-8")

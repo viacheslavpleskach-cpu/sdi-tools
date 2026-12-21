@@ -25,14 +25,12 @@ class Review(unittest.TestCase):
         self.addCleanup(x.tearDown)
         return x.zapusk([],protokoly=records)
 
-    @unittest.skip('черга В (№ 33)')
     def test_33_appeal(self):
         r = self.cases([['2025-01-15','757/1/25','Петренко О.І.','Розподіл апеляційної скарги']])
         self.assertFalse(r.left)
         self.assertFalse(r.pending)
         self.assertEqual(r.stan,'не встановлено')
 
-    @unittest.skip('черга В (№ 33)')
     def test_33_return(self):
         k = 'повторного автоматизованого розподілу'
         r = self.cases([['2025-01-15','757/1/25','Петренко О.І.',k],
@@ -40,7 +38,6 @@ class Review(unittest.TestCase):
         self.assertFalse(r.left)
         self.assertFalse(r.pending)
 
-    @unittest.skip('черга В (№ 33)')
     def test_33_initials(self):
         import ukhvaly_stan_sprav as u
         self.assertFalse(u.toi_samyi_suddia('Вовк СА','Вовк С. В.'))
@@ -62,7 +59,6 @@ class Review(unittest.TestCase):
             r = stan_zvirka.zvirka([dict(id='1',sprava='1/2/23',sud='Суд',data='2023-03-01',vyd='X')],[],(),days)
             self.assertEqual(stan_zvirka.koshyk(r[0]),'не перевірено')
 
-    @unittest.skip('черга В (№ 44)')
     def test_44_log_json(self):
         for name,txt in [('x.log','Позивач: Тестенко Тест Тестович'),('x.json','{"note":"Заявник: Тестенко Тест"}')]:
             f = self.root/name
@@ -70,7 +66,6 @@ class Review(unittest.TestCase):
             audyt_spilne.zneosobyty(self.root)
             self.assertNotIn('Тестенко', f.read_text(encoding='utf-8'))
 
-    @unittest.skip('черга В (№ 44)')
     def test_44_blank_page_and_unknown(self):
         from reportlab.pdfgen.canvas import Canvas
         c = Canvas(str(self.root/'mixed.pdf'))
