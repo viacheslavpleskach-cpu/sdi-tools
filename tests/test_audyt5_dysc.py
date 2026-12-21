@@ -97,7 +97,7 @@ class DopovniuvaniRiadky(unittest.TestCase):
 
     def test_rishennia_tablytsi_lyshe_pohodzhene(self):
         kk = [riadok("a", d="2021-02-06", rz=["скасовано"]), riadok("b", d="2021-02-11", rz=["залишено без змін"])]
-        tabl = {"X": {"pidpys": "b", "skhvalyv": "", "pidstava": "p"}}
+        tabl = {"X": {"pidpys": "b", "skhvalyv": "", "pidstava": "p", "kandydaty": "a b"}}
         self.assertEqual(U.rozviazaty_dubli({"X": kk}, tabl)[2], ["X"])
         tabl["X"]["skhvalyv"] = "так"
         rec, dub, ner = U.rozviazaty_dubli({"X": kk}, tabl)

@@ -707,7 +707,7 @@ def cmd_kvalifikatsii(a):
     for r in recs:
         if r["o"] == "ВП ВС" or (not a.usi and "kv" in dod.get(r["id"], {})):
             continue
-        t = tekst(r, a.teksty)
+        t = getattr(a, "read_text", tekst)(r, a.teksty)
         if not t:
             bez_tekstu.append(r["id"]); continue
         kv, dz = kvalifikatsiia(t)
@@ -735,12 +735,12 @@ def cmd_osoby(a):
         r = recs.get(i)
         if not r or r["o"] == "ВП ВС":
             continue
-        t = tekst(r, a.teksty)
+        t = getattr(a, "read_text", tekst)(r, a.teksty)
         if not t:
             st["без тексту"].append(i); continue
         if r["o"] == "ВРП":
             dp = recs.get(r.get("dp") or "")
-            td = tekst(dp, a.teksty) if dp else ""
+            td = getattr(a, "read_text", tekst)(dp, a.teksty) if dp else ""
             os_ = poznachky_perehliadu(t, td) if td else []
         else:
             os_ = osoby_publ(rezultaty_osib(t))

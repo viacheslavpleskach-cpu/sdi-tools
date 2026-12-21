@@ -438,6 +438,9 @@ def perevirka_publikatsii(st, nv, dozvoly=(), test=False, sudw=None):
     dozvoly — id старих адрес, для яких власник окремо дозволив вилучити чи змінити перенаправлення; test — тестовий
     режим із технічно заблокованою публікацією (непогоджене — попередження, а не проблема)."""
     problemy, poper = [], []
+    for path in ("ua/dani.json", "ua/perenapravlennia.json"):
+        if "judex_test_only" in ((nv.get(path) or {}).get("meta") or {}):
+            (poper if test else problemy).append(f"{path}: тестова збірка, публікацію заборонено")
     sr_l = st.get("ua/dani.json", {}).get("rishennia", []) or []
     nr_l = nv.get("ua/dani.json", {}).get("rishennia", []) or []
     sd_l = st.get("vpvs/dajdzhest.json", {}).get("p", []) or []

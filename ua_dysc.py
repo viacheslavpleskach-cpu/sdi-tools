@@ -527,11 +527,21 @@ def rozviazaty_dubli(kandydaty, rishennia_dubliv, nepohodzheni=False, avtomatych
     rec, dubli_id = {}, []
     nerozviazani = []
     for i, kk in kandydaty.items():
+        rule = rishennia_dubliv.get(i)
+        if rule and (rule.get("kandydaty") or rule.get("skhvalyv")):
+            expected = sorted((rule.get("kandydaty") or "").split())
+            actual = sorted(q["_pidpys"] for q in kk)
+            if not expected or expected != actual or rule.get("pidpys") not in actual:
+                nerozviazani.append(i)
+                dubli_id.append({"id": i, "riadkiv": len(kk), "stan": "склад кандидатів змінився або не заданий",
+                                 "vybrano": "", "kandydaty": " ".join(actual), "riznytsia": "потрібна повторна звірка",
+                                 "pidstava": "", "nazvy_rizni": "", "dp_rizni": ""})
+                continue
         if len(kk) == 1:
             rec[i] = kk[0]
             continue
         kk = sorted(kk, key=lambda r: r["_pidpys"])
-        odnakovi = len({(r["d"], r["_full"], tuple(r["rz"]), tuple(r["kv"])) for r in kk}) == 1
+        odnakovi = len({(r["d"], r["_full"], tuple(r["rz"]), tuple(r["kv"]), r.get("_dp"), r.get("hcj"), r.get("hcjf")) for r in kk}) == 1
         if odnakovi:
             r = dict(kk[0]); r["tm"] = list(dict.fromkeys(t for q in kk for t in q["tm"]))
             rec[i] = r
@@ -688,6 +698,19 @@ def vp_z_lanc(t0, dzh):
     return ""
 
 
+def testovyi_vypusk(a):
+    """Прапорці тесту та позначки у вхідних реєстрах поширюються на обидва файли."""
+    if a.nepohodzheni or a.dubli_avtomatychno:
+        return True
+    for path in (a.vypravlennia, a.dubli):
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8-sig", newline="") as src:
+                if any("синтетичн" in (r.get("skhvalyv") or "").casefold()
+                       for r in csv.DictReader(src, delimiter=";")):
+                    return True
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--reiestr", default=os.path.join(HERE, "Реєстр_рішень_ВРП.csv"))
@@ -711,6 +734,7 @@ def main():
     ap.add_argument("--dubli-avtomatychno", action="store_true",
                     help="лише тестовий запуск: нерозв'язаний повтор id — за детермінованим правилом, а не помилка")
     a = ap.parse_args()
+    test_only = testovyi_vypusk(a)
     na = types.SimpleNamespace(onovyty=a.onovyty)
 
     reg = list(csv.DictReader(open(a.reiestr, encoding="utf-8-sig")))
@@ -925,7 +949,9 @@ def main():
                 teksty[m[1]] = open(p, encoding="utf-8", errors="ignore").read()
     prev = {}
     if a.poperedni and os.path.exists(a.poperedni):
-        prev_l = json_bez_povtoriv(a.poperedni).get("rishennia", [])
+        previous = json_bez_povtoriv(a.poperedni)
+        test_only = test_only or "judex_test_only" in (previous.get("meta") or {})
+        prev_l = previous.get("rishennia", [])
         pv = [i for i, n in collections.Counter(r.get("id") for r in prev_l).items() if n > 1 or not i]
         if pv:      # з 1.13: повтор id у попередньому файлі — до згортання за ключем (інакше лишився б останній)
             sys.exit(f"--poperedni: повтор id чи запис без id {pv[:10]} — файли не записано")
@@ -1420,6 +1446,8 @@ def main():
             # Д4 (раунд 3): дата останнього акта кожного органу і відомі прогалини джерел — окремо від дати перевірки
             "ostannii_akt": {o: max((r["d"] for r in out if r["o"] == o and r.get("d")), default="") for o in ORG},
             "prohalyny": prohalyny(nabir, nabir_do)}
+    stamp = {"judex_test_only": True} if test_only else {}
+    meta.update(stamp)
     if stj_nab_data:
         meta["nabir_stiahnen"] = stj_nab_data
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
@@ -1430,7 +1458,7 @@ def main():
                **({} if v["do"] in rec else {"tsil": "відсутня"})}
            for i, v in sorted(vyl.items())}
     with open(os.path.join(os.path.dirname(os.path.abspath(a.out)), "perenapravlennia.json"), "w", encoding="utf-8") as f:
-        json.dump({"meta": {"onovleno": data_zapusku}, "perenapravlennia": per}, f, ensure_ascii=False, indent=1, sort_keys=True)
+        json.dump({"meta": {"onovleno": data_zapusku, **stamp}, "perenapravlennia": per}, f, ensure_ascii=False, indent=1, sort_keys=True)
     if a.zvit:
         os.makedirs(a.zvit, exist_ok=True)
         with open(os.path.join(a.zvit, "konflikty_stj.csv"), "w", encoding="utf-8", newline="") as f:
