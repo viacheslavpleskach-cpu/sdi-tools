@@ -364,7 +364,7 @@
    "n": 24,
    "status": "закрито кодом і правилом",
    "etap": "1; R3-3; 21.12.2026 — перенесення R4 Plus (мова — Н21)",
-   "versii": "codices-indeks 797c95e (codices.py 1.7.0); sdi-tools 247137c, 8636a32 (SKILL.md «praktyka-codices» — звіт і допуск узгоджено)",
+   "versii": "codices-indeks 797c95e (1.7.0), codices.py 1.7.1 (21.12.2026); sdi-tools 247137c, 8636a32 (SKILL.md «praktyka-codices»)",
    "fail": "02_skily/praktyka-codices/SKILL.md",
    "vkhid": "précis без повного тексту; précis з посиланням на суд РФ",
    "ochikuvano": "лише атрибутований переказ огляду, мова фактичного тексту у звіті; згадки РФ і Білорусі не переносяться",
@@ -372,7 +372,7 @@
    "do": "дозволено власний переклад головного положення précis",
    "pislia": "обидва місця SKILL.md: уривок мовою фактично використаного джерела, мова й вид джерела",
    "testy": "codices Vykl24; AudytRaund4.test_N21_mova_tsytaty; regression.py test_21_language; живі сценарії P21–P25",
-   "zalyshok": "Чотири сценарії рецензії виконано на живому індексі: французький текст без англійського (P21, P22), précis без повного тексту (P23), виключена юрисдикція (P24), змішаний перелік (P25). У P22 на --mova eng скрипт без окремого попередження показує французький текст, позначивши його «(fra)».",
+   "zalyshok": "Чотири сценарії рецензії виконано на живому індексі: французький текст без англійського (P21, P22), précis без повного тексту (P23), виключена юрисдикція (P24), змішаний перелік (P25). З 1.7.1 на --mova eng скрипт прямо каже, що англійського тексту немає.",
    "rishennia_r4": "залишити відкритим"
   },
   {
@@ -489,7 +489,7 @@
    "n": 32,
    "status": "закрито кодом",
    "etap": "4, 5; R3-2…R3-4; 21.12.2026 — перенесення R4 Plus (Н14–Н16)",
-   "versii": "cjeu-cellar c1592af, 2f9afd4 (cjeu.py 1.5.1); codices-indeks 7d0b1b7, 797c95e; espl-hudoc 0e707c6, 0366e04 (hudoc.py 0.10.2); sdi-tools d539cd4, 8636a32 (smysl_poshuk.py 1.2.1)",
+   "versii": "cjeu-cellar c1592af, 2f9afd4 (cjeu.py 1.5.1); codices-indeks 7d0b1b7, 797c95e; espl-hudoc 0e707c6, 0366e04 (hudoc.py 0.10.2); sdi-tools d539cd4, 8636a32 (smysl_poshuk.py 1.2.1); після самоперевірки 21.12.2026 — codices.py 1.7.1, cjeu.py 1.5.2 (замок кешу), hudoc.py 0.10.3",
    "fail": "cjeu.py — aktyvuvaty(), lok_tsilyi(); codices.py — onovyty(); hudoc.py — aktyvuvaty_indeks(), lok_tsilyi(); smysl_poshuk.py — indeks(), tsilyi(), perevir_meta(), Indeks (похідний кеш за SHA-256)",
    "vkhid": "відсутній хеш; зміна кешованого файла; старий кеш під тим самим тегом; переривання між частинами",
    "ochikuvano": "файл без SHA-256 не береться; змінений файл виявляється; новий комплект — лише після перевірки всіх частин, інакше попередній цілий",
@@ -501,8 +501,8 @@
     "Н6",
     "Н6с"
    ],
-   "testy": "cjeu-cellar Khesh32; codices Khesh32, Stan5, Aktyvatsiia6; AudytRaund3Hudoc, AudytRaund3Smysl; AudytRaund4Hudoc, AudytRaund4Cjeu (3), AudytRaund4Smysl; regression.py test_14–16",
-   "zalyshok": "Перервана активація cjeu.py — тест є (test_N6_pereryvannia_aktyvatsii): мішаний комплект не визнається цілим, наступний запуск відновлює новий; безперервної доступності попереднього комплекту не гарантовано. Фізична втрата живлення не перевірялася; багатопроцесний тест — лише для HUDOC (Н14).",
+   "testy": "cjeu-cellar Khesh32; codices Khesh32, Stan5, Aktyvatsiia6; AudytRaund3Hudoc, AudytRaund3Smysl; AudytRaund4Hudoc, AudytRaund4Cjeu (3), AudytRaund4Smysl; regression.py test_14–16; tests/test_zamok.py у codices-indeks і cjeu-cellar (по 3; на попередніх версіях не проходить жоден)",
+   "zalyshok": "Самоперевірка (05_kontrolni_zapusky/dodatkovi/samoperevirka/): SIGKILL перед кожною операцією з файлами кешу в чотирьох клієнтах — змішаного комплекту немає, наступний запуск відновлює новий випуск; одночасні оновлення й читання — усі комплекти цілі. Без мережі після обриву codices.py і cjeu.py у частині точок відмовляють (попередній комплект уже замінено) — безперервної доступності не гарантовано. Втрата живлення з несинхронізованим диском не перевірялася.",
    "rishennia_r4": "залишити відкритим"
   },
   {
@@ -657,8 +657,8 @@
     "Н6",
     "Н6с"
    ],
-   "testy": "AudytRaund3Hudoc, AudytRaund3Smysl; AudytRaund4Hudoc, AudytRaund4Smysl, AudytRaund4Cjeu.test_N6_pereryvannia_aktyvatsii; extra.py, regression.py test_14_active, test_15_external, test_16_interruption",
-   "zalyshok": "HUDOC — Два видавці й прибиральник окремими процесами, 20 с (dodatkovi/n14_dva_protsesy/): на hudoc.py з пакета R4 активної теки не було 10 028 разів, на 0.10.2 — 0. Для смислового пошуку — лише відтворене чергування дій (Н15).",
+   "testy": "AudytRaund3Hudoc, AudytRaund3Smysl; AudytRaund4Hudoc, AudytRaund4Smysl, AudytRaund4Cjeu.test_N6_pereryvannia_aktyvatsii; extra.py, regression.py test_14_active, test_15_external, test_16_interruption; самоперевірка — обрив процесу й одночасні процеси",
+   "zalyshok": "HUDOC і смисловий пошук: обрив у кожній точці й одночасні процеси — порушень немає (05_kontrolni_zapusky/dodatkovi/samoperevirka/).",
    "rishennia_r4": "залишити відкритим"
   },
   {
@@ -770,13 +770,13 @@
    "rishennia_r4": "нова вада (суттєва)",
    "etap": "21.12.2026 — перенесення R4 Plus",
    "kontrol": [],
-   "versii": "espl-hudoc 0366e04 (hudoc.py 0.10.2) — патч аудитора; копія — sdi-tools 8636a32",
+   "versii": "espl-hudoc 0366e04 (hudoc.py 0.10.2) — патч аудитора; 0.10.3 — перелік не падає, коли теку прибрав інший процес",
    "fail": "hudoc.py — prybraty_pokolinnia()",
    "vkhid": "активне покоління змінюється між двома переліками",
    "ochikuvano": "активна тека лишається; без fcntl очищення не виконується",
    "do": "test_14_active — у пакеті R4 — невдача",
    "pislia": "test_14_active — OK (testy_audytora.md)",
-   "testy": "AudytRaund4Hudoc.test_N14_aktyvne_ne_vydaliaietsia; regression.py test_14_active; AudytRaund4Hudoc.test_N14_bez_fcntl",
+   "testy": "AudytRaund4Hudoc.test_N14_aktyvne_ne_vydaliaietsia; regression.py test_14_active; AudytRaund4Hudoc.test_N14_bez_fcntl; AudytRaund4Hudoc.test_teka_znykla_pid_chas_pereliku",
    "zalyshok": "Два видавці й прибиральник окремими процесами, 20 с (dodatkovi/n14_dva_protsesy/): на hudoc.py з пакета R4 активної теки не було 10 028 разів, на 0.10.2 — 0. Без fcntl нічого не видаляється (test_N14_bez_fcntl). За безперервних активацій прибиральник часто відступає — зайві покоління прибирає наступне оновлення."
   },
   {
@@ -802,14 +802,14 @@
    "rishennia_r4": "нова вада (суттєва)",
    "etap": "21.12.2026 — перенесення R4 Plus",
    "kontrol": [],
-   "versii": "cjeu-cellar 2f9afd4 (cjeu.py 1.5.1) — патч аудитора; копія — sdi-tools 8636a32",
+   "versii": "cjeu-cellar 2f9afd4 (cjeu.py 1.5.1) — патч аудитора; 1.5.2 — замок кешу для одночасних процесів",
    "fail": "cjeu.py — перевірка локального стану",
    "vkhid": "старий стан лише з SHA архіву; маніфест без SHA архіву",
    "ochikuvano": "обидва стани не довіряються: файл одержується заново або зупинка",
    "do": "test_16_old_state, test_16_without_manifest_hash — у пакеті R4 — невдача",
    "pislia": "обидва — OK; test_16_interruption — OK",
    "testy": "AudytRaund4Cjeu (3); regression.py test_16_*; живі P09–P12 на шарі CELLAR",
-   "zalyshok": "Повний індекс (cjeu-indeks, IUROPA) окремо не проганявся — код перевірки той самий."
+   "zalyshok": "На справжньому випуску CELLAR: змінений байт бази, старий стан і відсутність мережі — перевірено (05_kontrolni_zapusky/dodatkovi/samoperevirka/zhyvi_poshkodzhennia.txt). Повний індекс (IUROPA) окремо не проганявся — код перевірки той самий."
   },
   {
    "n": "Н17",
@@ -824,7 +824,7 @@
    "ochikuvano": "вада або код 2; місця рівно 1–20; відкат першого файла",
    "do": "test_17_previous, test_17_short — у пакеті R4 — невдача",
    "pislia": "обидва — OK; test_plus.py — OK",
-   "testy": "sdi-poshuk tests/test_p19_r4.py (9; на 1.2 не проходить жоден); regression.py test_17_*; test_plus.py; запуск на NAS 50891943904 — еталон нового тегу записано жорсткими посиланнями, контроль пройдено",
+   "testy": "sdi-poshuk tests/test_p19_r4.py (9; на 1.2 не проходить жоден); regression.py test_17_*; test_plus.py; запуск на NAS 50891943904 — еталон нового тегу записано жорсткими посиланнями, контроль пройдено; процес «P19 на релізі» sdi-poshuk (otsinka/p19_reliz.py) — наявний еталон на NAS, dodatkovi/p19/",
    "zalyshok": "Пара файлів не атомарна за аварійного завершення процесу; неповна пара дає код 3."
   },
   {
@@ -840,7 +840,7 @@
    "ochikuvano": "ненульовий код; старий еталон лишається байт у байт",
    "do": "test_18_missing, test_18_corrupt — у пакеті R4 — невдача",
    "pislia": "обидва — OK",
-   "testy": "AudytRaund4.test_N18_* (2); regression.py test_18_*; 168/168 справжніх DOCX",
+   "testy": "AudytRaund4.test_N18_* (2); regression.py test_18_*; 168/168 справжніх DOCX і шість випадків на них (05_kontrolni_zapusky/dodatkovi/samoperevirka/n18_spravzhni.txt)",
    "zalyshok": ""
   },
   {
@@ -873,7 +873,7 @@
    "do": "пошук лише за одним написанням; у патчі R4 Plus — «п. 38: аким чином»",
    "pislia": "обидва написання; «п. 38: Таким чином, … № 990◊SCGC/7/24» (P20)",
    "testy": "AudytRaund4 (test_N20_obydva_napysannia, test_nomer_i_skleiena_mezha_v_tekst); test_plus.py; dodatkovi/romb/ — та сама перевірка на кандидаті аудитора й на цьому коді",
-   "zalyshok": "Написання в convert() не змінено: AudytRaund4.test_N20_convert_napysannia — expectedFailure, R4.test_20_space аудитора — відмінність за задумом."
+   "zalyshok": "Написання в convert() не змінено: AudytRaund4.test_N20_convert_napysannia — expectedFailure, R4.test_20_space аудитора — відмінність за задумом. Властивості виводу перевірено на 200 000 випадкових абзаців і на всіх 108 межах 168 постанов — порушень 0; зведений патч обрізав початок 14 пунктів у 9 постановах."
   },
   {
    "n": "Н21",

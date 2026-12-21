@@ -50,7 +50,7 @@ import contextvars, tempfile
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.10.2"
+VERSIA = "0.10.3"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -467,7 +467,10 @@ def pokolinnia(root=None):
         if not (os.path.isdir(p) and (POKOLINNIA_RX.fullmatch(x) or x.startswith("novyi-"))):
             continue
         m = os.path.join(p, "meta.json")
-        rez.append((x, p, os.path.getmtime(m) if x.startswith("gen-") and os.path.isfile(m) else None, rozmir_teky(p)))
+        try:
+            rez.append((x, p, os.path.getmtime(m) if x.startswith("gen-") and os.path.isfile(m) else None, rozmir_teky(p)))
+        except FileNotFoundError:     # теку щойно прибрав чи перейменував інший процес
+            continue
     return sorted(rez, key=lambda r: (r[2] is not None, r[2] or 0), reverse=True)
 
 
@@ -493,8 +496,11 @@ def prybraty_pokolinnia(root=None, zalyshyty_poperednikh=1, tykho=False):
     for nazva, p, chas, rozmir in snapshot:
         if nazva in lyshyty:
             continue
-        if chas is None and time.time() - os.path.getmtime(p) < 86400:
-            continue          # незавершене покоління може ще писати інший процес
+        try:
+            if chas is None and time.time() - os.path.getmtime(p) < 86400:
+                continue      # незавершене покоління може ще писати інший процес
+        except FileNotFoundError:
+            continue
         z = _zamok(p, vykliuchnyi=True, cekaty=False)
         if z is None and _fcntl_ie():
             zaniati.append(nazva)

@@ -5,7 +5,7 @@ description: "Практика конституційних і міжнарод�
 
 # Практика конституційних судів (CODICES)
 
-Версія плагіна sdi-tools: 1.83.0 (21.12.2026).
+Версія плагіна sdi-tools: 1.84.0 (21.12.2026).
 
 Автор: В'ячеслав Плескач
 
@@ -45,7 +45,7 @@ python3 -I $C poshuk --tezaurus 4.7.4.1.6 --espl 76639/11 # вибірка ли�
 python3 -I $C poshuk --de povnyi --tekst 'NEAR(judge disciplinary, 5)' --mova-tekstu eng   # пошук у повних текстах рішень
 python3 -I $C tekst LAT-2016-1-002 --shukaty "independence of the court"   # дослівні фрагменти рішення з контекстом
 python3 -I $C tekst UKR-2020-2-011 --mova ukr --vyvid r.txt                # повний текст у файл
-python3 -I $C tekst FRA-2026-1-003 --mova fra --shukaty "indépendance"      # французький текст (є лише там, де немає англійського й українського)
+python3 -I $C tekst FRA-2026-1-003 --mova fra --shukaty "confidentialité"   # французький текст (є лише там, де немає англійського й українського)
 python3 -I $C zhyvo UKR-2020-3-018                        # картка напряму з API (новий précis, якого ще немає в індексі)
 python3 -I $C akty --krajina ger,pol                      # конституції й закони держав (окрема БД ≈10 МБ — при першій потребі)
 python3 -I $C akt lat --stattia 83                        # стаття конституції; --shukaty "judge" — статті з фразою; --vyvid f.txt / .xlsx

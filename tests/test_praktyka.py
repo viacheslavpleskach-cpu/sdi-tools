@@ -1409,6 +1409,23 @@ class AudytRaund4Hudoc(_R4):
             hudoc.prybraty_pokolinnia(str(t), tykho=True)
         self.assertTrue((t / (t / "active").read_text() / "meta.json").exists())
 
+    def test_teka_znykla_pid_chas_pereliku(self):
+        """Самоперевірка раунду 5 (hudoc.py 0.10.3): теку покоління прибрав інший процес між переліком і читанням — раніше
+        FileNotFoundError у двох із чотирьох одночасних перших запусків."""
+        import shutil
+        from unittest.mock import patch
+        for x in "ab":
+            (self.t / f"gen-{x}").mkdir()
+            (self.t / f"gen-{x}" / "meta.json").write_text("{}")
+        rozmir = hudoc.os.path.getmtime
+
+        def getmtime(p):
+            if str(p).endswith("gen-a/meta.json"):
+                shutil.rmtree(self.t / "gen-a")
+            return rozmir(p)
+        with patch.object(hudoc.os.path, "getmtime", getmtime):
+            self.assertEqual([x[0] for x in hudoc.pokolinnia(str(self.t))], ["gen-b"])
+
     def test_N14_bez_fcntl(self):
         """Рецензія R4, § 2 (Н14): без fcntl очищення не виконується взагалі."""
         from unittest.mock import patch
