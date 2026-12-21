@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.2.1 (21.12.2026; рецензія раунду 4 аудиту практики, Н15): похідні дані
+Автор: В'ячеслав Плескач. Версія 1.2.2 (21.12.2026; P19 на NAS, пакет раунду 5 аудиту практики): --porivniaty — бал на
+межі відбору (mezha_K.*.bal_K) порівнюється з тим самим допуском TOCHNIST, що й решта балів (раніше — точно, тож інший процесор
+чи версія onnxruntime давали хибну розбіжність 0,00000012). Версія 1.2.1 (21.12.2026; рецензія раунду 4 аудиту практики, Н15): похідні дані
 (pokhidne/<SHA>) тримаються спільним замком під час читання і прибираються лише під виключним замком — зокрема для
 зовнішнього SDI_POSHUK_DIR; якщо тека похідних даних змінилася під час відкриття — повторити пошук. Версія 1.2.0 (20.12.2026; рецензія раунду 3, Н6 — патч аудитора з доповненням): кожен новий
 комплект релізу — окреме покоління ~/.cache/sdi-poshuk/gen-* (і для переопублікованого тегу); попередні теки не
@@ -68,7 +70,7 @@ import tempfile
 import argparse, fcntl, gzip, hashlib, json, os, pickle, platform, re, shutil, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.2.1'
+VERSIIA = '1.2.2'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 # Модель запиту — фіксована ревізія (аудит № 9: раніше файли бралися з main без перевірки). SHA-256 — LFS-oid
 # huggingface.co для ревізії; Constant_7_attr__value — не LFS, сума пораховано після завантаження з тієї ж ревізії.
@@ -812,12 +814,15 @@ def porivniaty(f1, f2):
     tol = {"bal_vektora_syryi": TOCHNIST["bal_vektora"], "bal_vektora": TOCHNIST["bal_vektora"],
            "bal_bm25": TOCHNIST["bal_bm25"], "bal": TOCHNIST["bal_rrf"],
            "rrf_bm25": TOCHNIST["bal_rrf"], "rrf_vektor": TOCHNIST["bal_rrf"]}
+    mezha = "$.vidtvoriuvanist.mezha_K."
+    tol_mezhi = {mezha + "vektor.bal_K": TOCHNIST["bal_vektora"], mezha + "bm25.bal_K": TOCHNIST["bal_bm25"]}
 
     def check(x, y, path, key=None):
+        dopusk = tol_mezhi.get(path, tol.get(key))
         if any(isinstance(z, float) and not math.isfinite(z) for z in (x, y)):
             rozb.append(path + ": нечисловий або нескінченний бал")
-        elif key in tol and all(type(z) in (int, float) for z in (x, y)):
-            if abs(x - y) > tol[key]:
+        elif dopusk is not None and all(type(z) in (int, float) for z in (x, y)):
+            if abs(x - y) > dopusk:
                 rozb.append(path + ": різниця перевищує допуск")
         elif type(x) is not type(y):
             rozb.append(path + ": різні типи")

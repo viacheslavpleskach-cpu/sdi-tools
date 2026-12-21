@@ -897,6 +897,22 @@ class AudytRaund3(unittest.TestCase):
     # Н7
     def test_N7_porivniaty(self): self.perevir(kontrol.pN7, self.smysl)
 
+    def test_porivniaty_bal_na_mezhi_vidboru(self):
+        """P19 на NAS 21.12.2026 (smysl_poshuk.py 1.2.2): бал на межі K — з допуском, як решта балів; кількість рівних за
+        межею — точно; понад допуск — розбіжність."""
+        import json, pathlib, tempfile
+
+        def dani(v, b, n=0):
+            return {"rezultaty": [], "vidtvoriuvanist": {"mezha_K": {"vektor": {"bal_K": v, "rivnykh_za_mezheiu": n},
+                                                                     "bm25": {"bal_K": b, "rivnykh_za_mezheiu": 0}}}}
+        with tempfile.TemporaryDirectory() as t:
+            f = [str(pathlib.Path(t) / x) for x in "ab"]
+            for d, ochik in ((dani(0.5277502536773682, 4.29), 0), (dani(0.5279, 4.29), 1), (dani(0.5277501344680786, 4.2902), 1),
+                             (dani(0.5277501344680786, 4.29, 1), 1)):
+                for p, x in zip(f, (dani(0.5277501344680786, 4.29), d)):
+                    pathlib.Path(p).write_text(json.dumps(x), encoding="utf-8")
+                self.assertEqual(len(self.smysl.porivniaty(*f)), ochik, d)
+
     # Н9 — тести пакета: порожній набір і неповний перелік обов'язкових методів
     def _paket(self, nabory, z_codices):
         import pathlib, tempfile
