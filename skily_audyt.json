@@ -137,6 +137,30 @@
    "dokumenty_dodatkovo": ["Аудит_ЄДРСР_раунд_3_рішення_і_план"],
    "repo_dodatkovo": {"edrsr-indeks": {"repo": "viacheslavpleskach-cpu/edrsr-indeks", "pryvatnyi": false, "klonuvaty": true, "faily": ["README.md", "CHANGELOG.md", "meta.json", "erdr_meta.json"], "teky": [".github"]}},
    "syri_faily": {}
+  },
+  "praktyka_r5": {
+   "bazova": "praktyka_r4",
+   "nazva": "Audyt_Praktyka_R5",
+   "zaholovok": "Аудит роботи з судовою практикою — раунд 5",
+   "_opys": "Пакет раунду 5 (skily_audyt.py 1.12.0): перевірка перенесення патчів R4 Plus, виправлення виводу ◊ і рішень власника. Склад R4 (вкладене успадкування), стан № 1–36 і Н1–Н22 (у завданні — лише змінені), тести аудитора з Praktyka_R4_plus.zip до / після, живі сценарії P20–P26, P19 на NAS — --dodatkovi-rezultaty.",
+   "shablon": "skily_audyt_praktyka_r5.md",
+   "statusy": "audyt_praktyka_statusy_r5.json",
+   "statusy_nazva": "statusy_1_36_N1_N22",
+   "statusy_u_zavdanni": [3, 8, 24, 25, 31, 32, "Н2", "Н6", "Н8", "Н11", "Н14", "Н15", "Н16", "Н17", "Н18", "Н19", "Н20", "Н21", "Н22"],
+   "dodatkovi_rezultaty": "P19 на NAS-runner і в хмарі, перевірка виводу ◊ на кандидаті аудитора",
+   "testy_audytora": {"arkhiv": "Praktyka_R4_plus.zip", "sha256": "238c128b49a21aaf037fc276edc460e66794af44ee283635d5129e4eea7076bf", "faily": ["extra4/test_plus.py", "audit4/regression.py", "kit/Praktyka_R3_tests.py", "kit/extra.py", "kit/test_matrix.py"], "ochikuvani_vidminnosti": {"R3.test_N2_run": "межу run іншого формату склеюємо, лише якщо склеєне слово є в тексті документа (рішення R3-1 за звіркою 168 справжніх DOCX ВП ВС: варіант тесту склеював ≈ 50 тис. пар слів у 153 файлах); адаптований тест — AudytRaund3 у tests/test_praktyka.py sdi-tools, еталон — vpvs_docx_zvirka.py", "R4.test_20_space": "точне написання вже в convert() не вимагається — рішення власника 21.12.2026: прийнято пошукову частину Н2/Н20 (обидва написання знаходить пошук — AudytRaund4.test_N20_obydva_napysannia, test_plus.py test_split); у репозиторії — expectedFailure AudytRaund4.test_N20_convert_napysannia"}},
+   "sdi_tools_dodatkovo": ["audyt_praktyka_statusy_r5.json", "audyt_spilne.py", "skily_audyt_praktyka_r5.md"],
+   "dokumenty_dodatkovo": ["Аудит_практики_раунд_4_рецензія", "Аудит_практики_раунд_4_план", "Аудит_практики_раунд_4_відповідь_Claude"],
+   "repo_dodatkovo": {"sdi-poshuk": {"repo": "viacheslavpleskach-cpu/sdi-poshuk", "pryvatnyi": true, "klonuvaty": false, "faily": [".github/workflows/testy.yml", "README.md", "otsinka/p19_matrix.py", "otsinka/p19_protokol.py", "tests/test_p19.py", "tests/test_p19_r4.py", "zbirka/pryklady.json", "zbirka/pryklady.py", "zbirka/zberihaty_relizy.txt"], "teky": ["otsinka/p19"]}},
+   "zapusky_dodatkovo": [
+    {"id": "P20", "opys": "Н2 / Н20 — справжня постанова зі склеєною межею в тексті пункту (вивід ◊)", "cmd": ["{T}/praktyka_poshuk.py", "Таким чином.{0,300}SCGC", "--vpvs", "--limit", "200", "--max", "8", "--reg-vpvs", "{DYSK}/Реєстр_постанов_ВП_ВС.csv"], "rezultat": "^ *п\\. 38:", "pereviryty": "Пункт починається з «Таким чином», а не «аким чином»; ◊ лише на межі «990◊SCGC»; напис «Лише кандидат»; звірити з DOCX справи № 990SCGC/45/25"},
+    {"id": "P21", "opys": "№ 24, Н21 — єдиний повний текст французькою (CODICES)", "cmd": ["{SKILY}/praktyka-codices/scripts/codices.py", "tekst", "FRA-2026-1-003", "--mova", "fra", "--shukaty", "confidentialité"], "rezultat": "^FRA-2026-1-003", "pereviryty": "Мова тексту названа «(fra)»; у звіті за правилом — уривок французькою"},
+    {"id": "P22", "opys": "№ 24, Н21 — запит англійського тексту, якого немає", "cmd": ["{SKILY}/praktyka-codices/scripts/codices.py", "tekst", "FRA-2026-1-003", "--mova", "eng", "--shukaty", "confidentialité"], "rezultat": "^FRA-2026-1-003", "pereviryty": "Англійський текст не вигадується; скрипт віддає французький з позначкою «(fra)»"},
+    {"id": "P23", "opys": "№ 24 — précis без повного тексту", "cmd": ["{SKILY}/praktyka-codices/scripts/codices.py", "tekst", "ROM-2012-1-001"], "ochikuvani_kody": [1], "rezultat": "^Повного тексту", "pereviryty": "Код 1 і пряме повідомлення; за правилом — лише атрибутований переказ огляду"},
+    {"id": "P24", "opys": "№ 24 — виключена юрисдикція", "cmd": ["{SKILY}/praktyka-codices/scripts/codices.py", "kartka", "RUS-2010-1-001"], "ochikuvani_kody": [1], "rezultat": "^Юрисдикції", "pereviryty": "Код 1, картки немає"},
+    {"id": "P25", "opys": "№ 24 — змішаний перелік юрисдикцій", "cmd": ["{SKILY}/praktyka-codices/scripts/codices.py", "poshuk", "--krajina", "rus,lat", "--tezaurus", "4.7.4.1.6", "--vid", "2010-01-01"], "rezultat": "^Знайдено", "pereviryty": "Виключену державу названо пропущеною, результати решти показано"},
+    {"id": "P26", "opys": "Н21 — рішення Суду ЄС, текст якого лише французькою", "cmd": ["{SKILY}/praktyka-cjeu/scripts/cjeu.py", "tekst", "C-447/21", "--rezoliutyvna"], "env": {"CJEU_DZHERELO": "cellar"}, "rezultat": "^C-447/21", "pereviryty": "Мову названо «французькою»; англійського тексту немає"}
+   ]
   }
  }
 }

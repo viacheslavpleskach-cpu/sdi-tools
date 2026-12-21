@@ -31,7 +31,8 @@ class TestKonfig(unittest.TestCase):
 
     @TILKY_KLON
     def test_temy_i_shablony(self):
-        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "edrsr_r3", "edrsr_r4", "praktyka", "praktyka_r3", "praktyka_r4"})
+        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "edrsr_r3", "edrsr_r4", "praktyka", "praktyka_r3", "praktyka_r4",
+                                                 "praktyka_r5"})
         for tema, t in self.temy.items():
             s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
             for k in ("{DATA}", "{VERSII}", "{TABLYTSIA_ZAPUSKIV}", "{NEMAIE}", "{POMICHENO}"):
@@ -506,6 +507,68 @@ class TestRaund4(unittest.TestCase):
             self.assertIn(h, f.read_text(encoding="utf-8"))
             self.assertEqual(pathlib.Path(str(z) + ".sha256").read_text(encoding="utf-8"), f"{h}  {z.name}\n")
             self.assertFalse(f.name.endswith(".zip"))
+
+
+class TestRaund5Praktyky(unittest.TestCase):
+    """1.12.0 (21.12.2026): тема praktyka_r5 — вузький пакет після перенесення R4 Plus: стан № 1–36 і Н1–Н22, у завданні —
+    лише змінені пункти, рішення рецензії R4, додаткові результати поза скриптом (P19 на NAS)."""
+
+    def setUp(self):
+        self.cfg = S.konfig()
+
+    @TILKY_KLON
+    def test_tema_r5(self):
+        t = S.tema_konfig(self.cfg, "praktyka_r5")
+        r4 = S.tema_konfig(self.cfg, "praktyka_r4")
+        ids = [z["id"] for z in t["zapusky"]]
+        self.assertEqual(ids[:len(r4["zapusky"])], [z["id"] for z in r4["zapusky"]])
+        self.assertEqual(ids[len(r4["zapusky"]):], [f"P{i}" for i in range(20, 27)])
+        self.assertEqual(t["testy_audytora"]["sha256"], "238c128b49a21aaf037fc276edc460e66794af44ee283635d5129e4eea7076bf")
+        self.assertEqual(set(t["testy_audytora"]["ochikuvani_vidminnosti"]), {"R3.test_N2_run", "R4.test_20_space"})
+        self.assertIn("tests/test_p19_r4.py", t["repo"]["sdi-poshuk"]["faily"])
+        for f in ("dani/vpvs_docx_etalon.csv", "vpvs_docx_zvirka.py", "audyt_spilne.py", t["statusy"], t["shablon"]):
+            self.assertIn(f, t["sdi_tools"])
+        self.assertEqual(set(t["kontrol_bez"]), {"31"})
+        s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
+        for k in ("{STATUSY}", "{TESTY}", "{KONTROL}", "{TESTY_AUDYTORA}", "{ZVIRKA_KOPII}", "{TESTY_DO_PISLIA}"):
+            self.assertIn(k, s)
+
+    @TILKY_KLON
+    def test_statusy_r5(self):
+        import audyt_kontrol_praktyky as K
+        t = S.tema_konfig(self.cfg, "praktyka_r5")
+        d = json.loads(pathlib.Path(KORIN, t["statusy"]).read_text(encoding="utf-8"))
+        ids = [str(x["n"]) for x in d["punkty"]]
+        self.assertEqual(ids, [str(i) for i in range(1, 37)] + [f"Н{i}" for i in range(1, 23)])
+        self.assertTrue({str(n) for n in t["statusy_u_zavdanni"]} <= set(ids))
+        vidomi = {str(n) for n, *_ in K.PEREVIRKY}
+        for x in d["punkty"]:
+            for k in ("status", "rishennia_r4", "etap", "versii", "testy", "zalyshok"):
+                self.assertIn(k, x, f"{x['n']}: {k}")
+            self.assertTrue({str(k) for k in x["kontrol"]} <= vidomi, x["n"])
+        # рішення рецензії R4: 39 закрити, 9 відкрито, 1 — докази
+        r4 = [x["rishennia_r4"] for x in d["punkty"][:49]]
+        self.assertEqual([r4.count(k) for k in ("закрити", "залишити відкритим", "потрібні докази")], [39, 9, 1])
+
+    def test_statusy_tablytsia_vybir(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "s.json"
+            f.write_text(json.dumps({"punkty": [{"n": 1, "status": "а", "rishennia_r3": "старе", "rishennia_r4": "нове"},
+                                                {"n": "Н2", "status": "б", "rishennia_r3": "лише R3"}, {"n": 3, "status": "в"}]}),
+                         encoding="utf-8")
+            md, rez = S.statusy_tablytsia(f, {}, {}, "")
+            self.assertEqual(len(rez), 3)
+            self.assertIn("а (рецензія R4: нове)", md)
+            self.assertNotIn("старе", md)
+            self.assertIn("б (рецензія R3: лише R3)", md)
+            _, rez = S.statusy_tablytsia(f, {}, {}, "", ["Н2", 3])
+            self.assertEqual([x["n"] for x in rez], ["Н2", 3])
+
+    def test_versiia_kontroliu(self):
+        """Рядок VERSION скрипта контролю — та сама версія, що першою в шапці (у 1.8.1 розходилися)."""
+        import re
+        import audyt_kontrol_praktyky as K
+        self.assertEqual(re.search(r"Версія (\d+\.\d+\.\d+)", K.__doc__)[1], K.VERSION)
 
 
 class TestSekrety(unittest.TestCase):

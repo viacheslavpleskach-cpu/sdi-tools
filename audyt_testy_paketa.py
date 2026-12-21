@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Тести пакета зовнішнього аудиту на заново розпакованому архіві — без сусідніх репозиторіїв і без мережі.
 
-Автор: В'ячеслав Плескач. Версія 1.3.0 (20.12.2026; рецензія раунду 3, § 5 п. 4 — пакет раунду 4): --vykliuchyty
+Автор: В'ячеслав Плескач. Версія 1.4.0 (21.12.2026; пакет раунду 5): набір sdi-poshuk — усі tests/test_p19*.py, зокрема
+test_p19_r4.py (Н17, рецензія раунду 4). Версія 1.3.0 (20.12.2026; рецензія раунду 3, § 5 п. 4 — пакет раунду 4): --vykliuchyty
 ЧАСТИНА_ID[=причина] — тести, id яких містить частину, не запускаються взагалі (стан «виключено» з причиною; тести
 з викликами Judex — test_judex., Pokhodzhennia31); набір postanovi_VP-VS-monitoring — tests/test_reiestr.py (№ 1; підготовка — публічна копія
 індексу ВП ВС з 06_indeksy_i_dobirky, бо робочого індексу в пакеті немає).
@@ -42,7 +43,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 sys.dont_write_bytecode = True
 
 # (назва набору, тека в 03_kod, команда: discover (start, pattern) або shell)
@@ -54,7 +55,7 @@ NABORY = [
     ("cjeu-cellar", "cjeu-cellar", ("discover", "tests", "test_*.py")),
     ("cjeu-indeks", "cjeu-indeks", ("discover", "tests", "test_*.py")),
     ("espl-hudoc: tests/testy.sh", "espl-hudoc", ("shell", "bash tests/testy.sh ../sdi-tools")),
-    ("sdi-poshuk: test_p19", "sdi-poshuk", ("discover", "tests", "test_p19.py")),
+    ("sdi-poshuk: test_p19", "sdi-poshuk", ("discover", "tests", "test_p19*.py")),
     ("postanovi_VP-VS-monitoring: test_reiestr", "postanovi_VP-VS-monitoring", ("discover", "tests", "test_reiestr.py")),
 ]
 # тест (частина id) → чому обов'язковий

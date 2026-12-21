@@ -922,7 +922,7 @@ class AudytRaund3(unittest.TestCase):
         import json, pathlib, tempfile
         from unittest.mock import patch
         nabir = [n for n in self.paket.NABORY if n[1] == "sdi-poshuk"]
-        self.assertEqual(nabir, [("sdi-poshuk: test_p19", "sdi-poshuk", ("discover", "tests", "test_p19.py"))])
+        self.assertEqual(nabir, [("sdi-poshuk: test_p19", "sdi-poshuk", ("discover", "tests", "test_p19*.py"))])
         for z_testamy in (True, False):
             with tempfile.TemporaryDirectory() as t:
                 if z_testamy:
@@ -1408,6 +1408,17 @@ class AudytRaund4Hudoc(_R4):
         with patch.object(hudoc, "pokolinnia", peremknuty):
             hudoc.prybraty_pokolinnia(str(t), tykho=True)
         self.assertTrue((t / (t / "active").read_text() / "meta.json").exists())
+
+    def test_N14_bez_fcntl(self):
+        """Рецензія R4, § 2 (Н14): без fcntl очищення не виконується взагалі."""
+        from unittest.mock import patch
+        for x in "abc":
+            (self.t / f"gen-{x}").mkdir()
+            (self.t / f"gen-{x}" / "meta.json").write_text("{}")
+        (self.t / "active").write_text("gen-c")
+        with patch.object(hudoc, "_fcntl_ie", lambda: False):
+            self.assertEqual(hudoc.prybraty_pokolinnia(str(self.t), zalyshyty_poperednikh=0, tykho=True), (0, 0, []))
+        self.assertEqual(sorted(p.name for p in self.t.glob("gen-*")), ["gen-a", "gen-b", "gen-c"])
 
 
 class AudytRaund4Cjeu(_R4):

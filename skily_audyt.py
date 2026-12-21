@@ -41,6 +41,12 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 звіряється з ним точно (pereviryty_zip: зайвий, відсутній, повторний чи змінений файл, небезпечне ім'я — пакет не
 створено, код 2); у протоколі передачі — SHA-256 маніфесту. Звіт знеособлення без обіцянки повного знеособлення
 («потрібна ручна перевірка»; патч аудитора).
+1.12.0 (21.12.2026; аудит практики, пакет раунду 5): тема praktyka_r5 (bazova praktyka_r4; вузьке завдання — перенесення
+патчів R4 Plus, виправлення виводу ◊, рішення власника; тести аудитора з Praktyka_R4_plus.zip); рішення останньої
+рецензії в таблиці стану — rishennia_r4 (раніше лише rishennia_r3); statusy_u_zavdanni — у завданні лише названі №, повна
+таблиця — у 05_kontrolni_zapusky/<statusy_nazva>.md; --dodatkovi-rezultaty ТЕКА — результати, отримані поза скриптом
+(напр. P19 на NAS), у 05_kontrolni_zapusky/dodatkovi/ (знеособлюються разом з рештою); без аргументу для теми з ключем
+dodatkovi_rezultaty — рядок у «чого бракує».
 1.11.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 56, патч аудитора): у знеособленій копії пакета опис кешу текстів
 _manifest.json (суми ДО знеособлення) перейменовується на _manifest_dzherela.json з поясненням у _ZNEOSOBLENNIA.txt —
 передані байти звіряються лише за зовнішнім .zip.manifest.json; робочий кеш не змінюється.
@@ -109,7 +115,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.11.0"
+VERSIIA = "1.12.0"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -553,8 +559,16 @@ def kontrol_poperednii(skrypt, arkhiv_zip, bez=None):
         return {str(x["n"]): (x["stan"], x["vyvid"]) for x in json.loads(jf.read_text(encoding="utf-8"))["perevirky"]}
 
 
-def statusy_tablytsia(shliakh, pislia, do, do_dzherelo):
-    """Таблиця стану знахідок (Markdown) і JSON з фактичними «до» і «після» контролю."""
+def rishennia_retsenzii(x):
+    """1.12.0: рішення останньої рецензії за пунктом — « (рецензія R4: …)»; новіший раунд має перевагу."""
+    for k in sorted((k for k in x if re.fullmatch(r"rishennia_r\d+", k)), key=lambda k: -int(k[11:])):
+        if x[k]:
+            return f" (рецензія R{k[11:]}: {x[k]})"
+    return ""
+
+
+def statusy_tablytsia(shliakh, pislia, do, do_dzherelo, tilky=None):
+    """Таблиця стану знахідок (Markdown) і JSON з фактичними «до» і «після» контролю. tilky — лише ці № (1.12.0)."""
     dani = json.loads(pathlib.Path(shliakh).read_text(encoding="utf-8"))
 
     def stan(slovnyk, ids):
@@ -569,6 +583,8 @@ def statusy_tablytsia(shliakh, pislia, do, do_dzherelo):
               "|---|---|---|---|---|---|---|---|---|---|"]
     rez = []
     for x in dani["punkty"]:
+        if tilky is not None and str(x["n"]) not in {str(n) for n in tilky}:
+            continue
         d = stan(do, x.get("kontrol")) if do else None
         pis = stan(pislia, x.get("kontrol"))
         d = d or x.get("do") or ("контроль на пакеті попереднього раунду не запускався" if x.get("kontrol") else "—")
@@ -576,7 +592,7 @@ def statusy_tablytsia(shliakh, pislia, do, do_dzherelo):
         y = dict(x, do_faktychno=d, pislia_faktychno=pis)
         rez.append(y)
         kom = [str(c).replace("|", "¦").replace("\n", " ") for c in
-               (x["n"], x["status"] + (f" (рецензія R3: {x['rishennia_r3']})" if x.get("rishennia_r3") else ""),
+               (x["n"], x["status"] + rishennia_retsenzii(x),
                 f"{x.get('etap', '')}: {x.get('versii', '')}", x.get("fail", ""), x.get("vkhid", ""),
                 x.get("ochikuvano", ""), d, pis, x.get("testy", ""), x.get("zalyshok", ""))]
         ryadky.append("| " + " | ".join(kom) + " |")
@@ -1038,6 +1054,14 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     K = P / "05_kontrolni_zapusky"
     K.mkdir()
     rezultaty, nenul = [], []
+    # 1.12.0: результати, отримані поза скриптом (P19 на NAS тощо), — до знеособлення
+    dod_rez = getattr(a, "dodatkovi_rezultaty", None)
+    if dod_rez:
+        shutil.copytree(dod_rez, K / "dodatkovi", ignore=shutil.ignore_patterns("__pycache__"))
+        if a.bez_zapuskiv and not a.z_uchasnykamy:
+            zneosobyty(K)   # без запусків загального знеособлення нижче немає
+    elif t.get("dodatkovi_rezultaty"):
+        nemaie.append(f"додаткові результати ({t['dodatkovi_rezultaty']}): --dodatkovi-rezultaty не задано")
     if a.bez_zapuskiv:
         rezultaty = [(z, None, None, None) for z in t["zapusky"]]
     else:
@@ -1126,6 +1150,9 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
         sn = t.get("statusy_nazva", "statusy_1_36")
         (K / f"{sn}.md").write_text(statusy_md + "\n", encoding="utf-8")
         (K / f"{sn}.json").write_text(json.dumps(rez, ensure_ascii=False, indent=1), encoding="utf-8")
+        if t.get("statusy_u_zavdanni"):
+            statusy_md, chast = statusy_tablytsia(TUT / t["statusy"], pislia, do, do_dz, t["statusy_u_zavdanni"])
+            statusy_md += (f"\n\nТут — {len(chast)} з {len(rez)} пунктів; усі — `05_kontrolni_zapusky/{sn}.md` і `.json`.")
     # 4в. матриця «до / після» (1.7)
     matr_md = ""
     if t.get("matrytsia"):
@@ -1298,7 +1325,7 @@ def main():
     ap = argparse.ArgumentParser(description="Пакет для зовнішнього аудиту скілів СДІ (sdi-tools skily_audyt.py " + VERSIIA + ")")
     sp = ap.add_subparsers(dest="komanda", required=True)
     z = sp.add_parser("zibraty", help="скласти пакет")
-    z.add_argument("--tema", required=True, help="тема зі skily_audyt.json (edrsr, edrsr_r3, edrsr_r4, praktyka, praktyka_r3, praktyka_r4) або vsi")
+    z.add_argument("--tema", required=True, help="тема зі skily_audyt.json (edrsr, edrsr_r3, edrsr_r4, praktyka, praktyka_r3, praktyka_r4, praktyka_r5) або vsi")
     z.add_argument("--out", required=True, help="тека результату (пакети, zip, версії одним файлом)")
     z.add_argument("--kloni", help="теки з готовими клонами через «:» (назва теки = назва репозиторію)")
     z.add_argument("--dokumenty", default="/mnt/project", help="тека документів проєкту (claude_*.md), типово /mnt/project")
@@ -1308,6 +1335,8 @@ def main():
     z.add_argument("--biudzhet", type=int, help="бюджет токенів однієї частини версії одним файлом")
     z.add_argument("--poperednii", help="ZIP пакета попереднього раунду: контроль симптомів на ньому — колонка «до» (1.4)")
     z.add_argument("--dodatok-audytora", help="ZIP додатка аудитора з тестами (ключ теми testy_audytora; SHA-256 — з конфігу) (1.8)")
+    z.add_argument("--dodatkovi-rezultaty", help="тека з результатами, отриманими поза скриптом (P19 на NAS тощо), — у "
+                                                "05_kontrolni_zapusky/dodatkovi/ (1.12.0)")
     z.add_argument("--z-uchasnykamy", action="store_true",
                    help="не знеособлювати результати запусків (лише для внутрішньої перевірки)")
     a = ap.parse_args()

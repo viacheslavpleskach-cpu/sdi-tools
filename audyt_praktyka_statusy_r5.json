@@ -1,0 +1,911 @@
+{
+ "_opys": "Стан знахідок № 1–36 і нових вад Н1–Н22 аудиту «Судова практика у документах ВРП» для пакета раунду 5 (перевірка перенесення R4 Plus). Автор: В'ячеслав Плескач. Складено 21.12.2026 на основі audyt_praktyka_statusy_r4.json, рецензії раунду 4 і плану «Аудит_практики_раунд_4_план.md» (розд. 3а). rishennia_r4 — рішення рецензії раунду 4 (до перенесення патчів і рішень власника); status — стан у цьому пакеті. Фактичні «до» і «після» для перевірок контролю skily_audyt.py бере з контролю на пакеті раунду 4 і на цьому пакеті.",
+ "punkty": [
+  {
+   "n": 1,
+   "status": "закрито кодом; докази — у пакеті",
+   "etap": "2; R3-1 (Н1)",
+   "versii": "postanovi_VP-VS-monitoring b831867; sdi-tools 563d127 (praktyka_poshuk.py 1.4), 247137c (1.5.0 — Н1)",
+   "fail": "Реєстр_постанов_ВП_ВС.csv; praktyka_poshuk.py — групування за ID ЄДРСР; vpvs_daidzhest.py indeks / perevirka",
+   "vkhid": "два рядки з одним ID ЄДРСР і різними номерами (120247503, 120396083)",
+   "ochikuvano": "один акт, «КОНФЛІКТ РЕКВІЗИТІВ», без формули цитування; реєстр 179 рядків / 179 ID",
+   "kontrol": [
+    "1",
+    "Н1"
+   ],
+   "testy": "postanovi tests/test_reiestr.py (8; у тестах пакета — набір «postanovi_VP-VS-monitoring: test_reiestr»); sdi-tools AudytEtap2, AudytRaund3.test_N1_*",
+   "zalyshok": "Докази за рецензією R3: test_reiestr.py і знеособлений 03_kod/postanovi_VP-VS-monitoring/indeks/Реєстр_ВП_ВС_альтернативні_записи.csv — у пакеті. Перевірка Judex (120247503, 120396083, 89819833, правила 6–7 ua_vypravlennia.csv) — передано в чат «! Judex».",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 2,
+   "status": "закрито правилом",
+   "etap": "1; R3-1",
+   "versii": "скіл-картка «praktyka-vrp-vp-vs» (02_skily) — два шаблони звіту (звірена позиція / кандидат), збережено власником 20.12.2026",
+   "fail": "SKILL.md, крок 2а і «Що віддати користувачеві»",
+   "vkhid": "доступний лише фрагмент смислового індексу",
+   "ochikuvano": "кандидат лише у звіті; у документі — ні цитати, ні номера пункту, ні переказу як позиції органу",
+   "kontrol": [],
+   "do": "виняток «за фрагментом смислового індексу» дозволяв позицію в документі",
+   "pislia": "формулювання аудитора дослівно — перевірити текст картки в 02_skily",
+   "testy": "—",
+   "zalyshok": "Сценарії § 4 рецензії R3 (5 скілів × 3 ситуації) — еталон приймання наступної зміни спільного правила.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 3,
+   "status": "закрито: пошукову частину прийнято рішенням власника (21.12.2026)",
+   "etap": "2; R3-1; 21.12.2026 — перенесення R4 Plus",
+   "versii": "sdi-tools 563d127, 773c4c2, 247137c; 8636a32 (praktyka_poshuk.py 1.6.0, кеш .vpvs3.txt)",
+   "fail": "praktyka_poshuk.py — convert(), rozmityty(), poznachyty(), text_of(), main()",
+   "vkhid": "«2.1.» двічі; межа run іншого формату («дисцип»+«лінарна», «Суд не»+«має права»); старий кеш тексту",
+   "ochikuvano": "обидва написання стику знаходяться; у виводі ◊, номер абзацу й «лише кандидат, звірте DOCX»; чистий текст 168 DOCX — без змін проти еталона",
+   "kontrol": [
+    "3",
+    "3б",
+    "Н2"
+   ],
+   "testy": "AudytRaund1.test_03; AudytEtap2; AudytRaund3; AudytRaund4 (test_N2_skleiene_slovo, test_N20_obydva_napysannia, test_yavnyi_probil…, test_dva_styky, test_nomer_*, test_mezha_pereboru); живий запуск P20",
+   "zalyshok": "Рішення власника: точне написання вже в convert() не вимагається; дослівне відтворення — звірка з актом (правило скіла). test_N2_run і test_20_space аудитора — відома відмінність за задумом.",
+   "rishennia_r4": "залишити відкритим"
+  },
+  {
+   "n": 4,
+   "status": "закрито кодом",
+   "etap": "2",
+   "versii": "sdi-tools 563d127",
+   "fail": "praktyka_poshuk.py — main(), підсумок перегляду",
+   "vkhid": "102 акти, --max 8",
+   "ochikuvano": "лічильники (після фільтрів, узято, прочитано, недоступно, зі збігами, показано), «ПЕРЕГЛЯД НЕПОВНИЙ»",
+   "kontrol": [
+    "4"
+   ],
+   "testy": "AudytEtap2",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 5,
+   "status": "закрито кодом (за критерієм R2)",
+   "etap": "2",
+   "versii": "sdi-tools 563d127",
+   "fail": "praktyka_poshuk.py — text_of(), convert()",
+   "vkhid": "HTML зі статусом 200 замість DOCX; ненульовий код конвертера; старий порожній кеш",
+   "ochikuvano": "текст недоступний, у кеш не пишеться, валідна копія не замінюється",
+   "kontrol": [
+    "5"
+   ],
+   "testy": "AudytEtap2",
+   "zalyshok": "Автоматична перевірка тотожності акта (шапка ↔ ID) не зроблена — у критерії раунду 2 її немає.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 6,
+   "status": "закрито кодом",
+   "etap": "2",
+   "versii": "sdi-tools 563d127 (kvalif_zbih у praktyka_poshuk.py і smysl_poshuk.py)",
+   "fail": "kvalif_zbih()",
+   "vkhid": "«п. 1», «п. 1 «а»», «п. 19» в обох пошуках",
+   "ochikuvano": "сирий CSV 1 130 → 981 (−149), після виключень 1 113 → 968 (−145); множини ID звірено",
+   "kontrol": [
+    "6б"
+   ],
+   "testy": "AudytEtap2",
+   "zalyshok": "Лічба № 6 у контролі — на реєстрі пакета (якщо реєстр є в 06_indeksy_i_dobirky).",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 7,
+   "status": "закрито кодом",
+   "etap": "2",
+   "versii": "sdi-tools 563d127 (publichni_indeksy.py 1.3); postanovi b831867",
+   "fail": "publichni_indeksy.py — шапка",
+   "vkhid": "реєстри ВРП і ВП ВС",
+   "ochikuvano": "«Сформовано …» окремо від найпізнішої дати акта (16.11.2026 ВРП, 19.11.2026 ВП ВС); 89819833 — у реєстрі",
+   "kontrol": [],
+   "do": "шапка — день формування; 89819833 немає",
+   "pislia": "див. шапки публічних індексів у 06_indeksy_i_dobirky",
+   "testy": "AudytEtap2; postanovi test_89819833_u_reiestri",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 8,
+   "status": "рішення власника: варіант «в» — не знеособлювати, позначки «знеособлено» не ставити",
+   "etap": "після R4 Plus (21.12.2026)",
+   "versii": "sdi-tools 42a009c (publichni_indeksy.py 1.4)",
+   "fail": "publichni_indeksy.py — шапка індексу ВРП; описи публічних файлів ВРП на Диску («_Для скіла»)",
+   "vkhid": "шапка vrp() на синтетичному індексі з «Прізвище І.Б.»",
+   "ochikuvano": "шапка прямо каже, що імена не знеособлено (як на hcj.gov.ua); текст не змінюється; індекс ВП ВС без змін",
+   "kontrol": [],
+   "do": "шапка мовчала про знеособлення — копію можна було сприйняти як знеособлену",
+   "pislia": "у шапці індексу ВРП — «не знеособлено — так само, як у текстах рішень на сайті ВРП (hcj.gov.ua)»",
+   "testy": "tests/test_praktyka.py AudytEtap2.test_08_ne_znoosobleno (на 1.3 — падає, на 1.4 — OK)",
+   "zalyshok": "Виконано 21.12.2026: sdi-tools 42a009c (плагін 1.77.2); публічний індекс ВРП на Диску перегенеровано з новою шапкою (див. 06_indeksy_i_dobirky). Позначки «знеособлено» в publichni_indeksy.py і публічних файлах на Диску не було. Вкладку «Українська» Judex не змінено: ua_dysc.py справді знеособлює її дані, позначка там правдива. Синтетична вибірка ролей не потрібна — знеособлення не застосовується.",
+   "rishennia_r4": "залишити відкритим"
+  },
+  {
+   "n": 9,
+   "status": "закрито кодом; причину «15 і 6» пояснено",
+   "etap": "5; R3-1 (Н7); R3-4 (Н8, Н13)",
+   "versii": "sdi-tools: smysl_poshuk.py 1.1.0 → 1.1.1 (Н7, 247137c) → 1.2.0 (d539cd4); sdi-poshuk: p19_protokol.py 1.2, p19_matrix.py 1.0 (a698076), dorakhunok.py 1.5 (14d774b)",
+   "fail": "smysl_poshuk.py — сортування, --json vidtvoriuvanist, --rozbir, --porivniaty; sdi-poshuk otsinka/p19_protokol.py, otsinka/p19_matrix.py",
+   "vkhid": "Q35 / P19 на релізах indeks-2026-12-19 і indeks-2026-12-20-2, фрагменти й акти, два запуски з порожнім похідним кешем",
+   "ochikuvano": "однакова стабільна частина JSON; ранги BM25 і вектора, бали, штраф, внески RRF, місця до й після згортання для еталонів",
+   "kontrol": [
+    "9а",
+    "9б",
+    "9в",
+    "Н7"
+   ],
+   "testy": "AudytEtap5Smysl; AudytRaund3 (Н7); sdi-poshuk tests/test_p19.py (11), P19Matrytsia.test_18_zapuskiv; результати матриці — 03_kod/sdi-poshuk/otsinka/p19/matrytsia/",
+   "zalyshok": "Матриця P19 (А, Б, В, Г × фрагменти / акти, А ще n = 10; 72 холодні запуски, коди 1.0.2, 1.1.0, 1.2.0): «15 і 6» — наслідок короткого формулювання А на indeks-2026-12-20 (перші 16 місць — як у журналі P19b раунду 1); Г — 2 і 3. indeks-2026-12-19 на день запуску видалено (копій немає) — найближчий реліз indeks-2026-12-20 (100 203 фрагменти проти 100 383): тотожність входів раунду 1 не доведено. Порівняння між машинами (21.12.2026): хмара (еталон indeks-2026-12-20-3) і NAS (пробний indeks-2026-12-21) — ті самі 20 фрагментів у тому самому порядку, бали вектора різняться не більше ніж на 0,000001 (допуск 0,0001); бали BM25 — на іншому складі корпусу, не порівнюються.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 10,
+   "status": "закрито кодом",
+   "etap": "2",
+   "versii": "case-law-supreme-court_lpd 71a5dcd",
+   "fail": "scripts/poshuk.py — search_positions()",
+   "vkhid": "позиція з рішеннями 100/01 (A) і 200/02 (B), запит 200/02",
+   "ochikuvano": "B окремо як збіг; роль — лише з полів бази; другий приклад із підтвердженою роллю",
+   "kontrol": [
+    "10"
+   ],
+   "testy": "lpd tests/test_poshuk_audyt.py; AudytRaund1.test_10",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 11,
+   "status": "закрито кодом",
+   "etap": "2",
+   "versii": "case-law-supreme-court_lpd 71a5dcd",
+   "fail": "scripts/poshuk.py — case_match_detail()",
+   "vkhid": "запис 111/22-ц; запити -к, -c, без суфікса, -ц; P14",
+   "ochikuvano": "False, True, True (неповний), True; P14 — True",
+   "kontrol": [
+    "11"
+   ],
+   "testy": "lpd tests; AudytRaund1.test_11",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 12,
+   "status": "закрито кодом",
+   "etap": "2",
+   "versii": "case-law-supreme-court_lpd 71a5dcd",
+   "fail": "scripts/poshuk.py — склад рішення",
+   "vkhid": "позиція з постановами ВП і палати; #13725",
+   "ochikuvano": "склад кожного рішення з джерелом або «склад не визначено»; рівень позиції — окремо",
+   "kontrol": [
+    "12"
+   ],
+   "testy": "lpd tests",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 13,
+   "status": "закрито кодом",
+   "etap": "2",
+   "versii": "case-law-supreme-court_lpd 71a5dcd, 1b9f776 (перерахунок зв'язків)",
+   "fail": "scripts/vidstup_zviazky.py — link_indented(), поле akt",
+   "vkhid": "недатована згадка з двома можливими постановами; #12189, #2013",
+   "ochikuvano": "«ймовірно» з обома кандидатами; напрям відступу правильний",
+   "kontrol": [
+    "13"
+   ],
+   "testy": "lpd tests (Zviazky)",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 14,
+   "status": "закрито кодом",
+   "etap": "2",
+   "versii": "case-law-supreme-court_lpd 71a5dcd",
+   "fail": "scripts/poshuk.py — main()",
+   "vkhid": "--dajdzhesty, потім --dajdzhesty --sprava 200/02",
+   "ochikuvano": "повідомлення про несумісність, без помилки невідомого аргументу",
+   "kontrol": [
+    "14"
+   ],
+   "testy": "lpd tests",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 15,
+   "status": "закрито кодом",
+   "etap": "3",
+   "versii": "espl-hudoc e2a3500 (hudoc.py 0.7.0)",
+   "fail": "hudoc.py — vidpovidaie(), cmd_meta() (зведення порушень)",
+   "vkhid": "справа RUS;UKR, порушення ст. 6 приписано Росії; 001-198480 (ст. 5 § 1 — Україна)",
+   "ochikuvano": "у вибірці за участю України, не в лічбі порушень Україною; позитивний багатодержавний — у лічбі",
+   "kontrol": [
+    "15"
+   ],
+   "testy": "AudytEtap3.test_15",
+   "zalyshok": "56 — результат --vid 2025-12-01 (54 UKR + 2 RUS за метаданими; відтворено аудитором R3). Резолютивні частини справ із кількома відповідачами не звірялися.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 16,
+   "status": "закрито кодом",
+   "etap": "3; R3-1 (Н10)",
+   "versii": "espl-hudoc e2a3500; SKILL.md «praktyka-espl», п. 6 — текст аудитора R3 (sdi-tools 247137c)",
+   "fail": "hudoc.py — vybraty_pereklad()",
+   "vkhid": "«Волков» 2013 без ECLI і переклад 2018; два переклади одного акта; чужий ECLI / itemid",
+   "ochikuvano": "вибір за ECLI, датою й видом; неоднозначно — пари немає, кандидати у виводі",
+   "kontrol": [
+    "16"
+   ],
+   "testy": "AudytEtap3.test_16; extra.py test_classification_pair",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 17,
+   "status": "закрито кодом",
+   "etap": "3; R3-2 (Н3)",
+   "versii": "espl-hudoc e2a3500; 0e707c6 (hudoc.py 0.10.0 — класифікація за всією назвою)",
+   "fail": "hudoc.py — klasyfikuvaty_pereklad()",
+   "vkhid": "«CASE [Ukrainian translation] Резюме by Ministry of Justice of Ukraine»; англ. резюме; невідома назва; справжній повний переклад",
+   "ochikuvano": "резюме / невизначено — без автоматичної цитати; повний — лише за формою назви",
+   "kontrol": [
+    "17",
+    "17б",
+    "Н3"
+   ],
+   "testy": "AudytRaund1.test_17; AudytRaund3Hudoc (test_N3_prefix_ua/en, test_N3_para_perekladu)",
+   "zalyshok": "Замір на індексі 20.12.2026 (4 215 українських документів): змін класифікації 0; 135 карток перезібрано 0.10.0 — збіг з pozytsii.csv за 17 полями. Ручну збірку індексу не запускали (вміст не змінився б) — 0.10.0 з наступної щотижневої збірки. Обсяг перекладу не перевіряється.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 18,
+   "status": "закрито кодом",
+   "etap": "3",
+   "versii": "espl-hudoc e2a3500",
+   "fail": "hudoc.py — rozibraty(), punkty_dlia_tsytaty(); kartky_zbir/build.py",
+   "vkhid": "«1. / 2. Quoted rule. / 2. Court text. / 3.»; окремі думки двох суддів з § 1",
+   "ochikuvano": "два кандидати з позначкою дубля; думки не перезаписуються; збирач карток не бере пункт із дублем",
+   "kontrol": [
+    "18",
+    "18б",
+    "18в"
+   ],
+   "testy": "AudytRaund1.test_18; AudytEtap3",
+   "zalyshok": "135 карток перезібрано — збіг із pozytsii.csv.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 19,
+   "status": "закрито раундом 2",
+   "etap": "—",
+   "versii": "—",
+   "fail": "SUD-02",
+   "vkhid": "PDF HUDOC 001-208818, § 103",
+   "ochikuvano": "цитату не правити",
+   "kontrol": [],
+   "do": "—",
+   "pislia": "SUD-02 без змін",
+   "testy": "—",
+   "zalyshok": "Розділення оригінального й нормалізованого тексту — удосконалення, не виконувалося.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 20,
+   "status": "закрито кодом",
+   "etap": "3",
+   "versii": "espl-hudoc e2a3500, 7c1de4f (0.8.0, dubli за причинами)",
+   "fail": "hudoc.py — zbir_chastyn(), povnota у meta.json",
+   "vkhid": "10 001 запис за добу, запис без дати, дубль разом із пропуском",
+   "ochikuvano": "повнота за множинами ID; непояснений залишок — «неповне»",
+   "kontrol": [
+    "20"
+   ],
+   "testy": "AudytEtap3.test_20; HudocZbirDubli",
+   "zalyshok": "За рецензією R3: у фактичному випуску перевірити EXEC povne = true (0.8.1+) і 001-221420 — див. P01 (стан індексу в шапці журналу).",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 21,
+   "status": "закрито кодом",
+   "etap": "3",
+   "versii": "espl-hudoc e2a3500",
+   "fail": "hudoc.py — тезаурус пакетами, --limit, порожній кеш, vykonannia",
+   "vkhid": "61 код; ліміт 1 і точний фільтр; порожній розбір у кеші; застарілий стан EXEC",
+   "ochikuvano": "пакети по 60 без дублів; ліміт після фільтра; повторна перевірка й попередження; стан з HUDOC-EXEC",
+   "kontrol": [
+    "21а",
+    "21б",
+    "21в",
+    "21г"
+   ],
+   "testy": "AudytEtap3",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 22,
+   "status": "закрито кодом",
+   "etap": "4",
+   "versii": "codices-indeks 7d0b1b7 (zbir.py 1.5.0)",
+   "fail": "zbir.py — povnota, повторне отримання текстів",
+   "vkhid": "розбіжність з лічильником сайту; змінена картка за тим самим шляхом",
+   "ochikuvano": "povnyi лише коли повні перелік, картки й тексти; текст — знову після зміни картки",
+   "kontrol": [
+    "22"
+   ],
+   "testy": "codices Povnota22, ZbirMain22",
+   "zalyshok": "Повторне отримання текстів за строком почнеться через рік (облік заведено 20.12.2026).",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 23,
+   "status": "закрито кодом",
+   "etap": "4; R3-3 (Н4)",
+   "versii": "codices-indeks 7d0b1b7 (1.6.0); 797c95e (codices.py 1.7.0 — та сама перевірка картки для кешу, що й для API)",
+   "fail": "codices.py — espl, k_zhyvo",
+   "vkhid": "точний код, неоднозначний префікс, чужий UUID, однакові назви різних заяв",
+   "ochikuvano": "лише точні посилання; припущення — окремо; префікс — помилка з кандидатами",
+   "kontrol": [
+    "23а",
+    "23б"
+   ],
+   "testy": "codices Espl23, Zhyvo23_33, Kesh4; Praktyka_R3_tests.py test_N4_cached_uuid; extra.py test_code_cache",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 24,
+   "status": "закрито кодом і правилом",
+   "etap": "1; R3-3; 21.12.2026 — перенесення R4 Plus (мова — Н21)",
+   "versii": "codices-indeks 797c95e (codices.py 1.7.0); sdi-tools 247137c, 8636a32 (SKILL.md «praktyka-codices» — звіт і допуск узгоджено)",
+   "fail": "02_skily/praktyka-codices/SKILL.md",
+   "vkhid": "précis без повного тексту; précis з посиланням на суд РФ",
+   "ochikuvano": "лише атрибутований переказ огляду, мова фактичного тексту у звіті; згадки РФ і Білорусі не переносяться",
+   "kontrol": [],
+   "do": "дозволено власний переклад головного положення précis",
+   "pislia": "обидва місця SKILL.md: уривок мовою фактично використаного джерела, мова й вид джерела",
+   "testy": "codices Vykl24; AudytRaund4.test_N21_mova_tsytaty; regression.py test_21_language; живі сценарії P21–P25",
+   "zalyshok": "Чотири сценарії рецензії виконано на живому індексі: французький текст без англійського (P21, P22), précis без повного тексту (P23), виключена юрисдикція (P24), змішаний перелік (P25). У P22 на --mova eng скрипт без окремого попередження показує французький текст, позначивши його «(fra)».",
+   "rishennia_r4": "залишити відкритим"
+  },
+  {
+   "n": 25,
+   "status": "рішення власника: лишити як є",
+   "etap": "наприкінці",
+   "versii": "codices-indeks 797c95e — випуск не змінювався",
+   "fail": "codices-indeks/.github/workflows/zbirka.yml",
+   "vkhid": "—",
+   "ochikuvano": "—",
+   "kontrol": [],
+   "do": "—",
+   "pislia": "не змінювалося",
+   "testy": "—",
+   "zalyshok": "Рішення власника 21.12.2026: публічний реліз codices-indeks з повними текстами — без змін; випуски не змінювалися. Рекомендації аудитора (рецензія R3, § 5) — до відома.",
+   "rishennia_r4": "залишити відкритим"
+  },
+  {
+   "n": 26,
+   "status": "закрито кодом",
+   "etap": "4; R3-1 (Н12)",
+   "versii": "cjeu-cellar c1592af; audyt_kontrol_praktyky.py 1.5.0 — 26б порівнює текст повністю",
+   "fail": "cellar/punkty.py — rozbyty(), parse_eurlex_old(), _rezoliutyvna()",
+   "vkhid": "1, 3, 4 після якоря MO; резолюція на 6 001 знаку; JUDG_EXTRACT; резюме «legacy»",
+   "ochikuvano": "пункти не поглинаються; rozbir ok/vytiah/propusk/povtor/nema; резолюція повністю",
+   "kontrol": [
+    "26",
+    "26б",
+    "26в",
+    "26г"
+   ],
+   "testy": "cjeu-cellar Rozbir26; extra.py test_end_of_text",
+   "zalyshok": "Замір (кеш 20.12.2026, 23 965 текстів): поглинання — 130 документів, відновлено 5 397 пунктів; межі пунктів propusk/povtor вручну не звірялися.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 27,
+   "status": "закрито кодом",
+   "etap": "4",
+   "versii": "cjeu-indeks 82696f0 (zbir.py 1.3.0, punkty_iuropa.py)",
+   "fail": "iuropa/punkty_iuropa.py — rozbyty(); zbir.py — vybraty_tekst_iuropa()",
+   "vkhid": "1, 2, 3, 5, 6 без трикрапки; придатний французький текст CELLAR",
+   "ochikuvano": "5 і 6 не поглинаються; французький текст не замінюється неперевіреним англійським",
+   "kontrol": [
+    "27",
+    "27б"
+   ],
+   "testy": "cjeu-indeks Rozbir27, Zamina27",
+   "zalyshok": "Замір (IUROPA до 26.02.2026, 44 719 текстів): поглинання усунуто в 1 683 текстах.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 28,
+   "status": "закрито кодом",
+   "etap": "4",
+   "versii": "cjeu-cellar c1592af; cjeu-indeks 82696f0",
+   "fail": "cjeu.py — kartka, консоль, TSV, XLSX; zbir.py — зшивка",
+   "vkhid": "різні доповідачі, зшивка не за ECLI",
+   "ochikuvano": "konflikt, zviazok_iuropa, dani у всіх форматах",
+   "kontrol": [
+    "28"
+   ],
+   "testy": "cjeu-cellar Konflikt28; cjeu-indeks Zshyvka28",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 29,
+   "status": "закрито кодом",
+   "etap": "4",
+   "versii": "cjeu-cellar c1592af, 9377389",
+   "fail": "cellar/zbir.py — перелік, тексти; eurlex.py",
+   "vkhid": "зникла група рік × суд; пропущена звірка EUR-Lex; змінений у CELLAR текст",
+   "ochikuvano": "zbereheno з позначкою, povnota.perelik; stan ne_perevireno з причиною; текст — знову",
+   "kontrol": [
+    "29а",
+    "29б"
+   ],
+   "testy": "cjeu-cellar Perelik29, Indeks29, Teksty29",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 30,
+   "status": "закрито правилом",
+   "etap": "1",
+   "versii": "sdi-tools 7fe05cc (SKILL.md «praktyka-cjeu», «praktyka-espl»)",
+   "fail": "02_skily/praktyka-cjeu/SKILL.md",
+   "vkhid": "п. 135 C‑791/19 (довід Комісії), сусідні 134, 136",
+   "ochikuvano": "атрибуція Комісії; позицією Суду не подається",
+   "kontrol": [],
+   "do": "без вимоги визначити мовця",
+   "pislia": "див. SKILL.md — правило ролі уривка",
+   "testy": "—",
+   "zalyshok": "Сценарії § 4 рецензії R3 — еталон приймання наступної зміни спільного правила.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 31,
+   "status": "частково (технічні заходи); докази — у чаті «! Judex»",
+   "etap": "4",
+   "versii": "cjeu-cellar c1592af (cellar/judex.py 1.1.0)",
+   "fail": "cellar/judex.py; процес збірки шару CELLAR",
+   "vkhid": "змішана база CELLAR + IUROPA; приватне поле у звичайній таблиці",
+   "ochikuvano": "імпортер відхиляє; тека релізу — лише дозволені файли; SHA-256 вхідного .gz",
+   "kontrol": [
+    "31"
+   ],
+   "testy": "cjeu-cellar Pokhodzhennia31",
+   "zalyshok": "Технічний результат — за звітом (7 Pokhodzhennia31 пройдено в пакеті R3). У цьому пакеті тести Pokhodzhennia31 і test_judex та перевірку 31 контролю не запускали (рецензія R3, § 5 п. 4). Незалежне підтвердження виходу (лише CELLAR, склад файлів, SHA-256, відмова за змішаної схеми, рядка, колонки, meta) і № 224 (повні резолютивні частини в judex-cj.json.gz) — у чаті «! Judex». Умови конкретного випуску IUROPA не надано.",
+   "rishennia_r4": "потрібні докази"
+  },
+  {
+   "n": 32,
+   "status": "закрито кодом",
+   "etap": "4, 5; R3-2…R3-4; 21.12.2026 — перенесення R4 Plus (Н14–Н16)",
+   "versii": "cjeu-cellar c1592af, 2f9afd4 (cjeu.py 1.5.1); codices-indeks 7d0b1b7, 797c95e; espl-hudoc 0e707c6, 0366e04 (hudoc.py 0.10.2); sdi-tools d539cd4, 8636a32 (smysl_poshuk.py 1.2.1)",
+   "fail": "cjeu.py — aktyvuvaty(), lok_tsilyi(); codices.py — onovyty(); hudoc.py — aktyvuvaty_indeks(), lok_tsilyi(); smysl_poshuk.py — indeks(), tsilyi(), perevir_meta(), Indeks (похідний кеш за SHA-256)",
+   "vkhid": "відсутній хеш; зміна кешованого файла; старий кеш під тим самим тегом; переривання між частинами",
+   "ochikuvano": "файл без SHA-256 не береться; змінений файл виявляється; новий комплект — лише після перевірки всіх частин, інакше попередній цілий",
+   "kontrol": [
+    "32а",
+    "32б",
+    "32в",
+    "32г",
+    "Н6",
+    "Н6с"
+   ],
+   "testy": "cjeu-cellar Khesh32; codices Khesh32, Stan5, Aktyvatsiia6; AudytRaund3Hudoc, AudytRaund3Smysl; AudytRaund4Hudoc, AudytRaund4Cjeu (3), AudytRaund4Smysl; regression.py test_14–16",
+   "zalyshok": "Перервана активація cjeu.py — тест є (test_N6_pereryvannia_aktyvatsii): мішаний комплект не визнається цілим, наступний запуск відновлює новий; безперервної доступності попереднього комплекту не гарантовано. Фізична втрата живлення не перевірялася; багатопроцесний тест — лише для HUDOC (Н14).",
+   "rishennia_r4": "залишити відкритим"
+  },
+  {
+   "n": 33,
+   "status": "закрито кодом",
+   "etap": "4",
+   "versii": "cjeu-cellar c1592af; codices-indeks 7d0b1b7",
+   "fail": "cjeu.py — KLIENT; codices.py — zhyvo",
+   "vkhid": "300 і наступний файл, 429, 503, блокування",
+   "ochikuvano": "пауза перед кожним запитом, повтори лише 429/5xx (≤ 3), 401/403/407/451 — зупинка",
+   "kontrol": [
+    "33а",
+    "33б"
+   ],
+   "testy": "cjeu-cellar Klient33; codices Zhyvo23_33",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 34,
+   "status": "закрито кодом",
+   "etap": "4",
+   "versii": "cjeu-cellar c1592af; codices-indeks 7d0b1b7",
+   "fail": "cjeu.py, codices.py — пошук у тексті",
+   "vkhid": "\"disciplinary regimes for judges\" (0) → disciplin* AND regim* AND judge* (36)",
+   "ochikuvano": "«тексти є, збігів немає» і кількості за ширшими варіантами",
+   "kontrol": [
+    "34а",
+    "34б"
+   ],
+   "testy": "cjeu-cellar Nul34; codices Nul34",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 35,
+   "status": "закрито кодом",
+   "etap": "1, 5; R3-1 (Н9), R3-5",
+   "versii": "sdi-tools 7fe05cc (склад пакета); етап 5 — audyt_testy_paketa.py 1.0.0, skily_audyt.py 1.5 (версії — у шапці пакета); audyt_testy_paketa.py 1.1.0 (Н9), 1.3.0 (виключення тестів Judex); skily_audyt.py 1.8 (протокол передачі)",
+   "fail": "audyt_testy_paketa.py; skily_audyt.py — тести на розпакованому архіві",
+   "vkhid": "архів пакета, розпакований у нову порожню теку, без сусідніх репозиторіїв і мережі",
+   "ochikuvano": "кожен тест — пройдено / пропущено з причиною / не завантажено; test_vrp_kesh (три методи кешу) і тести DuckDB cjeu-indeks — пройдено",
+   "kontrol": [],
+   "do": "пакет раунду 1 (Диск, SHA-256 595cba35…): test_vrp_kesh — не завантажено (немає bezpechne_rozpakuvannia), тести espl-hudoc — немає в пакеті",
+   "pislia": "див. 05_kontrolni_zapusky/testy_paketa.md цього пакета",
+   "testy": "AudytRaund3 (test_N9_*); тести на розпакованому архіві — у цьому пакеті",
+   "zalyshok": "SHA-256 кінцевого ZIP — у протоколі передачі поза архівом (<архів>.sha256, *_protokol_peredachi.md). Тести з викликами Judex не запускалися (рецензія R3, § 5 п. 4).",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": 36,
+   "status": "закрито кодом",
+   "etap": "3",
+   "versii": "espl-hudoc e2a3500",
+   "fail": "hudoc.py — rozibraty(), позначки номерів",
+   "vkhid": "злитий § 151; маркер «216199.»",
+   "ochikuvano": "два різні тести; «Олександр Волков» — по 220 пунктів, 220 пар, позначки §§ 150, 151, 216",
+   "kontrol": [
+    "36а",
+    "36б"
+   ],
+   "testy": "AudytEtap3.test_36_*",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н1",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "etap": "R3-1",
+   "versii": "sdi-tools 247137c (praktyka_poshuk.py 1.5.0)",
+   "fail": "praktyka_poshuk.py — zghrupuvaty_vpvs(), cite()",
+   "vkhid": "один ID ЄДРСР, дві дати; конфлікт 2-го і 3-го рядків за порожнього 1-го",
+   "ochikuvano": "усі нормалізовані дати, справи й провадження групи порівнюються; розбіжність — варіанти без формули; порядок рядків не впливає",
+   "kontrol": [
+    "Н1"
+   ],
+   "testy": "AudytRaund3.test_N1_*; Praktyka_R3_tests.py test_N1_date; extra.py test_conflicting_third, test_no_id",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н2",
+   "riven": "суттєва",
+   "status": "закрито: пошукову частину прийнято рішенням власника (21.12.2026)",
+   "etap": "R3-1; 21.12.2026 — перенесення R4 Plus",
+   "versii": "sdi-tools 247137c (1.5.0); 8636a32 (praktyka_poshuk.py 1.6.0, vpvs_docx_zvirka.py 1.1.0)",
+   "fail": "praktyka_poshuk.py — convert(), rozmityty(), poznachyty()",
+   "vkhid": "run іншого формату всередині слова; «36.» + «16 …» в окремих run; br, tab",
+   "ochikuvano": "текст convert() — як в еталоні R4; межі іншого формату між літерами чи цифрами зберігаються в .vpvs3.txt, пошук перевіряє обидва написання",
+   "kontrol": [
+    "Н2"
+   ],
+   "testy": "AudytRaund3 (test_N2_*); AudytRaund4 (test_N2_skleiene_slovo та ін.); vpvs_docx_zvirka.py 1.1.0 — 168/168, розбіжностей 0; corpus_plus.py аудитора — 64 документи, 108 меж, 198 пошуків; P20",
+   "zalyshok": "До 6 меж в абзаці — усі комбінації, понад 6 — крайні варіанти й «ПЕРЕГЛЯД НЕПОВНИЙ». R3.test_N2_run — відмінність за задумом.",
+   "rishennia_r4": "залишити відкритим"
+  },
+  {
+   "n": "Н3",
+   "riven": "критична",
+   "status": "закрито кодом",
+   "etap": "R3-2",
+   "versii": "espl-hudoc 0e707c6 (hudoc.py 0.10.0); копія — sdi-tools 47a2c7e",
+   "fail": "hudoc.py — klasyfikuvaty_pereklad()",
+   "vkhid": "«Резюме» / «Legal summary» перед «[Ukrainian Translation] by the Ministry…»",
+   "ochikuvano": "не «повний переклад»; валідний повний переклад зберігається; немає пари — немає автоцитати",
+   "kontrol": [
+    "Н3"
+   ],
+   "testy": "AudytRaund3Hudoc (test_N3_*); Praktyka_R3_tests.py test_N3_prefix_*; extra.py test_classification_pair",
+   "zalyshok": "Замір на індексі 20.12.2026: змін класифікації 0; 135 карток — збіг з pozytsii.csv.",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н4",
+   "riven": "критична",
+   "status": "закрито кодом",
+   "etap": "R3-3",
+   "versii": "codices-indeks 797c95e (codices.py 1.7.0)",
+   "fail": "codices.py — k_zhyvo(), перевірка картки з кешу",
+   "vkhid": "свіжий кеш з чужим id / referenceCode, виключена юрисдикція, пропущені поля",
+   "ochikuvano": "картку з кешу показано лише за збігу id або точного коду і дозволеної юрисдикції; інакше — відмова, офлайн — зупинка",
+   "kontrol": [],
+   "testy": "codices Kesh4; Praktyka_R3_tests.py test_N4_cached_uuid; extra.py test_code_cache",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н5",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "etap": "R3-3",
+   "versii": "codices-indeks 797c95e (codices.py 1.7.0)",
+   "fail": "codices.py — lok_tsilyi_abo_staryi_stan()",
+   "vkhid": "довільний файл кешу без доведеної цілісності",
+   "ochikuvano": "без довіреного хешу кеш не підписується як звірений; старий кеш без lokalni.json завантажується заново (CHANGELOG, SKILL)",
+   "kontrol": [],
+   "testy": "codices Stan5, Khesh32 (позитивний тест міграції переписано); Praktyka_R3_tests.py test_N5_untrusted",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н6",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "etap": "R3-2; R3-4; 21.12.2026 — перенесення R4 Plus (Н14, Н15)",
+   "versii": "espl-hudoc 0e707c6, 0366e04 (hudoc.py 0.10.2); sdi-tools d539cd4, 8636a32 (smysl_poshuk.py 1.2.1); cjeu-cellar 2f9afd4",
+   "fail": "hudoc.py, smysl_poshuk.py — покоління gen-*, перемикання одного покажчика, замок читача, очищення",
+   "vkhid": "збій між заміною файлів; той самий тег; паралельний читач; чотири випуски",
+   "ochikuvano": "після перезапуску — ціле старе або ціле нове покоління; лишаються активне й одне попереднє; читач тримає своє покоління",
+   "kontrol": [
+    "Н6",
+    "Н6с"
+   ],
+   "testy": "AudytRaund3Hudoc, AudytRaund3Smysl; AudytRaund4Hudoc, AudytRaund4Smysl, AudytRaund4Cjeu.test_N6_pereryvannia_aktyvatsii; extra.py, regression.py test_14_active, test_15_external, test_16_interruption",
+   "zalyshok": "HUDOC — Два видавці й прибиральник окремими процесами, 20 с (dodatkovi/n14_dva_protsesy/): на hudoc.py з пакета R4 активної теки не було 10 028 разів, на 0.10.2 — 0. Для смислового пошуку — лише відтворене чергування дій (Н15).",
+   "rishennia_r4": "залишити відкритим"
+  },
+  {
+   "n": "Н7",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "etap": "R3-1",
+   "versii": "sdi-tools 247137c (smysl_poshuk.py 1.1.1)",
+   "fail": "smysl_poshuk.py — porivniaty()",
+   "vkhid": "пропущений чи зайвий запис rozbir, NaN, зміна штрафу",
+   "ochikuvano": "спершу схема, склад, довжина, порядок, ID; далі рекурсивно стабільні поля з допусками; NaN — помилка",
+   "kontrol": [
+    "Н7"
+   ],
+   "testy": "AudytRaund3 (test_N7_porivniaty, 6 випадків); Praktyka_R3_tests.py test_N7_missing; extra.py test_compare",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н8",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "etap": "R3-4; 21.12.2026 — перенесення R4 Plus (Н17)",
+   "versii": "sdi-poshuk a698076 (1.2), ca0173f (p19_protokol.py 1.3)",
+   "fail": "p19_protokol.py — main(), контроль еталонних актів",
+   "vkhid": "немає еталона для тегу; втрата другого акта (2 і 15)",
+   "ochikuvano": "без еталона — код 3, пошук не запускається; кожен акт в обох одиницях і п. 180; кандидат — окремою текою, еталон не замінюється",
+   "kontrol": [],
+   "testy": "sdi-poshuk tests/test_p19.py, tests/test_p19_r4.py; regression.py test_17_*; test_plus.py; P19 на NAS і в хмарі — 05_kontrolni_zapusky/dodatkovi/p19/",
+   "zalyshok": "",
+   "rishennia_r4": "залишити відкритим"
+  },
+  {
+   "n": "Н9",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "etap": "R3-1; R3-5",
+   "versii": "sdi-tools 247137c (audyt_testy_paketa.py 1.1.0); 1.3.0 — виключення тестів Judex",
+   "fail": "audyt_testy_paketa.py — vykonaty(), POTRIBNI",
+   "vkhid": "порожній набір; 2 з 3 методів кешу; заміна методу іншим",
+   "ochikuvano": "обов'язкові набори непорожні; повні ID методів рівно один раз; невдалий підтест чи код процесу — невдача",
+   "kontrol": [],
+   "testy": "AudytRaund3 (test_N9_*); Praktyka_R3_tests.py test_N9_empty; extra.py test_incomplete_nonempty",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н10",
+   "riven": "суттєва",
+   "status": "закрито правилом",
+   "etap": "R3-1",
+   "versii": "SKILL.md «praktyka-espl», п. 6 — текст аудитора R3 (sdi-tools 247137c)",
+   "fail": "02_skily/praktyka-espl/SKILL.md",
+   "vkhid": "дві стадії за однією заявою без ECLI",
+   "ochikuvano": "номер заяви — коло кандидатів; вибір — за датою, видом і стадією; брак ознак чи рівні кандидати — пари немає",
+   "kontrol": [],
+   "testy": "extra.py test_classification_pair; читання",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н11",
+   "riven": "незначна",
+   "status": "закрито правилом",
+   "etap": "R3-1; 21.12.2026 — перенесення R4 Plus (Н21)",
+   "versii": "SKILL.md «praktyka-codices» — sdi-tools 247137c, 8636a32",
+   "fail": "02_skily/praktyka-codices/SKILL.md",
+   "vkhid": "французьке джерело без англійського",
+   "ochikuvano": "уривок мовою фактично використаного джерела, мова, вид джерела, позначка власного перекладу",
+   "kontrol": [],
+   "testy": "AudytRaund4.test_N21_mova_tsytaty; regression.py test_21_language; P21, P22",
+   "zalyshok": "",
+   "rishennia_r4": "залишити відкритим"
+  },
+  {
+   "n": "Н12",
+   "riven": "незначна",
+   "status": "закрито кодом",
+   "etap": "R3-1",
+   "versii": "sdi-tools 247137c (audyt_kontrol_praktyky.py 1.5.0)",
+   "fail": "audyt_kontrol_praktyky.py — p26b",
+   "vkhid": "резолютивна частина 7 235 знаків, втрата останнього знака",
+   "ochikuvano": "порівняння всього тексту після strip",
+   "kontrol": [
+    "26б"
+   ],
+   "testy": "extra.py test_end_of_text",
+   "zalyshok": "",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н13",
+   "riven": "суттєва",
+   "status": "закрито: матрицю виконано",
+   "etap": "R3-4",
+   "versii": "sdi-poshuk a698076 (otsinka/p19_matrix.py 1.0, результати otsinka/p19/matrytsia/), 14d774b (релізи-входи не видаляються)",
+   "fail": "sdi-poshuk otsinka/p19_matrix.py",
+   "vkhid": "формулювання А, Б, В, Г × фрагменти / акти, n = 20 (А ще n = 10), по два холодні запуски",
+   "ochikuvano": "збереження входів із SHA-256; стабільна частина двох запусків однакова; вплив формулювання зафіксовано",
+   "kontrol": [],
+   "testy": "P19Matrytsia.test_18_zapuskiv (sdi-poshuk tests/test_p19.py); test_matrix.py аудитора; реальний запуск — 72 холодні запуски, сповіщень 0",
+   "zalyshok": "Висновок: «15 і 6» — коротке формулювання А (на indeks-2026-12-20: А — 15 і 6, Г — 2 і 3; на indeks-2026-12-20-3: А — 14 і 4, Г — 1 і 2). indeks-2026-12-19 видалено до запуску — тотожність входів раунду 1 не доведено (збіг 16 місць лише вказує на неї).",
+   "rishennia_r4": "закрити"
+  },
+  {
+   "n": "Н14",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "rishennia_r4": "нова вада (суттєва)",
+   "etap": "21.12.2026 — перенесення R4 Plus",
+   "kontrol": [],
+   "versii": "espl-hudoc 0366e04 (hudoc.py 0.10.2) — патч аудитора; копія — sdi-tools 8636a32",
+   "fail": "hudoc.py — prybraty_pokolinnia()",
+   "vkhid": "активне покоління змінюється між двома переліками",
+   "ochikuvano": "активна тека лишається; без fcntl очищення не виконується",
+   "do": "test_14_active — у пакеті R4 — невдача",
+   "pislia": "test_14_active — OK (testy_audytora.md)",
+   "testy": "AudytRaund4Hudoc.test_N14_aktyvne_ne_vydaliaietsia; regression.py test_14_active; AudytRaund4Hudoc.test_N14_bez_fcntl",
+   "zalyshok": "Два видавці й прибиральник окремими процесами, 20 с (dodatkovi/n14_dva_protsesy/): на hudoc.py з пакета R4 активної теки не було 10 028 разів, на 0.10.2 — 0. Без fcntl нічого не видаляється (test_N14_bez_fcntl). За безперервних активацій прибиральник часто відступає — зайві покоління прибирає наступне оновлення."
+  },
+  {
+   "n": "Н15",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "rishennia_r4": "нова вада (суттєва)",
+   "etap": "21.12.2026 — перенесення R4 Plus",
+   "kontrol": [],
+   "versii": "sdi-tools 8636a32 (smysl_poshuk.py 1.2.1) — патч аудитора",
+   "fail": "smysl_poshuk.py — похідні дані pokhidne/<SHA>",
+   "vkhid": "зовнішній SDI_POSHUK_DIR, живий читач, очищення іншого комплекту",
+   "ochikuvano": "похідний файл лишається, поки читач живий; прибирання — під виключним замком",
+   "do": "test_15_external — у пакеті R4 — невдача",
+   "pislia": "test_15_external — OK",
+   "testy": "AudytRaund4Smysl.test_N15_zovnishnii_komplekt; regression.py test_15_external",
+   "zalyshok": ""
+  },
+  {
+   "n": "Н16",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "rishennia_r4": "нова вада (суттєва)",
+   "etap": "21.12.2026 — перенесення R4 Plus",
+   "kontrol": [],
+   "versii": "cjeu-cellar 2f9afd4 (cjeu.py 1.5.1) — патч аудитора; копія — sdi-tools 8636a32",
+   "fail": "cjeu.py — перевірка локального стану",
+   "vkhid": "старий стан лише з SHA архіву; маніфест без SHA архіву",
+   "ochikuvano": "обидва стани не довіряються: файл одержується заново або зупинка",
+   "do": "test_16_old_state, test_16_without_manifest_hash — у пакеті R4 — невдача",
+   "pislia": "обидва — OK; test_16_interruption — OK",
+   "testy": "AudytRaund4Cjeu (3); regression.py test_16_*; живі P09–P12 на шарі CELLAR",
+   "zalyshok": "Повний індекс (cjeu-indeks, IUROPA) окремо не проганявся — код перевірки той самий."
+  },
+  {
+   "n": "Н17",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "rishennia_r4": "нова вада (суттєва)",
+   "etap": "21.12.2026 — перенесення R4 Plus",
+   "kontrol": [],
+   "versii": "sdi-poshuk ca0173f (p19_protokol.py 1.3) — патч аудитора; sdi-nas 6d62bca (razovi/zhorstki_posylannia.py)",
+   "fail": "otsinka/p19_protokol.py — kontrol(), metadata_errors(), запис еталонів",
+   "vkhid": "немає вказаного попереднього еталона; 3 рядки замість 20; інший тег, запит, одиниця, метод; зсув п. 180; пошкоджений JSON; збій другого запису",
+   "ochikuvano": "вада або код 2; місця рівно 1–20; відкат першого файла",
+   "do": "test_17_previous, test_17_short — у пакеті R4 — невдача",
+   "pislia": "обидва — OK; test_plus.py — OK",
+   "testy": "sdi-poshuk tests/test_p19_r4.py (9; на 1.2 не проходить жоден); regression.py test_17_*; test_plus.py; запуск на NAS 50891943904 — еталон нового тегу записано жорсткими посиланнями, контроль пройдено",
+   "zalyshok": "Пара файлів не атомарна за аварійного завершення процесу; неповна пара дає код 3."
+  },
+  {
+   "n": "Н18",
+   "riven": "суттєва",
+   "status": "закрито кодом",
+   "rishennia_r4": "нова вада (суттєва)",
+   "etap": "21.12.2026 — перенесення R4 Plus",
+   "kontrol": [],
+   "versii": "sdi-tools 8636a32 (vpvs_docx_zvirka.py 1.1.0) — патч аудитора",
+   "fail": "vpvs_docx_zvirka.py",
+   "vkhid": "вилучений рядок реєстру; пошкоджений DOCX з --zapysaty",
+   "ochikuvano": "ненульовий код; старий еталон лишається байт у байт",
+   "do": "test_18_missing, test_18_corrupt — у пакеті R4 — невдача",
+   "pislia": "обидва — OK",
+   "testy": "AudytRaund4.test_N18_* (2); regression.py test_18_*; 168/168 справжніх DOCX",
+   "zalyshok": ""
+  },
+  {
+   "n": "Н19",
+   "riven": "незначна",
+   "status": "закрито кодом",
+   "rishennia_r4": "нова вада (незначна)",
+   "etap": "21.12.2026 — перенесення R4 Plus",
+   "kontrol": [],
+   "versii": "sdi-tools 8636a32 (audyt_kontrol_praktyky.py 1.8.1 — патч аудитора); у пакеті — 1.8.2",
+   "fail": "audyt_kontrol_praktyky.py — pN2()",
+   "vkhid": "втрата останнього абзацу за збереженого п. 36",
+   "ochikuvano": "симптом виявлено",
+   "do": "test_19_length — у пакеті R4 — невдача",
+   "pislia": "test_19_length — OK",
+   "testy": "AudytRaund4.test_N19_vtrata_ostannoho_abzatsu; regression.py test_19_length",
+   "zalyshok": "Перевіряється точна кількість абзаців, тож зайвий абзац теж виявляється. У 1.8.1 рядок VERSION лишався «1.8.0» — виправлено в 1.8.2."
+  },
+  {
+   "n": "Н20",
+   "riven": "суттєва",
+   "status": "закрито: пошукову частину прийнято рішенням власника (21.12.2026)",
+   "rishennia_r4": "нова вада (суттєва)",
+   "etap": "21.12.2026 — перенесення R4 Plus",
+   "kontrol": [],
+   "versii": "sdi-tools 8636a32 (praktyka_poshuk.py 1.6.0) — патч аудитора з виправленням виводу ◊",
+   "fail": "praktyka_poshuk.py — convert(), poznachyty(), main()",
+   "vkhid": "«Доказів немає.» і стик «Суд не»+«має права»; стик усередині номера й тексту пункту",
+   "ochikuvano": "знаходяться «Суд не має права» і «Суд немає права»; вивід «Суд не◊має права», кандидат; початок пункту не обрізано",
+   "do": "пошук лише за одним написанням; у патчі R4 Plus — «п. 38: аким чином»",
+   "pislia": "обидва написання; «п. 38: Таким чином, … № 990◊SCGC/7/24» (P20)",
+   "testy": "AudytRaund4 (test_N20_obydva_napysannia, test_nomer_i_skleiena_mezha_v_tekst); test_plus.py; dodatkovi/romb/ — та сама перевірка на кандидаті аудитора й на цьому коді",
+   "zalyshok": "Написання в convert() не змінено: AudytRaund4.test_N20_convert_napysannia — expectedFailure, R4.test_20_space аудитора — відмінність за задумом."
+  },
+  {
+   "n": "Н21",
+   "riven": "незначна",
+   "status": "закрито правилом",
+   "rishennia_r4": "нова вада (незначна)",
+   "etap": "21.12.2026 — перенесення R4 Plus",
+   "kontrol": [],
+   "versii": "sdi-tools 8636a32 (SKILL.md «praktyka-codices», «praktyka-cjeu», «praktyka-espl») — патч аудитора",
+   "fail": "02_skily/praktyka-{codices,cjeu,espl}/SKILL.md",
+   "vkhid": "єдине джерело — французькою",
+   "ochikuvano": "у звіті — уривок мовою фактично використаного джерела, мова й вид; англійський текст не вигадується",
+   "do": "test_21_language — у пакеті R4 — невдача у трьох підвипадках",
+   "pislia": "test_21_language — OK",
+   "testy": "AudytRaund4.test_N21_mova_tsytaty; regression.py test_21_language; живі P21, P22 (CODICES), P26 (Суд ЄС, C-447/21)",
+   "zalyshok": "Живі запуски показують, що скрипти віддають французький текст із позначкою мови; дотримання правила самою моделлю в готовому звіті автоматичного тесту не має."
+  },
+  {
+   "n": "Н22",
+   "riven": "незначна",
+   "status": "закрито кодом",
+   "rishennia_r4": "нова вада (незначна)",
+   "etap": "21.12.2026 — перенесення R4 Plus",
+   "kontrol": [],
+   "versii": "sdi-tools 8636a32, fdcc4e3 (skily_audyt.py 1.8.2, 1.8.3); у пакеті — 1.12.0",
+   "fail": "skily_audyt.py, skily_audyt.json, шаблон завдання",
+   "vkhid": "посилання завдання на файли, яких немає в ZIP",
+   "ochikuvano": "dani/vpvs_docx_etalon.csv і testy_audytora.md у пакеті; у протоколі — суфікс .sha256.txt, SHA-256 і коміт еталона",
+   "do": "обох файлів у пакеті R4 немає",
+   "pislia": "обидва — у пакеті; SHA-256 еталона — у протоколі передачі",
+   "testy": "AudytRaund4.test_N22_paket; TestRaund4.test_dani_v_paketi_u_protokoli; test_plus.py test_package",
+   "zalyshok": "Право передавати еталон — рішення власника 21.12.2026 (лише агрегати, без тексту). SHA-256 c285cfd2… з рецензії не відповідає жодній ревізії файла: у 247137c і в main — b06e92f3…."
+  }
+ ]
+}
