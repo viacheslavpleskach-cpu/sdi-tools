@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 2.3.1 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 45): попередження про неповний
+Автор: В'ячеслав Плескач. Версія 2.4.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 47): протокол, повторно
+опублікований у пізнішому році з іншим вмістом (міжрічний конфлікт, protokoly_indeks.py 1.6), є в покажчиках обох років —
+у виводі лише пізніша версія; роки, звірені без суми вмісту, — «міжрічні конфлікти не перевірено» в межах перевірки.
+Версія 2.3.1 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 45): попередження про неповний
 збіг особи (--uchasnyk) і про слова --storona в різних учасників — у межах перевірки (MEZHI), а не лише у виводі. Версія 2.3.0 (20.12.2026; незалежний аудит ЄДРСР, № 10 і 23): --case — ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10), з
 літерами-двійниками (латинська «b» у запиті — кирилична «в» у покажчику); роки покажчика, зібрані до protokoly_indeks.py
 1.5, — шарди обох ключів, фільтр — і за збереженим k, і за ключем 2 з case_number; запасний Диск — та сама формула в SQL.
@@ -69,7 +72,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.3.0'
+VERSIIA = '2.4.0'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
              'не віддає (404), на data.gov.ua їх немає')
@@ -576,7 +579,13 @@ def poshuk_indeks(a):
         if not z_dc and (a.dfrom or a.dto):
             MEZHI.ne('файл учасників покажчика (збірка до 1.5) не має дати створення документа: протоколи з порожніми '
                      'датами розподілу й внесення фільтром за датою не охоплено')
-        res = con.execute(f"SELECT *, {dx} AS date_any FROM read_parquet({sql_lst(fs)}, union_by_name=true)"
+        dzherelo = f"read_parquet({sql_lst(fs)}, union_by_name=true)"
+        if any((meta['roky'][str(y)].get('mizhrichni') or {}).get('konfliktiv') for y in roky):
+            # 2.4.0 (№ 47): протокол, повторно опублікований у пізнішому році з іншим вмістом, є в покажчиках обох років —
+            # лишається пізніша версія (за днем публікації), до фільтрів запиту
+            dzherelo = (f"(SELECT * FROM {dzherelo} QUALIFY row_number() OVER (PARTITION BY doc_dbid, doc_id "
+                        f"ORDER BY day_file DESC) = 1)")
+        res = con.execute(f"SELECT *, {dx} AS date_any FROM {dzherelo}"
                           + (' WHERE ' + ' AND '.join(w).replace(dexpr, dx) if w else '')
                           + (' ORDER BY date_any, doc_create_date' if z_dc else ' ORDER BY date_any'))
         cols = [c[0] for c in res.description]
@@ -595,6 +604,19 @@ def poshuk_indeks(a):
         if kv and kv.get('z_riznym_vmistom'):
             MEZHI.perevireno(f'{y}: протоколів з кількома версіями різного вмісту — {kv["z_riznym_vmistom"]} '
                              f'(у покажчику — пізніша версія)')
+    # 2.4.0 (№ 47): міжрічні конфлікти — протокол, що вже є в покажчику попереднього року, повторно опубліковано з іншим
+    # вмістом; звірено лише з роками, у ключах яких є сума вмісту (protokoly_indeks.py 1.6+)
+    pershyi = min(int(x) for x in meta['roky'])
+    ne_perev_mr = [str(y) for y in roky if int(y) > pershyi and not str(
+        (meta['roky'][str(y)].get('mizhrichni') or {}).get('status', '')).startswith('перевірено')]
+    if ne_perev_mr:
+        MEZHI.ne(f'міжрічні конфлікти версій протоколів (повторна публікація в пізнішому році з іншим вмістом) у роках '
+                 f'{", ".join(ne_perev_mr)} не перевірено: попередні роки зібрано без суми вмісту (до protokoly_indeks.py 1.6), '
+                 f'повтор лишено в ранішому році')
+    for y in roky:
+        mr = meta['roky'][str(y)].get('mizhrichni') or {}
+        if mr.get('konfliktiv'):
+            MEZHI.perevireno(f'{y}: міжрічних конфліктів версій — {mr["konfliktiv"]} (у виводі — пізніша версія)')
     cols, rows = dodaty_zbig(a, cols, rows)
     print(f'Знайдено {len(rows)} протоколів за {time.time() - t:.1f} с (покажчик {REPO}: '
           f'дні публікації {meta["den_pershyi"]}–{meta["den_ostannii"]}, оновлено {meta.get("onovleno", "—")})', file=sys.stderr)

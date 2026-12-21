@@ -84,25 +84,91 @@ class Review(unittest.TestCase):
         self.assertEqual(sorted(n for n,_ in v),['doc.bin','mixed.pdf'])
         self.assertFalse(ok)
 
-    @unittest.skip('черга Б (№ 47 — інше рішення)')
-    def test_47_cross_year(self):
+    # № 47 (черга Б, рішення власника 21.12.2026): замість зупинки збірки — звірка за сумою вмісту (vmist_sha у kliuchi_РРРР).
+    # Тест аудитора test_47_cross_year (очікував зупинку «Міжрічних повторів 1») переписано під цю логіку.
+    def _den(self, day, recs):
+        import duckdb
+        import protokoly_indeks as p
+        fields = p.P.F
+        with duckdb.connect() as c:
+            c.execute('create or replace table x (' + ', '.join(f'{x} VARCHAR' for x in fields) + ')')
+            for rec in recs:
+                record = dict.fromkeys(fields, '')
+                record.update(day_file=day, dzherelo='dsa', court_code='2606', doc_dbid='1', case_number='757/1/25')
+                record.update(rec)
+                c.execute('insert into x values (' + ','.join('?' * len(fields)) + ')', [record[x] for x in fields])
+            c.execute(f"copy x to '{self.root}/den_{day}.parquet'")
+
+    def _rik(self, rik, ranishi=None):
+        import protokoly_indeks as p
+        import json
+        p.cmd_rik(SimpleNamespace(rik=rik, dni=str(self.root), out=str(self.root / 'out'), ranishi=ranishi, memory='1GB'))
+        return json.load(open(self.root / 'out' / f'chastyna_{rik}.json', encoding='utf-8'))
+
+    def _kliuchi(self, rik):
+        import duckdb
+        with duckdb.connect() as c:
+            return c.execute(f"select doc_id, day_file from read_parquet('{self.root}/out/kliuchi_{rik}.parquet') "
+                             "order by doc_id").fetchall()
+
+    def test_47_identychnyi_povtor_vidkynuto(self):
+        """Той самий вміст у новому році — відкинуто, як і раніше; збірка не зупиняється."""
+        self._den('20251231', [dict(doc_id='1', reporting_judge='A')])
+        self._den('20260101', [dict(doc_id='1', reporting_judge='A'), dict(doc_id='2', reporting_judge='C')])
+        self._rik(2025)
+        m = self._rik(2026, str(self.root / 'out' / 'kliuchi_2025.parquet'))
+        self.assertEqual(self._kliuchi(2026), [('2', '20260101')])
+        mr = m['mizhrichni']
+        self.assertEqual((mr['identychnykh_vidkynuto'], mr['konfliktiv'], mr['bez_sumy_vidkynuto']), (1, 0, 0))
+        self.assertEqual(mr['status'], 'перевірено')
+        self.assertEqual(m['vidkynuto_bulo_v_ranishykh_rokakh'], 1)
+        self.assertIn('konflikty_mizhrichni_2026.parquet', m['fajly'])
+
+    def test_47_zminenyi_vmist_konflikt(self):
+        """Інший вміст у новому році — konflikty_mizhrichni, лишається пізніша версія; збірка не зупиняється."""
+        import duckdb
+        self._den('20251231', [dict(doc_id='1', reporting_judge='A')])
+        self._den('20260101', [dict(doc_id='1', reporting_judge='B')])
+        self._rik(2025)
+        m = self._rik(2026, str(self.root / 'out' / 'kliuchi_2025.parquet'))
+        self.assertEqual(self._kliuchi(2026), [('1', '20260101')])
+        self.assertEqual((m['mizhrichni']['konfliktiv'], m['protokoliv']), (1, 1))
+        with duckdb.connect() as c:
+            k = c.execute(f"select doc_id, rik_ranishe, day_file_ranishe, day_file, zalysheno, vmist_sha <> vmist_sha_ranishe "
+                          f"from read_parquet('{self.root}/out/konflikty_mizhrichni_2026.parquet')").fetchall()
+            sud = c.execute(f"select reporting_judge from read_parquet('{self.root}/out/sud_2026_*.parquet')").fetchall()
+        self.assertEqual(k, [('1', '2025', '20251231', '20260101', 'ця збірка', True)])
+        self.assertEqual(sud, [('B',)])
+
+    def test_47_staryi_rik_bez_sumy_ne_perevireno(self):
+        """Покажчик року, зібраний до 1.6 (kliuchi без vmist_sha), — повтор відкинуто без звірки й позначка «не перевірено»."""
+        import duckdb
+        import protokoly_indeks as p
+        self._den('20251231', [dict(doc_id='1', reporting_judge='A')])
+        self._den('20260101', [dict(doc_id='1', reporting_judge='B'), dict(doc_id='2', reporting_judge='C')])
+        self._rik(2025)
+        kl = self.root / 'out' / 'kliuchi_2025.parquet'
+        with duckdb.connect() as c:
+            c.execute(f"copy (select doc_dbid, doc_id, day_file from read_parquet('{kl}')) to '{self.root}/stari_2025.parquet'")
+        m = self._rik(2026, str(self.root / 'stari_2025.parquet'))
+        mr = m['mizhrichni']
+        self.assertTrue(mr['status'].startswith(p.MR_NE_PEREVIRENO))
+        self.assertEqual((mr['roky_bez_sumy'], mr['bez_sumy_vidkynuto'], mr['konfliktiv']), (['2025'], 1, 0))
+        self.assertEqual(self._kliuchi(2026), [('2', '20260101')])
+
+    def test_47_suma_ne_zalezhyt_vid_porozhnoho_polia(self):
+        """Порожнє поле, додане до розбору пізніше, суми вмісту не змінює."""
         import duckdb
         import protokoly_indeks as p
         with duckdb.connect() as c:
-            for day,judge in [('20251231','A'),('20260101','B'),('20260102','C')]:
-                fields = p.P.F
-                record = dict.fromkeys(fields,'')
-                record.update(day_file=day,dzherelo='dsa',court_code='2606',doc_id='2' if judge=='C' else '1',
-                              doc_dbid='1',case_number='757/1/25',reporting_judge=judge)
-                c.execute('create or replace table x ('+', '.join(f'{x} VARCHAR' for x in fields)+')')
-                c.execute('insert into x values ('+','.join('?'*len(fields))+')',[record[x] for x in fields])
-                c.execute(f"copy x to '{self.root}/den_{day}.parquet'")
-        a = SimpleNamespace(rik=2025,dni=str(self.root),out=str(self.root/'out'),ranishi=None,memory='1GB')
-        p.cmd_rik(a)
-        a.rik = 2026
-        a.ranishi = str(self.root/'out'/'kliuchi_2025.parquet')
-        with self.assertRaisesRegex(SystemExit,'Міжрічних повторів 1'):
-            p.cmd_rik(a)
+            c.execute("create table t (a VARCHAR, b VARCHAR, nove VARCHAR)")
+            c.execute("insert into t values ('1', 'x', NULL)")
+            s1 = c.execute(f"select {p.vmist_sha_sql(['a', 'b'], 't')} from t").fetchone()[0]
+            s2 = c.execute(f"select {p.vmist_sha_sql(['b', 'nove', 'a'], 't')} from t").fetchone()[0]
+            c.execute("update t set nove = 'z'")
+            s3 = c.execute(f"select {p.vmist_sha_sql(['a', 'b', 'nove'], 't')} from t").fetchone()[0]
+        self.assertEqual(s1, s2)
+        self.assertNotEqual(s1, s3)
 
     def test_48_modified(self):
         x = self.root/'temp'
