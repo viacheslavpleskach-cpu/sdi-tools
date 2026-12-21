@@ -108,6 +108,22 @@ class Raund8_33PeredachaNaZvirku(unittest.TestCase):
         self.assertIn("апеляція", kd.prychyny.iloc[0])
 
 
+class Raund8_KodSudu(unittest.TestCase):
+    """kliuch_spravy.kod_sudu (1.1.0): одна нормалізація коду суду для protokoly_poshuk.py і ukhvaly_stan_sprav.py."""
+
+    def test_kod_sudu(self):
+        import kliuch_spravy as ks
+        import ukhvaly_stan_sprav as u
+        for vkhid, ochik in [("0115", "115"), ("115", "115"), (" 0115 ", "115"), ("2606", "2606"), ("0", "0"),
+                             ("000", "0"), ("", ""), (None, "")]:
+            self.assertEqual(ks.kod_sudu(vkhid), ochik, vkhid)
+            self.assertEqual(u.kod_sudu(vkhid), ochik, vkhid)
+
+    def test_protokoly_poshuk_bez_vlasnykh_formul(self):
+        tekst = open(os.path.join(KORIN, "protokoly_poshuk.py"), encoding="utf-8").read()
+        self.assertNotIn("lstrip('0')", tekst)          # лише ks.kod_sudu (у SQL — ltrim)
+
+
 class Raund8_44Manifest(unittest.TestCase):
 
     def setUp(self):

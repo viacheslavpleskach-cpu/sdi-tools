@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 2.4.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 47): протокол, повторно
+Автор: В'ячеслав Плескач. Версія 2.4.1 (21.12.2026): код суду в --court і у виборі груп покажчика — спільний
+kliuch_spravy.kod_sudu (раніше три окремі формули; код «0» у переліку груп ставав порожнім). Версія 2.4.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 47): протокол, повторно
 опублікований у пізнішому році з іншим вмістом (міжрічний конфлікт, protokoly_indeks.py 1.6), є в покажчиках обох років —
 у виводі лише пізніша версія; роки, звірені без суми вмісту, — «міжрічні конфлікти не перевірено» в межах перевірки.
 Версія 2.3.1 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 45): попередження про неповний
@@ -72,7 +73,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.4.0'
+VERSIIA = '2.4.1'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
              'не віддає (404), на data.gov.ua їх немає')
@@ -321,7 +322,7 @@ def poshuk_dysk(a):
         w.append(f"case_number LIKE '{esc(a.case)}'" if '%' in a.case else
                  f"{CASE_SQL} IN ({','.join(chr(39) + esc(k) + chr(39) for k in kliuchi_zapytu(a.case))})")
     if a.court:
-        w.append('court_code IN (' + ','.join(f"'{c.strip().lstrip('0') or '0'}'" for c in a.court.split(',') if c.strip()) + ')')
+        w.append('court_code IN (' + ','.join(f"'{ks.kod_sudu(c)}'" for c in a.court.split(',') if c.strip()) + ')')
     if a.type:
         w.append(f"protocol_type ILIKE '%{esc(a.type)}%'")
     dexpr = DATE_ANY                              # 2.3.0 (№ 23): одна формула
@@ -511,7 +512,7 @@ def poshuk_indeks(a):
     con = duckdb.connect()
     esc = lambda x: x.replace("'", "''")
     tag = lambda y: meta['roky'][str(y)]['tag']
-    sudy = [c.strip().lstrip('0') or '0' for c in a.court.split(',') if c.strip()] if a.court else []
+    sudy = [ks.kod_sudu(c) for c in a.court.split(',') if c.strip()] if a.court else []
     # 2.3.0 (аудит № 10): ключ версії 2 з літерами-двійниками; роки покажчика, зібрані з ключем 1 (kliuch_versiia
     # немає чи 1), — ще й ключі версії 1 (шарди обох ключів); фільтр — і за збереженим k, і за ключем 2 з case_number
     kl = kliuchi_zapytu(a.case) if a.case else []
@@ -534,7 +535,7 @@ def poshuk_indeks(a):
                    f"{CASE_SQL} IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl)})"] if kl else []) + \
                  [f"case_number LIKE '{esc(c)}'" for c in like]
             for (c,) in con.execute(f"SELECT DISTINCT court_code FROM read_parquet({sql_lst(fs)}) WHERE {' OR '.join(cw)}").fetchall():
-                if not sudy or (c or '').lstrip('0') in sudy:
+                if not sudy or ks.kod_sudu(c) in sudy:
                     grupy.setdefault(y, set()).add(int(c or 0) % GRUP)
     elif sudy:
         grupy = {y: {int(c) % GRUP for c in sudy} for y in roky}

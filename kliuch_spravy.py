@@ -11,10 +11,14 @@ protokoly_indeks.py, protokoly_portal.py, spisok_poshuk.py, ukhvaly_stan_sprav.p
 Ключ — такий самий, як у edrsr.py 4.5.0 (case_key, case_key_sql); рівність перевіряє tests/test_audyt_edrsr_raund3.py.
 Зняття суфікса — для пошуку кандидатів, а не доказ, що це одна справа: різні суфікси під одним ключем ділить
 `superechlyvi_sufiksy`. Покажчики, зібрані з ключем 1, до перебудови читаються за обома ключами (`kliuchi(…, v1=True)`).
+
+1.1.0 (21.12.2026; «Можливості покращення» черги В аудиту ЄДРСР R3): kod_sudu — код суду для порівняння між джерелами:
+ЄДРСР пише 4 знаки з нулями попереду («0115»), протоколи автоматизованого розподілу — без них («115»). Одна функція
+для protokoly_poshuk.py (--court) і ukhvaly_stan_sprav.py (звірка суду протоколу з актами судді); у SQL — ltrim(…, '0').
 """
 import re
 
-VERSIIA = '1.0.0'
+VERSIIA = '1.1.0'
 KLIUCH_VERSIIA = 2
 PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u2060\ufeff'
 _PROBILY_RE = re.compile('[' + re.escape(PROBILY) + ']+')
@@ -100,3 +104,9 @@ def superechlyvi_sufiksy(nomery):
     for n in nomery:
         za_k.setdefault(kliuch(n), set()).add(n)
     return {k: sorted(v) for k, v in za_k.items() if len({sufiks(x) for x in v} - {''}) > 1}
+
+
+def kod_sudu(v):
+    """1.1.0: «0115», «115», « 115 » → «115»; «0» і «000» → «0»; порожнє чи None → ''."""
+    v = str(v if v is not None else '').strip()
+    return v.lstrip('0') or ('0' if v else '')
