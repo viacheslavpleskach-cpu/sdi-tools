@@ -758,7 +758,8 @@ def cmd_poshuk(a):
         if not ms:
             continue
         hits += 1
-        print(f'\n== {ddmm(x["day"])} {x["org"]} № {x["decisionNum"]} — {n}\n   {re.sub(r"\s+", " ", x["title"])[:160]}')
+        nazva = re.sub(r'\s+', ' ', x['title'])[:160]    # окремо від f-рядка: зворотна риска у виразі f-рядка — лише з Python 3.12
+        print(f'\n== {ddmm(x["day"])} {x["org"]} № {x["decisionNum"]} — {n}\n   {nazva}')
         for m in ms[:a.max]:
             s = max(0, m.start() - a.context)
             print('   …' + t[s:m.end() + a.context] + '…')
