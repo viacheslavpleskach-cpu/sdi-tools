@@ -489,7 +489,7 @@
    "n": 32,
    "status": "закрито кодом",
    "etap": "4, 5; R3-2…R3-4; 21.12.2026 — перенесення R4 Plus (Н14–Н16)",
-   "versii": "cjeu-cellar c1592af, 2f9afd4 (cjeu.py 1.5.1); codices-indeks 7d0b1b7, 797c95e; espl-hudoc 0e707c6, 0366e04 (hudoc.py 0.10.2); sdi-tools d539cd4, 8636a32 (smysl_poshuk.py 1.2.1); після самоперевірки 21.12.2026 — codices.py 1.7.1, cjeu.py 1.5.2 (замок кешу), hudoc.py 0.10.3",
+   "versii": "cjeu-cellar c1592af, 2f9afd4 (cjeu.py 1.5.1); codices-indeks 7d0b1b7, 797c95e; espl-hudoc 0e707c6, 0366e04 (hudoc.py 0.10.2); sdi-tools d539cd4, 8636a32 (smysl_poshuk.py 1.2.1); після самоперевірки 21–22.12.2026 — codices.py 1.7.2, cjeu.py 1.5.3 (замок кешу; порожній meta.json), hudoc.py 0.10.4 (порожній active)",
    "fail": "cjeu.py — aktyvuvaty(), lok_tsilyi(); codices.py — onovyty(); hudoc.py — aktyvuvaty_indeks(), lok_tsilyi(); smysl_poshuk.py — indeks(), tsilyi(), perevir_meta(), Indeks (похідний кеш за SHA-256)",
    "vkhid": "відсутній хеш; зміна кешованого файла; старий кеш під тим самим тегом; переривання між частинами",
    "ochikuvano": "файл без SHA-256 не береться; змінений файл виявляється; новий комплект — лише після перевірки всіх частин, інакше попередній цілий",
@@ -501,8 +501,8 @@
     "Н6",
     "Н6с"
    ],
-   "testy": "cjeu-cellar Khesh32; codices Khesh32, Stan5, Aktyvatsiia6; AudytRaund3Hudoc, AudytRaund3Smysl; AudytRaund4Hudoc, AudytRaund4Cjeu (3), AudytRaund4Smysl; regression.py test_14–16; tests/test_zamok.py у codices-indeks і cjeu-cellar (по 3; на попередніх версіях не проходить жоден)",
-   "zalyshok": "Самоперевірка (05_kontrolni_zapusky/dodatkovi/samoperevirka/): SIGKILL перед кожною операцією з файлами кешу в чотирьох клієнтах — змішаного комплекту немає, наступний запуск відновлює новий випуск; одночасні оновлення й читання — усі комплекти цілі. Без мережі після обриву codices.py і cjeu.py у частині точок відмовляють (попередній комплект уже замінено) — безперервної доступності не гарантовано. Втрата живлення з несинхронізованим диском не перевірялася.",
+   "testy": "cjeu-cellar Khesh32; codices Khesh32, Stan5, Aktyvatsiia6; AudytRaund3Hudoc, AudytRaund3Smysl; AudytRaund4Hudoc, AudytRaund4Cjeu (3), AudytRaund4Smysl; regression.py test_14–16; tests/test_zamok.py (по 4) і tests/test_kesh.py (6 і 7) у codices-indeks і cjeu-cellar; AudytRaund5HudocKesh (5), AudytRaund4Smysl (4)",
+   "zalyshok": "Самоперевірка (05_kontrolni_zapusky/dodatkovi/samoperevirka/): SIGKILL перед кожною операцією з файлами кешу в чотирьох клієнтах — змішаного комплекту немає, наступний запуск відновлює новий випуск; одночасні оновлення й читання — усі комплекти цілі. Без мережі після обриву codices.py і cjeu.py у частині точок відмовляють (попередній комплект уже замінено) — безперервної доступності не гарантовано. Втрату живлення змодельовано: кожен щойно змінений файл кешу лишається старим, новим, порожнім або обрізаним незалежно від інших (zhyvlennia.py) — змішаного комплекту немає, з мережею комплект відновлюється; до codices.py 1.7.2 і cjeu.py 1.5.3 порожній meta.json валив кожну команду. Не виявляється файл із нульовим вмістом за того самого розміру й часу зміни; fsync скрипти не викликають.",
    "rishennia_r4": "залишити відкритим"
   },
   {
@@ -824,7 +824,7 @@
    "ochikuvano": "вада або код 2; місця рівно 1–20; відкат першого файла",
    "do": "test_17_previous, test_17_short — у пакеті R4 — невдача",
    "pislia": "обидва — OK; test_plus.py — OK",
-   "testy": "sdi-poshuk tests/test_p19_r4.py (9; на 1.2 не проходить жоден); regression.py test_17_*; test_plus.py; P19 на NAS — запуски 50903472025 (indeks-2026-12-20-3) і 50903632241 (indeks-2026-12-21); процес «P19 на релізі» sdi-poshuk (otsinka/p19_reliz.py) — наявний еталон на NAS, dodatkovi/p19/",
+   "testy": "sdi-poshuk tests/test_p19_r4.py (9 перенесених — на 1.2 не проходить жоден; 7 нових — за мутаційною перевіркою); regression.py test_17_*; test_plus.py; P19 на NAS — запуски 50903472025 і 50906031397 (indeks-2026-12-20-3; другий — зі smysl_poshuk.py 1.2.2, код 0) і 50903632241 (indeks-2026-12-21); процес «P19 на релізі» sdi-poshuk (otsinka/p19_reliz.py) — наявний еталон на NAS, dodatkovi/p19/",
    "zalyshok": "Пара файлів не атомарна за аварійного завершення процесу; неповна пара дає код 3."
   },
   {
@@ -898,7 +898,7 @@
    "rishennia_r4": "нова вада (незначна)",
    "etap": "21.12.2026 — перенесення R4 Plus",
    "kontrol": [],
-   "versii": "sdi-tools 8636a32, fdcc4e3 (skily_audyt.py 1.8.2, 1.8.3); у пакеті — 1.12.0",
+   "versii": "sdi-tools 8636a32, fdcc4e3 (skily_audyt.py 1.8.2, 1.8.3); у пакеті — 1.13.0",
    "fail": "skily_audyt.py, skily_audyt.json, шаблон завдання",
    "vkhid": "посилання завдання на файли, яких немає в ZIP",
    "ochikuvano": "dani/vpvs_docx_etalon.csv і testy_audytora.md у пакеті; у протоколі — суфікс .sha256.txt, SHA-256 і коміт еталона",

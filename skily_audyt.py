@@ -41,6 +41,9 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 звіряється з ним точно (pereviryty_zip: зайвий, відсутній, повторний чи змінений файл, небезпечне ім'я — пакет не
 створено, код 2); у протоколі передачі — SHA-256 маніфесту. Звіт знеособлення без обіцянки повного знеособлення
 («потрібна ручна перевірка»; патч аудитора).
+1.13.0 (22.12.2026; аудит практики, «Можливості покращення» пакета раунду 5): коміт кожного репозиторію — у протоколі
+передачі й у переліку версій завдання з позначкою, якщо його немає в origin/main або файли змінено без коміту (пакет
+раунду 5 називав 4697f3b, а після перенесення поверх main цей коміт дістав інший номер).
 1.12.0 (21.12.2026; аудит практики, пакет раунду 5): тема praktyka_r5 (bazova praktyka_r4; вузьке завдання — перенесення
 патчів R4 Plus, виправлення виводу ◊, рішення власника; тести аудитора з Praktyka_R4_plus.zip); рішення останньої
 рецензії в таблиці стану — rishennia_r4 (раніше лише rishennia_r3); statusy_u_zavdanni — у завданні лише названі №, повна
@@ -115,7 +118,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.12.0"
+VERSIIA = "1.13.0"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -879,6 +882,26 @@ def testy_do_pislia(do_zip, K, vykliuchyty):
     return "\n".join(r)
 
 
+def stan_komitu(d):
+    """1.13.0: останній коміт клону d → «<коміт> <дата>»; далі — «НЕ в main», якщо origin/main його не містить, і «є зміни
+    без коміту» (відстежувані файли). Номер коміту поза main після rebase зникне, і аудитор його не знайде."""
+    def git(*a):
+        return subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True, timeout=60)
+    try:
+        k = git("log", "-1", "--format=%h %cs")
+        if k.returncode or pathlib.Path(git("rev-parse", "--show-toplevel").stdout.strip()).resolve() != pathlib.Path(d).resolve():
+            return "не в git"
+        zauv = []
+        m = git("merge-base", "--is-ancestor", "HEAD", "origin/main").returncode
+        if m:
+            zauv.append("НЕ в main" if m == 1 else "origin/main невідомий")
+        if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+            zauv.append("є зміни без коміту")
+        return "; ".join([k.stdout.strip(), *zauv])
+    except (OSError, subprocess.SubprocessError):
+        return "не в git"
+
+
 def dani_v_paketi(P):
     """1.8.3: файли 03_kod/sdi-tools/dani/ у пакеті → {шлях: «SHA-256 · коміт»} для протоколу передачі. Аудитор звіряє
     еталон саме з цим хешем; коміт — останній, що змінював файл у клоні sdi-tools (рецензія R4: SHA еталона в рецензії
@@ -1018,12 +1041,15 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     if pj.is_file() and not any("sdi-tools" in v for v in versii):
         versii.append(f"плагін sdi-tools {json.loads(pj.read_text(encoding='utf-8')).get('version', '?')}")
     kloni_temy = {}
+    komity = {"sdi-tools": stan_komitu(TUT)}
+    if komity["sdi-tools"] != "не в git":
+        versii.append(f"sdi-tools {komity['sdi-tools']}")
     for nazva, opys in t["repo"].items():
         dz = klon(nazva, opys, kloni, robocha, nemaie)
         kloni_temy[nazva] = dz
         if not dz:
             continue
-        kom = zapusk(["git", "-C", str(dz), "log", "-1", "--format=%h %cs"]).stdout.strip()
+        kom = komity[opys["repo"].split("/")[1]] = stan_komitu(dz)
         versii.append(f"{opys['repo'].split('/')[1]} {kom}")
         for f in faily_repo(dz, opys):
             s = dz / f
@@ -1294,6 +1320,10 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
         dani["дані sdi-tools у пакеті (SHA-256 · коміт)"] = et
     if vse_nemaie:
         dani["чого бракує / ненульові запуски"] = len(vse_nemaie)
+    dani["коміти коду в пакеті"] = komity
+    poza = [f"{k} {v}" for k, v in komity.items() if ";" in v]
+    if poza:
+        print("УВАГА: код пакета не з main — номер коміту може змінитися: " + " | ".join(poza))
     prot = protokol_peredachi(arkhiv, dani, t["zaholovok"])
     print(f"  протокол передачі: {prot.name}; SHA-256 архіву — {arkhiv.name}.sha256")
     print(f"ПАКЕТ {tema}: {arkhiv} ({arkhiv.stat().st_size // 1024} КБ, файлів {vsogo}); одним файлом: "

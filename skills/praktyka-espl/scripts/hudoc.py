@@ -31,7 +31,6 @@ HUDOC віддає не більше 10 000 записів на запит — �
 пропозицій); лічильник dubli за причинами, подвійні записи HUDOC, добір зворотним порядком (№ 217).
 0.8.1 (20.12.2026) — povne таблиці в meta.json індексу враховує подвійні записи HUDOC (у випуску 0.8.0 EXEC мав
 nepoiasneno 0, але povne = false); порожній текст перекладу в таблиці позначок — помилка, а не «без номерів».
-=======
 0.9.0 (20.12.2026) — етап 5 аудиту практики, № 32: файл випуску без SHA-256 у meta.json не береться (база — відмова
 всього комплекту, словники — з HUDOC); meta.json збирання має fajly.<файл>.sha256 для кожного файла випуску; розпакована
 база звіряється з SHA-256, записаним під час завантаження, щоразу, коли змінилися її розмір чи час зміни (lokalni.json);
@@ -45,12 +44,14 @@ summary» будь-де в назві (і перед «[Ukrainian Translation]»
 0.10.0 (indeks/hudoc.sqlite, meta.json, lokalni.json, ~/.cache/hudoc/slovnyky.json) — не читаються (стан не
 підтверджено: індекс завантажується знову, ≈62 МБ) і видаляються після першого перемикання. indeks --stan показує
 покоління.
+0.10.4 (22.12.2026) — порожній чи обрізаний покажчик indeks/active (втрата живлення) — як відсутній: раніше без мережі
+кожна команда падала з ValueError (README).
 """
 import contextvars, tempfile
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.10.3"
+VERSIA = "0.10.4"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -432,10 +433,9 @@ def indeks_teka():
         try:
             with open(os.path.join(root, "active"), encoding="ascii") as f:
                 name = f.read().strip()
-            if not POKOLINNIA_RX.fullmatch(name):
-                raise ValueError("некоректний покажчик індексу HUDOC")
-            current = os.path.join(root, name)
-        except FileNotFoundError:
+            # зіпсований покажчик (порожній після втрати живлення) — як відсутній; назву з нього не використовують
+            current = os.path.join(root, name) if POKOLINNIA_RX.fullmatch(name) else root
+        except (FileNotFoundError, UnicodeDecodeError):
             current = root
         if not os.path.isdir(current) or _trymaty(current):
             break
@@ -455,7 +455,7 @@ def rozmir_teky(teka):
 
 
 def pokolinnia(root=None):
-    """Покоління в indeks/: [(назва, повне, час активації або None для незавершеного, розмір у байтах)], новіші — першими."""
+    """Покоління в indeks/: [(назва, шлях, час активації або None для незавершеного, розмір у байтах)], новіші — першими."""
     root = root or korin_indeksu()
     rez = []
     try:

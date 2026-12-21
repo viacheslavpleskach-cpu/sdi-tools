@@ -480,6 +480,30 @@ class TestRaund4(unittest.TestCase):
             self.assertIn("vpvs_docx_etalon.csv", txt)
             self.assertEqual(S.dani_v_paketi(pathlib.Path(t) / "nema"), {})
 
+    def test_stan_komitu(self):
+        # 1.13.0: коміт поза main і зміни без коміту — видно; пакет раунду 5 практики називав коміт, якого після rebase немає
+        import subprocess
+        with tempfile.TemporaryDirectory() as t:
+            def git(d, *a):
+                subprocess.run(["git", "-C", str(d), "-c", "user.name=a", "-c", "user.email=a@a", *a], check=True, capture_output=True)
+            t = pathlib.Path(t)
+            dzh, kl = t / "dzh", t / "kl"
+            dzh.mkdir()
+            self.assertEqual(S.stan_komitu(dzh), "не в git")
+            git(dzh, "init", "-b", "main")
+            (dzh / "f").write_text("1")
+            git(dzh, "add", "f")
+            git(dzh, "commit", "-m", "1")
+            self.assertRegex(S.stan_komitu(dzh), r"^[0-9a-f]{7,} \d{4}-\d\d-\d\d; origin/main невідомий$")
+            git(t, "clone", str(dzh), str(kl))
+            self.assertRegex(S.stan_komitu(kl), r"^[0-9a-f]{7,} \d{4}-\d\d-\d\d$")
+            (kl / "f").write_text("2")
+            self.assertTrue(S.stan_komitu(kl).endswith("; є зміни без коміту"))
+            git(kl, "commit", "-am", "2")
+            self.assertTrue(S.stan_komitu(kl).endswith("; НЕ в main"))
+            (kl / "p").mkdir()
+            self.assertEqual(S.stan_komitu(kl / "p"), "не в git")
+
     def test_ochikuvani_vidminnosti(self):
         # 1.8.1 (реєстр пропозицій № 249): відома за задумом невдача тесту аудитора — не нестача пакета й не код 1;
         # нова невдача іншого тесту і «очікувана» відмінність, що зникла, — видно в «чого бракує»

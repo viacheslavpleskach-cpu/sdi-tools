@@ -1453,6 +1453,207 @@ class AudytRaund4Hudoc(_R4):
             self.assertEqual(hudoc.prybraty_pokolinnia(str(self.t), zalyshyty_poperednikh=0, tykho=True), (0, 0, []))
         self.assertEqual(sorted(p.name for p in self.t.glob("gen-*")), ["gen-a", "gen-b", "gen-c"])
 
+    def test_zipsovanyi_pokazhchyk(self):
+        """Втрата живлення могла лишити indeks/active порожнім (на hudoc.py 0.10.3 без мережі — ValueError у кожній команді):
+        зіпсований покажчик — як відсутній, теку з нього не беруть."""
+        from unittest.mock import patch
+        (self.t / "gen-a").mkdir()
+        (self.t / "gen-a" / "meta.json").write_text("{}")
+        for vmist in (b"", bytes(9), b"../x", "ген".encode(), b"gen-a"):
+            with self.subTest(vmist=vmist), patch.object(hudoc, "korin_indeksu", lambda: str(self.t)):
+                (self.t / "active").write_bytes(vmist)
+                znak = hudoc._pokolinnia.set(None)
+                self.addCleanup(hudoc._pokolinnia.reset, znak)
+                self.assertEqual(hudoc.indeks_teka(), str(self.t / "gen-a") if vmist == b"gen-a" else str(self.t))
+        for f in hudoc._zamky.values():
+            f.close()
+        hudoc._zamky.clear()
+
+
+class AudytRaund5HudocKesh(_R4):
+    """Мутаційна перевірка перед раундом 5 (22.12.2026), hudoc.py: коли індекс звертається до мережі, відмова від
+    непридатного випуску, порядок очищення — місця, де вади в коді не помічав жоден тест. Без мережі."""
+
+    def setUp(self):
+        from unittest.mock import patch
+        super().setUp()
+        for x in (patch.object(hudoc, "korin_indeksu", lambda: str(self.t / "indeks")),):
+            x.start()
+            self.addCleanup(x.stop)
+        znak = hudoc._pokolinnia.set(None)
+        self.addCleanup(hudoc._pokolinnia.reset, znak)
+        self.addCleanup(self._kinets)
+        self.zapyty = []
+
+    def _kinets(self):
+        for f in hudoc._zamky.values():
+            f.close()
+        hudoc._zamky.clear()
+
+    @staticmethod
+    def vypusk(mitka, baza=None):
+        import gzip, hashlib, json, sqlite3, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            c = sqlite3.connect(t + "/x")
+            c.execute("CREATE TABLE echr(itemid TEXT)")
+            c.execute("INSERT INTO echr VALUES (?)", (mitka,))
+            c.commit()
+            c.close()
+            with open(t + "/x", "rb") as f:
+                b = gzip.compress(baza if baza is not None else f.read())
+        sl = json.dumps({"mitka": mitka}).encode()
+        sha = lambda x: hashlib.sha256(x).hexdigest()  # noqa: E731
+        return {"hudoc.sqlite.gz": b, "slovnyky.json": sl, "meta.json": json.dumps(
+            {"zibrano": mitka, "sha256_gz": sha(b), "fajly": {"slovnyky.json": {"sha256": sha(sl)}}}).encode()}
+
+    def onovyty(self, fajly, **kw):
+        """→ (шлях бази, None або текст зупинки; журнал); новий «процес» — без закріплених поколінь."""
+        import contextlib, io
+        from unittest.mock import patch
+        self._kinets()
+        self.zapyty = []
+
+        def urlopen(req, timeout=None):
+            n = req.full_url.rsplit("/", 1)[1]
+            self.zapyty.append(n)
+            if fajly is None or n not in fajly:
+                raise OSError("немає мережі")
+            return contextlib.closing(io.BytesIO(fajly[n]))
+        with patch.object(hudoc.urllib.request, "urlopen", urlopen), contextlib.redirect_stderr(io.StringIO()) as e, \
+                contextlib.redirect_stdout(io.StringIO()) as o:
+            try:
+                r = hudoc.onovyty_indeks(**kw)
+            except SystemExit as x:
+                r = f"зупинка: {x}"
+        return r, e.getvalue() + o.getvalue()
+
+    def mitky(self):
+        import json, sqlite3
+        c = sqlite3.connect(hudoc.indeks_db())
+        try:
+            return c.execute("SELECT itemid FROM echr").fetchone()[0], hudoc.indeks_meta()["zibrano"], hudoc.slovnyky()["mitka"]
+        finally:
+            c.close()
+
+    def zstaryty(self):
+        import time
+        chas = time.time() - 7 * 3600
+        os.utime(self.t / "indeks" / ".perevireno", (chas, chas))
+
+    def test_koly_zvertatysia_do_merezhi(self):
+        v1, v2 = self.vypusk("v1"), self.vypusk("v2")
+        self.onovyty(v1)
+        self.assertEqual(self.zapyty, ["meta.json", "hudoc.sqlite.gz", "slovnyky.json"])
+        self.assertEqual((self.onovyty(v2)[0], self.zapyty, self.mitky()), (hudoc.indeks_db(), [], ("v1",) * 3))
+        self.zstaryty()
+        self.assertTrue(self.onovyty(v1)[0])                    # випуск той самий — лише meta.json, і це запам'ятано
+        self.assertEqual(self.zapyty, ["meta.json"])
+        self.onovyty(v1)
+        self.assertEqual(self.zapyty, [])
+        self.onovyty(v1, prymusovo=True)
+        self.assertEqual(len(self.zapyty), 3)
+        self.zstaryty()
+        self.assertTrue(self.onovyty(v2)[0])
+        self.assertEqual(self.mitky(), ("v2",) * 3)
+
+    def test_neprydatnyi_vypusk(self):
+        import json, shutil
+        v1, v2 = self.vypusk("v1"), self.vypusk("v2")
+        sl_ne_slovnyk = {**v2, "slovnyky.json": b"[]"}
+        m = json.loads(v2["meta.json"])
+        import hashlib
+        m["fajly"]["slovnyky.json"]["sha256"] = hashlib.sha256(b"[]").hexdigest()
+        sl_ne_slovnyk["meta.json"] = json.dumps(m).encode()
+        for nazva, zlyi in (("інший вміст бази", {**v2, "hudoc.sqlite.gz": v1["hudoc.sqlite.gz"]}),
+                            ("база без таблиці", self.vypusk("v2", baza=b"")),
+                            ("інші словники", {**v2, "slovnyky.json": v1["slovnyky.json"]}), ("словники — не словник", sl_ne_slovnyk),
+                            ("без SHA-256", {**v2, "meta.json": b'{"zibrano": "v2"}'}),
+                            ("без бази", {k: v for k, v in v2.items() if k != "hudoc.sqlite.gz"}),
+                            ("без словників", {k: v for k, v in v2.items() if k != "slovnyky.json"})):
+            with self.subTest(nazva):
+                shutil.rmtree(self.t / "indeks", ignore_errors=True)
+                r, _ = self.onovyty(zlyi)
+                self.assertIn("зупинка", str(r))
+                self.assertIsNone(self.onovyty(zlyi, tykho=True)[0])
+                self.onovyty(v1)
+                r, log = self.onovyty(zlyi, prymusovo=True)
+                self.assertTrue(r and "зупинка" not in r, r)
+                self.assertIn("не активовано", log)
+                self.assertEqual(self.mitky(), ("v1",) * 3)
+                self.assertEqual([p.name for p in (self.t / "indeks").iterdir() if not p.name.startswith("gen-")
+                                  and p.name not in ("active", ".perevireno")], [])
+                gen, = (self.t / "indeks").glob("gen-*")
+                self.assertEqual(sorted(p.name for p in gen.iterdir()),
+                                 [".zamok", "hudoc.sqlite", "lokalni.json", "meta.json", "slovnyky.json"])
+
+    def test_lok_tsilyi_kozhna_umova(self):
+        self.onovyty(self.vypusk("v1"))
+        from unittest.mock import patch
+        sha = hudoc.indeks_meta()["sha256_gz"]
+        db = hudoc.indeks_db()
+        os.utime(db, (1, 1))
+        with patch.object(hudoc, "sha_failu", wraps=hudoc.sha_failu) as s:
+            self.assertEqual([hudoc.lok_tsilyi("hudoc.sqlite", sha) for _ in range(2)], [True, True])
+        self.assertEqual(s.call_count, 1)
+        self.assertTrue(hudoc.lok_tsilyi("hudoc.sqlite"))
+        self.assertFalse(hudoc.lok_tsilyi("hudoc.sqlite", "0" * 64))
+        self.assertFalse(hudoc.lok_tsilyi("nema"))
+        st = hudoc.lok_stan()
+        for z in ({}, "рядок", {k: v for k, v in st["hudoc.sqlite"].items() if k != "sha256"}):
+            hudoc.zapysaty_stan({**st, "hudoc.sqlite": z})
+            self.assertFalse(hudoc.lok_tsilyi("hudoc.sqlite", sha))
+
+    def _gen(self, nazva, chas, meta=True):
+        p = self.t / "indeks" / nazva
+        p.mkdir(parents=True)
+        (p / "x").write_bytes(b"1234567")
+        if meta:
+            (p / "meta.json").write_text("{}")
+            os.utime(p / "meta.json", (chas, chas))
+        os.utime(p, (chas, chas))
+
+    def _teky(self):
+        return sorted(p.name for p in (self.t / "indeks").iterdir() if p.is_dir())
+
+    def test_pokolinnia_ta_ochyshchennia(self):
+        """Лишаються активне (навіть найстаріше) й одне найновіше з решти; незавершене — лише молодше за добу; чужа тека й
+        файл — не чіпаються; повернуто кількість і обсяг."""
+        import time
+        teper = time.time()
+        for n, c in (("gen-aaaaaaaa", 1000), ("gen-bbbbbbbb", 2000), ("gen-cccccccc", 3000), ("gen-dddddddd", 4000)):
+            self._gen(n, c)
+        self._gen("novyi-eeeeeeee", teper, meta=False)
+        self._gen("novyi-ffffffff", teper - 90000, meta=False)
+        self._gen("chuzha", 1, meta=True)
+        k = str(self.t / "indeks")
+        self.assertEqual([(x[0], x[2] is None) for x in hudoc.pokolinnia(k)][:4], [(f"gen-{b * 8}", False) for b in "dcba"])
+        self.assertEqual({x[0] for x in hudoc.pokolinnia(k)[4:]}, {"novyi-eeeeeeee", "novyi-ffffffff"})
+        self.assertEqual(hudoc.prybraty_pokolinnia(k, tykho=True), (0, 0, []))        # без покажчика — нічого
+        (self.t / "indeks" / "active").write_text("gen-zzzzzzzz")
+        self.assertEqual(hudoc.prybraty_pokolinnia(k, tykho=True), (0, 0, []))        # активного немає — нічого
+        self.assertEqual(len(self._teky()), 7)
+        (self.t / "indeks" / "active").write_text("gen-aaaaaaaa")
+        vydaleno, zvilneno, zaniati = hudoc.prybraty_pokolinnia(k, tykho=True)
+        self.assertEqual(self._teky(), ["chuzha", "gen-aaaaaaaa", "gen-dddddddd", "novyi-eeeeeeee"])
+        self.assertEqual((vydaleno, zvilneno, zaniati), (3, 7 * 3 + 2 * 2, []))
+
+    def test_chytach_zakriplenyi(self):
+        """Після onovyty_indeks читач тримає замок свого покоління; зникле покоління не закріплюється."""
+        self.onovyty(self.vypusk("v1"))
+        teka = hudoc.indeks_teka()
+        self.assertIn(teka, hudoc._zamky)
+        self.assertIsNone(hudoc._zamok(teka, vykliuchnyi=True, cekaty=False))
+        druhyi = hudoc._zamok(teka, cekaty=False)               # замок спільний: інший читач не чекає
+        self.assertIsNotNone(druhyi)
+        druhyi.close()
+        self.assertTrue(self.onovyty(None, prymusovo=True)[0])
+        self.assertIn(teka, hudoc._zamky)
+        self.assertTrue(hudoc._trymaty(teka))
+        self.assertFalse(hudoc._trymaty(str(self.t / "nema")))
+        (self.t / "porozhnia").mkdir()
+        self.assertFalse(hudoc._trymaty(str(self.t / "porozhnia")))
+        self.assertNotIn(str(self.t / "porozhnia"), hudoc._zamky)
+
 
 class AudytRaund4Cjeu(_R4):
     """Рецензія раунду 4, Н16 (cjeu.py 1.5.1): локальний файл зі станом до 1.5.0 (лише SHA архіву) і файл без очікуваного
@@ -1557,6 +1758,77 @@ class AudytRaund4Smysl(_R4):
         self._prybraty(k)
         self.assertFalse(pk.parent.exists(), "після завершення читача похідні дані не прибрано")
 
+    # --- мутаційна перевірка перед раундом 5: місця, де вада в коді не помічалася жодним тестом
+    def _aktyvuvaty(self, g):
+        d, meta, log = kontrol._smysl_vyklyk(self.m, g, self.t / "k")
+        self._kinets_procesu()
+        return d, meta, log
+
+    def test_vidmova_vid_nepryidatnoho_relizu(self):
+        """Реліз з іншим тегом у meta.json, без файла, з обривом чи з іншим вмістом файла — не активується: перший запуск —
+        зупинка, за наявного комплекту — попередній цілий."""
+        import json, shutil
+        kontrol._smysl_reliz(self.m, self.t / "dobryi", teg="indeks-1")
+        for vada in ("teg", "bez_meta", "bez_failu", "obryv", "inshyi_vmist"):
+            for ye_poperednii in (False, True):
+                with self.subTest(vada=vada, ye_poperednii=ye_poperednii):
+                    shutil.rmtree(self.t / "k", ignore_errors=True)
+                    shutil.rmtree(self.t / "zlyi", ignore_errors=True)
+                    g = kontrol._GhRelizy({"indeks-1": str(self.t / "dobryi"), "indeks-2": str(self.t / "zlyi")}, "indeks-1")
+                    if ye_poperednii:
+                        self.assertTrue(self._aktyvuvaty(g)[0])
+                    kontrol._smysl_reliz(self.m, self.t / "zlyi", teg="indeks-2", teksty=kontrol.SMYSL_TEKSTY[:3])
+                    g.latest, npy = "indeks-2", self.t / "zlyi" / "vektory_bge_m3.npy"
+                    if vada == "teg":
+                        m = json.loads((self.t / "zlyi" / "meta.json").read_text(encoding="utf-8"))
+                        (self.t / "zlyi" / "meta.json").write_text(json.dumps({**m, "teg": "indeks-3"}), encoding="utf-8")
+                    elif vada == "bez_meta":
+                        (self.t / "zlyi" / "meta.json").unlink()
+                    elif vada == "bez_failu":
+                        npy.unlink()
+                    elif vada == "obryv":
+                        g.fail = {npy.name}
+                    else:
+                        npy.write_bytes(npy.read_bytes()[:-1] + b"!")
+                    d, meta, log = self._aktyvuvaty(g)
+                    if ye_poperednii:
+                        self.assertEqual(meta["teg"], "indeks-1", log)
+                        self.assertTrue(kontrol._sha_teky(d, meta))
+                        self.assertIn("не активовано", log)
+                    else:
+                        self.assertIsNone(d, log)
+                        self.assertIn("SystemExit: Індекс indeks-2 не завантажено", log)
+                    self.assertEqual(len(list((self.t / "k").glob("gen-*"))), int(ye_poperednii))
+
+    def test_chytach_zakriplenyi_pislia_kozhnoho_shliakhu(self):
+        """indeks() тримає замок теки, яку повернув, — після завантаження, повторного запуску й роботи з попереднім."""
+        kontrol._smysl_reliz(self.m, self.t / "r", teg="indeks-1")
+        g = kontrol._GhRelizy({"indeks-1": str(self.t / "r")}, "indeks-1")
+        for nazva in ("завантаження", "повторно", "без мережі"):
+            with self.subTest(nazva):
+                if nazva == "без мережі":
+                    g.gh = lambda *a: (_ for _ in ()).throw(RuntimeError("немає мережі"))
+                d, _, log = kontrol._smysl_vyklyk(self.m, g, self.t / "k")
+                self.assertIn(os.path.abspath(d), self.m._zamky, log)
+                self._kinets_procesu()
+
+    def test_porivniaty_pola_i_typy(self):
+        """--porivniaty: зникле поле, інший тип, інша кількість, нечисловий бал чи файл без даних — розбіжність."""
+        import json
+        dobre = {"vidtvoriuvanist": {"n": 2, "x": None}, "rezultaty": [{"nomer": "1", "bal_vektora": 0.5}]}
+
+        def zi(**z):
+            return {**json.loads(json.dumps(dobre)), **z}
+        for inshe in (zi(vidtvoriuvanist={"n": 2}), zi(vidtvoriuvanist={"n": "2", "x": None}), zi(rezultaty=[]),
+                      zi(rezultaty=[{"nomer": "1", "bal_vektora": float("nan")}]), zi(rezultaty=None), zi(vidtvoriuvanist=None), []):
+            for a, b in ((dobre, inshe), (inshe, dobre)):
+                with self.subTest(a=a, b=b):
+                    (self.t / "a").write_text(json.dumps(a), encoding="utf-8")
+                    (self.t / "b").write_text(json.dumps(b), encoding="utf-8")
+                    self.assertTrue(self.m.porivniaty(str(self.t / "a"), str(self.t / "b")))
+        (self.t / "b").write_text(json.dumps(dobre), encoding="utf-8")
+        self.assertEqual(self.m.porivniaty(str(self.t / "b"), str(self.t / "b")), [])
+
 
 class AudytRaund4(_R4):
     """Рецензія раунду 4 аудиту практики і додаток R4 Plus (21.12.2026): Н18 (vpvs_docx_zvirka.py 1.1.0), Н19
@@ -1572,7 +1844,7 @@ class AudytRaund4(_R4):
         cmd = ["check", "--teka", str(self.t), "--reg-vpvs", str(self.t / "reg"), "--etalon", str(self.t / "ref"), *dod]
         with patch.object(sys, "argv", cmd), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
-            return v.main()
+            return v.main() or 0        # sys.exit(None) — теж код 0
 
     def korpus(self):
         import pathlib
@@ -1593,6 +1865,59 @@ class AudytRaund4(_R4):
         (self.t / "b.docx").write_bytes(b"bad")
         self.assertTrue(self.zvirka("--zapysaty"))
         self.assertEqual((self.t / "ref").read_bytes(), bulo)
+
+    def test_N18_kozhen_stan_nazvano(self):
+        """Мутаційна перевірка перед раундом 5: код 1 і назва стану — для кожного з чотирьох станів окремо."""
+        import csv, hashlib, subprocess
+        self.korpus()
+        (self.t / "ref").replace(self.t / "ref0")
+        with open(self.t / "ref0", encoding="utf-8") as f:
+            riadky = list(csv.DictReader(f))
+
+        def zapusk(zmina=lambda r: r, *dod):
+            with open(self.t / "ref", "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, riadky[0].keys())
+                w.writeheader()
+                w.writerows(x for x in (zmina(dict(r)) for r in riadky) if x)
+            k = subprocess.run([sys.executable, "-I", os.path.join(KORIN, "vpvs_docx_zvirka.py"), "--reg-vpvs", str(self.t / "reg"),
+                                "--teka", str(self.t), "--etalon", str(self.t / "ref"), *dod], capture_output=True, text=True,
+                               env={**os.environ, "https_proxy": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9"})
+            return k.returncode, k.stdout + k.stderr
+        a = lambda **z: lambda r: {**r, **z} if r["id"] == "a" else r   # noqa: E731
+        self.assertEqual(zapusk()[0], 0)
+        for zmina, ryadok in ((lambda r: r if r["id"] != "a" else None, "без еталона: a"),
+                              (a(sha256_docx="0" * 64), "змінено на Диску (не звірено): a"),
+                              (a(sha256_tekstu="0" * 64), "інший текст за тієї самої кількості слів"),
+                              (a(slova="999"), "slova: 999 →"),
+                              (a(nomery_punktiv="77"), "пункти зникли: ['77']")):
+            with self.subTest(ryadok=ryadok):
+                kod, t = zapusk(zmina)
+                self.assertEqual(kod, 1, t)
+                self.assertIn(ryadok, t)
+        docx = (self.t / "a.docx").read_bytes()
+        (self.t / "a.docx").write_bytes(b"bad")
+        kod, t = zapusk(a(sha256_docx=hashlib.sha256(b"bad").hexdigest()))
+        self.assertEqual((kod, "помилка розбору" in t), (1, True), t)
+        (self.t / "a.docx").unlink()
+        kod, t = zapusk()
+        self.assertEqual((kod, "недоступні: a" in t), (1, True), t)
+        self.assertEqual(zapusk(lambda r: r, "--zapysaty")[0], 1)
+        (self.t / "a.docx").write_bytes(docx)
+        (self.t / "ref").unlink()
+
+    def test_N18_kody_nepovnoho_vkhodu(self):
+        """Порожній реєстр, немає еталона — 2; повторний id, вилучений з реєстру акт за --zapysaty — 1, еталон той самий."""
+        self.korpus()
+        bulo, dobryi = (self.t / "ref").read_bytes(), (self.t / "reg").read_text()
+        for reg, dod, kod in (("id,title\n", (), 2), ("id,title\na,a.pdf\n,b.docx\n", (), 2), (dobryi + "a,a.docx\n", (), 1),
+                              ("id,title\na,a.docx\n", ("--zapysaty",), 1)):
+            with self.subTest(reg=reg):
+                (self.t / "reg").write_text(reg)
+                self.assertEqual(self.zvirka(*dod), kod)
+                self.assertEqual((self.t / "ref").read_bytes(), bulo)
+        (self.t / "reg").write_text(dobryi)
+        (self.t / "ref").unlink()
+        self.assertEqual(self.zvirka(), 2)
 
     # --- Н19
     def test_N19_vtrata_ostannoho_abzatsu(self):
@@ -1692,6 +2017,33 @@ class AudytRaund4(_R4):
         _, t = self.poshuk([[("4. Справа 990SCGC раніше.", False)],
                             [("5. Таким чином, справа № 990", False), ("SCGC", True), ("/7/24 і далі", False)]], "SCGC")
         self.assertIn("п. 5: Таким чином, справа № 990◊SCGC/7/24", t)
+
+    def test_variants_povnota(self):
+        """Мутаційна перевірка: друге значення variants() — «перебір неповний»: лише понад 6 меж або коли розмітка не
+        відповідає абзацу; понад 6 меж пробуються два крайні написання."""
+        import re as _re
+        m = zavantazhyty("praktyka_poshuk_r4v", "praktyka_poshuk.py")
+        S, J = m.SPACE, m.JOIN
+        self.assertEqual(m.variants(_re.compile("немає"), "а", None), (False, False))
+        self.assertEqual(m.variants(_re.compile("аб"), "а б", "а" + S + "б"), (True, False))
+        self.assertEqual(m.variants(_re.compile("в"), "а б", "а" + S + "б"), (False, False))
+        for n, nepovnyi in ((6, False), (7, True)):
+            raw, text = J.join("а" * (n + 1)), "а" * (n + 1)
+            self.assertEqual(m.variants(_re.compile("^" + " ".join(text) + "$"), text, raw), (True, nepovnyi))
+            self.assertEqual(m.variants(_re.compile("б"), text, raw), (False, nepovnyi))
+        self.assertEqual(m.variants(_re.compile("а"), "а", "інше"), (True, True))
+        self.assertEqual(m.variants(_re.compile("б"), "а", "інше"), (False, True))
+        self.assertEqual(m.poznachyty("інше", "а"), ("а", False))
+
+    def test_convert_zipsovanyi_xml(self):
+        import zipfile
+        m = zavantazhyty("praktyka_poshuk_r4x", "praktyka_poshuk.py")
+        for xml in ("<w:document><w:body>", '<w:document xmlns:w="urn:w"><w:body>', "не xml"):
+            with self.subTest(xml=xml):
+                with zipfile.ZipFile(self.t / "x.docx", "w") as z:
+                    z.writestr("word/document.xml", xml)
+                with self.assertRaisesRegex(ValueError, "некоректний XML"):
+                    m.convert(str(self.t / "x.docx"))
 
     @unittest.expectedFailure
     def test_N20_convert_napysannia(self):
