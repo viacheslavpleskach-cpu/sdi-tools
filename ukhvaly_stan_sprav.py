@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Аналіз руху справ судді за всіма документами ЄДРСР (рішення + ухвали).
 
-Автор: В'ячеслав Плескач. Версія 1.6.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 50–52, патч аудитора): ручні звірки — окремими
+Автор: В'ячеслав Плескач. Версія 1.6.1 (21.12.2026; аудит ЄДРСР, контроль R4, № 60, патч аудитора): виняток 1.6.0 для
+послідовних самовідводів міг сховати звірене повернення справи цьому судді (повернення шукалося лише серед незвірених
+рядків, порожній доповідач проходив). Тепер кожен протокол після акта перевіряється на повернення й суперечності:
+підстава передачі — перший звірений розподіл; пізніший розподіл без звірки допускається лише в тому самому провадженні,
+з відомим доповідачем з повними ініціалами, що не є цим суддею, і без інших зауважень; повернення, порожній доповідач
+(зокрема протокол «неможливості розподілу»), інше провадження, різні доповідачі одного дня — «не встановлено»; новий
+розподіл після повернення — ручна звірка. На реальному зрізі (Вовк С. В., 935 справ) змінилася одна справа: «передана» →
+«не встановлено» через пізніший протокол неможливості розподілу без доповідача.
+Версія 1.6.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 50–52, патч аудитора): ручні звірки — окремими
 копіями --zvirka поверх повного --protokoly (усі хвилі того самого зрізу; кожна звірка накладається лише за однозначним
 збігом усіх полів протоколу; змінений, відсутній чи неоднозначний рядок і різні zvireno_doc_id одного протоколу — зупинка);
 файл кандидатів як --protokoly — зупинка (№ 50: повтор лише з кандидатами повертав уже передану справу до незавершених);
@@ -384,35 +392,25 @@ def run_cases(argv):
                     continue
                 candidates.append((day, record['reporting_judge'].strip(), record.get('protocol_type', '').strip(),
                                    record['proc_number']))
-            if candidates and not uncertain:
-                latest = max(row[0] for row in candidates)
-                final = {row for row in candidates if row[0] == latest}
-                if len(final) != 1 or len({row[3] for row in candidates}) != 1:
-                    uncertain = True
-                else:
-                    row = final.pop()
-                    if not toi_samyi_suddia(row[1], judge):
-                        if all(len(kliuch_suddi(n)[1]) >= 2 for n in (judge, row[1])):
-                            pidtv = row
-                        else:
-                            uncertain = True
-                    else:
-                        uncertain = True  # повернення потребує перевірки актуального стану
-            elif candidates:
-                # 1.6.0 (перевірка рецензії R4 на реальних даних): у суді з послідовними самовідводами після передачі
-                # іншому судді йдуть нові повторні розподіли — їх не звірити з актом ЦЬОГО судді, тож «передана» не
-                # ставала досяжною навіть після ручної звірки. Звірений протокол підтверджує передачу, якщо він перший
-                # після акта судді, усі звірені — одного провадження, а пізніші незвірені протоколи справу йому не
-                # повертають (доповідач — інша особа з повними ініціалами); пізніший протокол без дати — сумнів.
-                pershyi = min(candidates, key=lambda row: row[0])
-                rani = [x for x in u_vikni if x[2] and (pd.isna(x[0]) or x[0] <= pershyi[0])]
-                piznishi = [str(x[1].get('reporting_judge', '') or '').strip()
-                            for x in u_vikni if x[2] and pd.notna(x[0]) and x[0] > pershyi[0]]
-                povernennia = [n for n in piznishi if n and (toi_samyi_suddia(n, judge) or len(kliuch_suddi(n)[1]) < 2)]
-                if (not rani and not povernennia and len({row[3] for row in candidates}) == 1
-                        and not toi_samyi_suddia(pershyi[1], judge)
-                        and all(len(kliuch_suddi(n)[1]) >= 2 for n in (judge, pershyi[1]))):
-                    pidtv = pershyi
+            if candidates:
+                # № 60. У всій послідовності допускаємо лише одну причину сумніву —
+                # відсутню звірку пізнішого розподілу у тому самому провадженні між іншими суддями.
+                first = min(candidates, key=lambda row: row[0])
+                by_day = {}
+                uncertain = len(kliuch_suddi(judge)[1]) < 2
+                for day, record, reasons in u_vikni:
+                    name = str(record.get('reporting_judge') or '').strip()
+                    if (pd.isna(day) or (reasons and (reasons != [BEZ_ZVIRKY] or day <= first[0]))
+                            or record.get('proc_number') != first[3]
+                            or len(kliuch_suddi(name)[1]) < 2 or toi_samyi_suddia(name, judge)):
+                        uncertain = True
+                        break
+                    identity = (kliuch_suddi(name), record.get('protocol_type', '').strip())
+                    if by_day.setdefault(day, identity) != identity:
+                        uncertain = True
+                        break
+                if not uncertain:
+                    pidtv = first
         if uncertain and pidtv is None:     # 1.5.0: кандидати на ручну звірку — окремим файлом
             akty = ' '.join(g[g.d == lastdoc].doc_id)
             for day, record, prychyny in u_vikni:
