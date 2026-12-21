@@ -41,6 +41,10 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 звіряється з ним точно (pereviryty_zip: зайвий, відсутній, повторний чи змінений файл, небезпечне ім'я — пакет не
 створено, код 2); у протоколі передачі — SHA-256 маніфесту. Звіт знеособлення без обіцянки повного знеособлення
 («потрібна ручна перевірка»; патч аудитора).
+1.10.0 (21.12.2026; незалежний аудит ЄДРСР, рецензія раунду 3, черга Г — пакет R4, № 46): тема edrsr_r4 (bazova
+edrsr_r3; edrsr_vybirka.py, test_skily_audyt.py, test_audyt_spilne.py — зразки секретів у них збираються під час запуску,
+тож перевірка секретів пакета їх пропускає; edrsr-indeks — з клону разом із perevirka.yml, .github/*.py і CHANGELOG.md);
+матриця отримує й клон edrsr-indeks (--indeks в audyt_matrytsia.py 1.3.0: тести-скрипти процесів, № 49).
 1.8.3 (21.12.2026; «Можливості покращення» R4): у протоколі передачі — SHA-256 і коміт кожного файла
 03_kod/sdi-tools/dani/ пакета (dani_v_paketi); у шаблоні praktyka_r4 — zapusky.json позначено «лише з контрольними запусками».
 1.8.2 (21.12.2026; рецензія раунду 4 аудиту практики, Н22): testy_audytora.md записується в пакет (на нього посилається
@@ -102,7 +106,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.9.0"
+VERSIIA = "1.10.0"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -601,8 +605,9 @@ def testy_paketa(skrypt, arkhiv_zip, K, nenul, vykliuchyty=None):
     return (K / "testy_paketa.md").read_text(encoding="utf-8").strip()
 
 
-def matrytsia_paketa(skrypt, edrsr, sdi, K, nenul):
-    """Матриця «до / після» (audyt_matrytsia.py; 1.7) → Markdown; проблеми — у nenul. Клони — повні, з історією."""
+def matrytsia_paketa(skrypt, edrsr, sdi, K, nenul, indeks=None):
+    """Матриця «до / після» (audyt_matrytsia.py; 1.7) → Markdown; проблеми — у nenul. Клони — повні, з історією.
+    1.10.0: indeks — клон edrsr-indeks (тести-скрипти процесів); без історії — не передається, з попередженням."""
     for nazva, d in (("edrsr-tool", edrsr), ("sdi-tools", sdi)):
         if not d or not (pathlib.Path(d) / ".git").exists():
             nenul.append(f"матриця «до / після»: немає клону {nazva} з git")
@@ -610,7 +615,13 @@ def matrytsia_paketa(skrypt, edrsr, sdi, K, nenul):
         if zapusk(["git", "-C", str(d), "rev-parse", "--is-shallow-repository"]).stdout.strip() == "true":
             nenul.append(f"матриця «до / після»: клон {nazva} без повної історії — коміти «до» недоступні")
             return f"- матрицю не сформовано: клон {nazva} без історії"
-    r = zapusk([sys.executable, "-I", str(skrypt), "--edrsr", str(edrsr), "--sdi", str(sdi), "--out", str(K / "matrytsia")],
+    dod = []
+    if indeks and (pathlib.Path(indeks) / ".git").exists():
+        if zapusk(["git", "-C", str(indeks), "rev-parse", "--is-shallow-repository"]).stdout.strip() == "true":
+            nenul.append("матриця «до / після»: клон edrsr-indeks без повної історії — тести процесів без «до»")
+        else:
+            dod = ["--indeks", str(indeks)]
+    r = zapusk([sys.executable, "-I", str(skrypt), "--edrsr", str(edrsr), "--sdi", str(sdi), *dod, "--out", str(K / "matrytsia")],
                cwd=str(K), timeout=3600)
     md = K / "matrytsia.md"
     if r.returncode or not md.is_file():
@@ -1094,7 +1105,8 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
     # 4в. матриця «до / після» (1.7)
     matr_md = ""
     if t.get("matrytsia"):
-        matr_md = matrytsia_paketa(TUT / "audyt_matrytsia.py", kloni_temy.get("edrsr-tool"), TUT, K, nenul)
+        matr_md = matrytsia_paketa(TUT / "audyt_matrytsia.py", kloni_temy.get("edrsr-tool"), TUT, K, nenul,
+                                   kloni_temy.get("edrsr-indeks"))
     # 4г. звірка копій скриптів і тести аудитора до / після (1.8)
     zvirka_md = ""
     if t.get("zvirka_kopii"):
@@ -1262,7 +1274,7 @@ def main():
     ap = argparse.ArgumentParser(description="Пакет для зовнішнього аудиту скілів СДІ (sdi-tools skily_audyt.py " + VERSIIA + ")")
     sp = ap.add_subparsers(dest="komanda", required=True)
     z = sp.add_parser("zibraty", help="скласти пакет")
-    z.add_argument("--tema", required=True, help="тема зі skily_audyt.json (edrsr, edrsr_r3, praktyka, praktyka_r3, praktyka_r4) або vsi")
+    z.add_argument("--tema", required=True, help="тема зі skily_audyt.json (edrsr, edrsr_r3, edrsr_r4, praktyka, praktyka_r3, praktyka_r4) або vsi")
     z.add_argument("--out", required=True, help="тека результату (пакети, zip, версії одним файлом)")
     z.add_argument("--kloni", help="теки з готовими клонами через «:» (назва теки = назва репозиторію)")
     z.add_argument("--dokumenty", default="/mnt/project", help="тека документів проєкту (claude_*.md), типово /mnt/project")

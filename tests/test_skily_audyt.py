@@ -22,7 +22,7 @@ class TestKonfig(unittest.TestCase):
         self.temy = {tema: S.tema_konfig(self.cfg, tema) for tema in self.cfg["temy"]}
 
     def test_temy_i_shablony(self):
-        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "edrsr_r3", "praktyka", "praktyka_r3", "praktyka_r4"})
+        self.assertEqual(set(self.cfg["temy"]), {"edrsr", "edrsr_r3", "edrsr_r4", "praktyka", "praktyka_r3", "praktyka_r4"})
         for tema, t in self.temy.items():
             s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
             for k in ("{DATA}", "{VERSII}", "{TABLYTSIA_ZAPUSKIV}", "{NEMAIE}", "{POMICHENO}"):
@@ -494,10 +494,36 @@ class TestRaund4(unittest.TestCase):
 
 class TestSekrety(unittest.TestCase):
     def test_tokeny(self):
-        for t in ("ghp_" + "a" * 36, "github_pat_" + "B1_" * 10, "-----BEGIN RSA PRIVATE KEY"):
+        for t in ("ghp_" + "a" * 36, "github_pat_" + "B1_" * 10, "-----BEGIN " + "RSA PRIVATE KEY"):  # зразки збираються під час запуску (аудит ЄДРСР № 46)
             self.assertTrue(S.SEKRETY.search(t), t)
         for t in ("EURLEX_PAROL", "secrets.GITHUB_TOKEN", "sha256:abc"):
             self.assertIsNone(S.SEKRETY.search(t), t)
+
+
+class TestPaketR4_46(unittest.TestCase):
+    """Незалежний аудит ЄДРСР, рецензія раунду 3, № 46: у пакеті R4 є файли, без яких тести й перевірки раунду 3 не
+    відтворювалися, і жоден файл sdi-tools пакета не містить зразка секрету в тексті (інакше збирання зупиняється)."""
+
+    def setUp(self):
+        self.t = S.tema_konfig(S.konfig(), "edrsr_r4")
+
+    def test_sklad(self):
+        for f in ("edrsr_vybirka.py", "tests/test_skily_audyt.py", "tests/test_audyt_spilne.py",
+                  "audyt_matrytsia.py", "audyt_edrsr_matrytsia.json"):
+            self.assertIn(f, self.t["sdi_tools"], f)
+            self.assertTrue(pathlib.Path(KORIN, f).is_file(), f)
+        ix = self.t["repo"]["edrsr-indeks"]
+        self.assertIn(".github", ix["teky"])                    # perevirka.yml і скрипти перевірки процесів
+        self.assertIn("CHANGELOG.md", ix["faily"])
+        self.assertEqual(self.t["syri_faily"], {})              # edrsr-indeks — з клону, не з raw
+        self.assertEqual(self.t["matrytsia"], "audyt_edrsr_matrytsia.json")
+        self.assertIn("Аудит_ЄДРСР_раунд_3_рішення_і_план", self.t["dokumenty"])
+
+    def test_bez_zrazkiv_sekretiv(self):
+        for f in self.t["sdi_tools"]:
+            p = pathlib.Path(KORIN, f)
+            if p.suffix in (".py", ".md", ".json", ".txt", ".sh", ".csv") and p.is_file():
+                self.assertIsNone(S.SEKRETY.search(p.read_text(encoding="utf-8", errors="replace")), f)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@
 Перевіряється: у складі — усі 32 знахідки аудиту з допустимим станом; знахідки «виконано» мають регресійні тести;
 посилання на тести sdi-tools вказують на наявні класи; відбір результатів тестів за посиланням; версія скрипта з шапки;
 1.1.0 (запис 221): onovyty — запис без зміни формату інших, перевірка стану, тестів і скриптів, прибирання поля.
+1.3.0 (рецензія раунду 3 аудиту ЄДРСР, черга Г): склад № 1–49; нові знахідки («novyi»), база «до» за раундом («baza»),
+тести-скрипти («…:skrypt»), модуль, що на базовому коміті не імпортується, — помилка кожного тесту.
 """
 import ast
 import json
@@ -22,8 +24,11 @@ class Sklad(unittest.TestCase):
         with open(M.SKLAD, encoding="utf-8") as f:
             self.s = json.load(f)
 
-    def test_32_znakhidky(self):
-        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 33)])
+    def test_32_znakhidky(self):          # з 21.12.2026 — № 1–49 (рецензія раунду 3)
+        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 50)])
+        for n in range(33, 50):
+            self.assertEqual(self.s["znakhidky"][str(n)].get("baza"), "r3", n)
+        self.assertEqual(set(self.s["bazy_raundiv"]["r3"]), {"edrsr-tool", "sdi-tools", "edrsr-indeks"})
         for n, z in self.s["znakhidky"].items():
             self.assertIn(z["stan"], ("виконано", "частково", "не виконано"), n)
             if z["stan"] == "виконано":
@@ -33,7 +38,7 @@ class Sklad(unittest.TestCase):
         for z in self.s["znakhidky"].values():
             for t in z["testy"]:
                 repo, fail, klas = t.split(":")
-                if repo != "sdi-tools":
+                if repo != "sdi-tools" or klas == "skrypt":
                     continue
                 p = os.path.join(KORIN, fail)
                 self.assertTrue(os.path.exists(p), t)
@@ -91,7 +96,7 @@ class Onovyty(unittest.TestCase):
         # рядки інших записів — дослівно ті самі
         pochatok = self.vykhid.index('  "32": {')
         self.assertEqual(self.tekst()[:pochatok], self.vykhid[:pochatok])
-        M.onovyty(self.p, "32", {"prymitka": "", "cherga": stari["32"]["cherga"]}, self.repos)
+        M.onovyty(self.p, "32", {"prymitka": stari["32"].get("prymitka", ""), "cherga": stari["32"]["cherga"]}, self.repos)
         self.assertEqual(json.loads(self.tekst()), json.loads(self.vykhid))
 
     def test_vykonano_bez_testu_i_khybnyi_test(self):
@@ -136,6 +141,55 @@ class OnovytyBahato(Onovyty):
         self.assertIn("склад не змінено", str(e.exception))
         self.assertEqual(self.tekst(), self.vykhid)                    # жодної зміни, і 31 теж
         self.assertFalse([f for f in os.listdir(self.t.name) if f.endswith(".tmp")])
+
+
+class Raund4Matrytsia(Onovyty):
+    """1.3.0: нові знахідки, база за раундом, тести-скрипти, неімпортований модуль на базовому коміті."""
+
+    def test_inshi_zapysy_bez_zmin(self):
+        pass
+
+    def test_nova_znakhidka(self):
+        stari = json.loads(self.vykhid)
+        n = str(max(map(int, stari["znakhidky"])) + 1)
+        z, _ = M.onovyty(self.p, n, {"novyi": True, "seriozn": "незначна", "sut": "перевірка", "stan": "частково",
+                                     "cherga": "тест", "baza": "r3"}, self.repos)
+        novi = json.loads(self.tekst())
+        self.assertEqual(novi["znakhidky"][n]["baza"], "r3")
+        self.assertEqual({k: v for k, v in novi["znakhidky"].items() if k != n}, stari["znakhidky"])
+        self.assertEqual(self.tekst()[:self.vykhid.rindex("}\n }")], self.vykhid[:self.vykhid.rindex("}\n }")])
+
+    def test_nova_znakhidka_pomylky(self):
+        with self.assertRaises(ValueError):          # без "novyi"
+            M.onovyty(self.p, "999", {"seriozn": "x", "sut": "x", "stan": "частково", "cherga": "x"}, self.repos)
+        with self.assertRaises(ValueError):          # номер не більший за наявні
+            M.onovyty(self.p, "3", {"novyi": True, "seriozn": "x", "sut": "x", "stan": "частково", "cherga": "x"}, self.repos)
+        with self.assertRaises(ValueError):          # бракує полів
+            M.onovyty(self.p, "999", {"novyi": True, "sut": "x", "stan": "частково"}, self.repos)
+        with self.assertRaises(ValueError):          # невідома база
+            M.onovyty(self.p, "4", {"baza": "r9"}, self.repos)
+        self.assertEqual(self.tekst(), self.vykhid)
+
+    def test_skrypt_posylannia(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".github"))
+            for imia, kod in (("dobre.py", 0), ("pohane.py", 1)):
+                with open(os.path.join(d, ".github", imia), "w", encoding="utf-8") as f:
+                    f.write(f"import sys\nsys.exit({kod})\n")
+            st, _ = M.zapustyty_skrypt(d, ".github/dobre.py")
+            self.assertEqual(M.vidpovidni(st, ".github/dobre.py:skrypt"), {"dobre.skrypt": "ok"})
+            st, _ = M.zapustyty_skrypt(d, ".github/pohane.py")
+            self.assertEqual(st, {"pohane.skrypt": "fail"})
+            pomylky, _ = M.perevir_posylannia({"stan": "виконано", "testy": ["edrsr-indeks:.github/dobre.py:skrypt"]},
+                                              {"edrsr-indeks": d})
+            self.assertEqual(pomylky, [])
+
+    def test_neimportovanyi_modul_do(self):
+        pislia = {"test_x.A.test_1": "ok", "test_x.A.test_2": "ok"}
+        do = {"unittest.loader._FailedTest.test_x": "error", "test_y.B.test_1": "ok"}
+        self.assertEqual(M.vidpovidni_do(do, "tests/test_x.py:A", pislia),
+                         {"test_x.A.test_1": "error", "test_x.A.test_2": "error"})
+        self.assertEqual(M.vidpovidni_do(do, "tests/test_y.py:B", {"test_y.B.test_1": "ok"}), {"test_y.B.test_1": "ok"})
 
 
 if __name__ == "__main__":

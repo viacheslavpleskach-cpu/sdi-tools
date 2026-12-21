@@ -15,12 +15,16 @@ import audyt_spilne as A  # noqa: E402
 import judex_audyt as J  # noqa: E402
 import skily_audyt as S  # noqa: E402
 
+# зразки секретів і сторонньої адреси збираються під час запуску — у тексті файла їх немає (аудит ЄДРСР № 46: файл
+# входить у пакет аудиту, а перевірка секретів пакета зупиняє збирання на будь-якому збігу)
+ADRESA_ZRAZOK = "someone" + "@" + "example.org"
+
 
 def paket(d):
     P = pathlib.Path(d) / "pak"
     (P / "a").mkdir(parents=True)
     (P / "a" / "kod.py").write_text('git config user.email "' + A.VLASNYK_NOREPLY + '"\n', encoding="utf-8")
-    (P / "a" / "info.md").write_text("пишіть на someone@example.org\n", encoding="utf-8")
+    (P / "a" / "info.md").write_text("пишіть на " + ADRESA_ZRAZOK + "\n", encoding="utf-8")
     (P / "dani.gz").write_bytes(b"ghp_" + b"a" * 36)
     return P
 
@@ -31,7 +35,7 @@ class TestZnaity(unittest.TestCase):
             P = paket(d)
             sekrety, adresy = A.znaity(P)
             self.assertEqual(sekrety, [])  # .gz пропускається
-            self.assertEqual(adresy, {"a/info.md: someone@example.org"})
+            self.assertEqual(adresy, {"a/info.md: " + ADRESA_ZRAZOK})
             self.assertIn(A.VLASNYK_NOREPLY, (P / "a" / "kod.py").read_text(encoding="utf-8"))
 
     def test_zamina_i_rozshyrennia(self):

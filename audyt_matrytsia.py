@@ -2,7 +2,12 @@
 """Матриця «до / після» незалежного аудиту ЄДРСР для наступної рецензії: усі 32 знахідки раунду 1 — стан, скрипти
 з версіями й комітами, регресійні тести і їхній результат на коді до виправлень і на поточному коді.
 
-Автор: В'ячеслав Плескач. Версія 1.2.0 (20.12.2026; «Можливості покращення» п'ятої черги аудиту ЄДРСР): onovyty
+Автор: В'ячеслав Плескач. Версія 1.3.0 (21.12.2026; рецензія раунду 3 аудиту ЄДРСР, черга Г — пакет R4): склад
+розширюється новими знахідками (onovyty --z-failu з "novyi": true — № більший за наявні, обов'язкові seriozn, sut,
+stan, cherga); база «до» знахідки — поле "baza" з набором комітів bazy_raundiv складу (типово — bazy, раунд 1);
+третій репозиторій edrsr-indeks (--indeks) і тести-скрипти «репозиторій:файл:skrypt» (код 0 — ok; «до» — поточний
+файл скрипта на базовому коміті); модуль тестів, який на базовому коміті не імпортується, — у «до» помилка кожного
+тесту посилання (раніше — «0 з 0»). Версія 1.2.0 (20.12.2026; «Можливості покращення» п'ятої черги аудиту ЄДРСР): onovyty
 --z-failu ZMINY.json — кілька знахідок за один виклик, усе або нічого (жодна зміна не записується, якщо хоч одна не
 пройшла перевірки). Версія 1.1.0 (20.12.2026; запис 221 реєстру пропозицій): підкоманда onovyty — оновлення
 запису знахідки в складі без ручного редагування JSON (формат інших записів не змінюється; стан, наявність файлів
@@ -18,8 +23,9 @@
   3) результат — <out>.md (таблиця для рецензента) і <out>.json (машинозчитувано).
 Персональних даних не містить: лише назви тестів, версії й коміти.
 
-Запуск (з іншої теки, клони edrsr-tool і sdi-tools — повні, з історією):
-  python3 -I /home/claude/sdi-tools/audyt_matrytsia.py --edrsr /home/claude/edrsr-tool --sdi /home/claude/sdi-tools --out matrytsia
+Запуск (з іншої теки, клони edrsr-tool і sdi-tools — повні, з історією; edrsr-indeks — для тестів-скриптів процесів):
+  python3 -I /home/claude/sdi-tools/audyt_matrytsia.py --edrsr /home/claude/edrsr-tool --sdi /home/claude/sdi-tools \
+      [--indeks /home/claude/edrsr-indeks] --out matrytsia
   … --bez-do      лише «після» (швидше; базові коміти не потрібні)
 Оновлення складу після черги (1.1.0; клони потрібні лише для перевірки посилань — без --edrsr тести edrsr-tool не
 перевіряються, з попередженням):
@@ -35,7 +41,8 @@
 """
 import argparse, datetime, json, os, re, shutil, subprocess, sys, tempfile
 
-VERSIIA = '1.2.0'
+VERSIIA = '1.3.0'
+REPOZYTORII = ('edrsr-tool', 'sdi-tools', 'edrsr-indeks')
 TUT = os.path.dirname(os.path.abspath(__file__))
 SKLAD = os.path.join(TUT, 'audyt_edrsr_matrytsia.json')
 
@@ -88,7 +95,9 @@ def versiia_skrypta(path):
 
 def skrypt_info(repos, ref):
     repo, fail = ref.split(':', 1)
-    d = repos[repo]
+    d = repos.get(repo)
+    if not d:
+        return {'repo': repo, 'fail': fail, 'versiia': None, 'komit': None, 'nezakomicheno': False, 'ie': False}
     p = os.path.join(d, fail)
     komit = git(d, 'log', '-1', '--format=%h', '--', fail)
     brudnyi = bool(git(d, 'status', '--porcelain', '--', fail))
@@ -107,6 +116,20 @@ def zapustyty_testy(repo_dir, pattern):
             return json.load(f), ''
 
 
+def zapustyty_skrypt(repo_dir, fail, dzherelo=None):
+    """1.3.0: тест-скрипт (python3 -I <файл> .) → ({'<модуль>.skrypt': ok|fail}, вивід). dzherelo — поточний файл
+    скрипта, який кладеться на місце fail (для «до» на базовому коміті)."""
+    p = os.path.join(repo_dir, fail)
+    if dzherelo:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        shutil.copyfile(dzherelo, p)
+    if not os.path.exists(p):
+        return None, f'немає {fail}'
+    r = subprocess.run([sys.executable, '-I', p, '.'], cwd=repo_dir, capture_output=True, text=True, timeout=1800)
+    modul = os.path.splitext(os.path.basename(fail))[0]
+    return {f'{modul}.skrypt': 'ok' if r.returncode == 0 else 'fail'}, (r.stdout or r.stderr)[-400:]
+
+
 def vidpovidni(stany, test_ref):
     """«tests/test_x.py:Klas[.test]» → {id: стан} тестів, що належать до посилання."""
     fail, _, chastyna = test_ref.partition(':')
@@ -115,13 +138,26 @@ def vidpovidni(stany, test_ref):
     return {i: s for i, s in (stany or {}).items() if i == pref or i.startswith(pref + '.')}
 
 
+def vidpovidni_do(stany_do, test_ref, pislia):
+    """1.3.0: як vidpovidni; якщо модуль тестів на базовому коміті не імпортувався (unittest.loader._FailedTest),
+    кожен тест посилання з «після» — помилка (а не «0 з 0»)."""
+    ds = vidpovidni(stany_do, test_ref)
+    if ds or not stany_do:
+        return ds
+    modul = os.path.splitext(os.path.basename(test_ref.partition(':')[0]))[0]
+    if any(i.endswith('_FailedTest.' + modul) for i in stany_do):
+        return {i: 'error' for i in pislia}
+    return ds
+
+
 def bazovyi_worktree(repo_dir, komit, kudy):
     r = subprocess.run(['git', '-C', repo_dir, 'worktree', 'add', '--detach', '-f', kudy, komit], capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f'git worktree {komit}: {r.stderr.strip()[:200]}')
-    shutil.rmtree(os.path.join(kudy, 'tests'), ignore_errors=True)
-    shutil.copytree(os.path.join(repo_dir, 'tests'), os.path.join(kudy, 'tests'),
-                    ignore=shutil.ignore_patterns('__pycache__'))
+    if os.path.isdir(os.path.join(repo_dir, 'tests')):
+        shutil.rmtree(os.path.join(kudy, 'tests'), ignore_errors=True)
+        shutil.copytree(os.path.join(repo_dir, 'tests'), os.path.join(kudy, 'tests'),
+                        ignore=shutil.ignore_patterns('__pycache__'))
 
 
 def pidsumok(stany):
@@ -153,14 +189,17 @@ def perevir_posylannia(z, repos):
     pomylky, poperedzh = [], []
     for t in z.get('testy', []):
         chastyny = t.split(':')
-        if len(chastyny) != 3 or chastyny[0] not in repos:
-            pomylky.append(f'тест «{t}»: формат «репозиторій:файл:Клас[.тест]», репозиторій edrsr-tool чи sdi-tools'); continue
+        if len(chastyny) != 3 or chastyny[0] not in REPOZYTORII:
+            pomylky.append(f'тест «{t}»: формат «репозиторій:файл:Клас[.тест]» чи «репозиторій:файл:skrypt», '
+                           f'репозиторій — {", ".join(REPOZYTORII)}'); continue
         repo, fail, klas = chastyny
-        if not repos[repo]:
+        if not repos.get(repo):
             poperedzh.append(f'тест «{t}» не перевірено: клон {repo} не задано'); continue
         p = os.path.join(repos[repo], fail)
         if not os.path.exists(p):
             pomylky.append(f'тест «{t}»: файла {fail} у {repo} немає'); continue
+        if klas == 'skrypt':
+            continue
         with open(p, encoding='utf-8') as f:
             derevo = ast.parse(f.read())
         klasy = {k.name: {f_.name for f_ in k.body if isinstance(f_, ast.FunctionDef)}
@@ -172,9 +211,9 @@ def perevir_posylannia(z, repos):
             pomylky.append(f'тест «{t}»: методу {metod} у класі {k} немає')
     for s_ in z.get('skrypty', []):
         repo, _, fail = s_.partition(':')
-        if repo not in repos or not fail:
+        if repo not in REPOZYTORII or not fail:
             pomylky.append(f'скрипт «{s_}»: формат «репозиторій:файл»'); continue
-        if repos[repo] and not os.path.exists(os.path.join(repos[repo], fail)):
+        if repos.get(repo) and not os.path.exists(os.path.join(repos[repo], fail)):
             pomylky.append(f'скрипт «{s_}»: файла {fail} у {repo} немає')
     if z.get('stan') not in STANY:
         pomylky.append(f'стан «{z.get("stan")}» — допустимі: {", ".join(STANY)}')
@@ -189,26 +228,46 @@ def onovyty(sklad_path, nomer, zminy, repos):
     with open(sklad_path, encoding='utf-8') as f:
         tekst = f.read()
     sklad = json.loads(tekst)
+    zminy = dict(zminy)
+    novyi = bool(zminy.pop('novyi', False))
     if nomer not in sklad['znakhidky']:
-        raise ValueError(f'знахідки № {nomer} у складі немає')
-    z = dict(sklad['znakhidky'][nomer])
+        if not novyi:
+            raise ValueError(f'знахідки № {nomer} у складі немає (нова — з "novyi": true)')
+        if not nomer.isdigit() or int(nomer) <= max(map(int, sklad['znakhidky'])):
+            raise ValueError(f'нова знахідка № {nomer}: номер має бути більшим за наявні')
+        brak = [k for k in ('seriozn', 'sut', 'stan', 'cherga') if not zminy.get(k)]
+        if brak:
+            raise ValueError(f'нова знахідка № {nomer}: бракує полів {brak}')
+        z = {'testy': [], 'skrypty': []}
+    elif novyi:
+        raise ValueError(f'знахідка № {nomer} уже є — "novyi" лише для нових')
+    else:
+        z = dict(sklad['znakhidky'][nomer])
+    if zminy.get('baza') and zminy['baza'] not in sklad.get('bazy_raundiv', {}):
+        raise ValueError(f'база «{zminy["baza"]}» не з bazy_raundiv складу')
     for k, v in zminy.items():
         if k == '+testy':
             z['testy'] = list(dict.fromkeys(z.get('testy', []) + list(v)))
-        elif v == '' and k in ('pryklad', 'prymitka'):
+        elif v == '' and k in ('pryklad', 'prymitka', 'baza'):
             z.pop(k, None)
         else:
             z[k] = v
     pomylky, poperedzh = perevir_posylannia(z, repos)
     if pomylky:
         raise ValueError('; '.join(pomylky))
-    m = re.search(r'^  "%s": \{.*?(?=^  "\d+": \{|^ \}\s*\n\})' % re.escape(nomer), tekst, re.M | re.S)
-    if not m:
-        raise ValueError(f'запис № {nomer} у файлі складу не знайдено (змінено формат?)')
-    koma = ',' if m.group(0).rstrip().endswith(',') else ''
-    novyi = tekst[:m.start()] + format_zapysu(nomer, z) + koma + '\n' + tekst[m.end():]
+    if nomer in sklad['znakhidky']:
+        m = re.search(r'^  "%s": \{.*?(?=^  "\d+": \{|^ \}\s*\n\})' % re.escape(nomer), tekst, re.M | re.S)
+        if not m:
+            raise ValueError(f'запис № {nomer} у файлі складу не знайдено (змінено формат?)')
+        koma = ',' if m.group(0).rstrip().endswith(',') else ''
+        novyi = tekst[:m.start()] + format_zapysu(nomer, z) + koma + '\n' + tekst[m.end():]
+    else:                                              # 1.3.0: нова знахідка — у кінець складу
+        m = re.search(r'\}\s*\n \}\s*\n\}\s*$', tekst)
+        if not m:
+            raise ValueError('кінець складу не знайдено (змінено формат?)')
+        novyi = tekst[:m.start()] + '},\n' + format_zapysu(nomer, z) + '\n }\n}\n'
     sklad2 = json.loads(novyi)                         # файл лишається справним JSON
-    if sklad2['znakhidky'][nomer] != z or {k: v for k, v in sklad2['znakhidky'].items() if k != nomer} != \
+    if sklad2['znakhidky'].get(nomer) != z or {k: v for k, v in sklad2['znakhidky'].items() if k != nomer} != \
             {k: v for k, v in sklad['znakhidky'].items() if k != nomer} or \
             {k: v for k, v in sklad2.items() if k != 'znakhidky'} != {k: v for k, v in sklad.items() if k != 'znakhidky'}:
         raise ValueError('після заміни склад змінився не лише в записі № ' + nomer + ' — запис скасовано')
@@ -219,7 +278,8 @@ def onovyty(sklad_path, nomer, zminy, repos):
     return z, poperedzh
 
 
-POLIA_ZMIN = {'stan', 'cherga', 'seriozn', 'sut', 'skrypty', 'testy', 'dodaty_testy', 'pryklad', 'prymitka'}
+POLIA_ZMIN = {'stan', 'cherga', 'seriozn', 'sut', 'skrypty', 'testy', 'dodaty_testy', 'pryklad', 'prymitka',
+              'novyi', 'baza'}
 
 
 def onovyty_bahato(sklad_path, zminy_za_nomeramy, repos):
@@ -274,8 +334,10 @@ def main_onovyty(argv):
     ap.add_argument('--sklad', default=SKLAD)
     ap.add_argument('--edrsr', help='клон edrsr-tool для перевірки посилань на тести й скрипти')
     ap.add_argument('--sdi', default=TUT, help='клон sdi-tools (типово — тека цього скрипта)')
+    ap.add_argument('--indeks', help='клон edrsr-indeks для перевірки посилань на тести-скрипти процесів')
     a = ap.parse_args(argv)
-    repos = {'edrsr-tool': os.path.abspath(a.edrsr) if a.edrsr else None, 'sdi-tools': os.path.abspath(a.sdi)}
+    repos = {'edrsr-tool': os.path.abspath(a.edrsr) if a.edrsr else None, 'sdi-tools': os.path.abspath(a.sdi),
+             'edrsr-indeks': os.path.abspath(a.indeks) if a.indeks else None}
     if a.z_failu:
         if a.nomer or any(v is not None for v in (a.stan, a.cherga, a.seriozn, a.sut, a.skrypt, a.test, a.dodaty_test,
                                                    a.pryklad, a.prymitka)):
@@ -319,46 +381,68 @@ def main():
     ap.add_argument('--sklad', default=SKLAD)
     ap.add_argument('--out', required=True, help='основа назв: <out>.md, <out>.json')
     ap.add_argument('--bez-do', action='store_true', help='не запускати тести на базових комітах')
+    ap.add_argument('--indeks', help='клон edrsr-indeks (з історією) — для тестів-скриптів процесів (1.3.0)')
     a = ap.parse_args()
     sklad = json.load(open(a.sklad, encoding='utf-8'))
-    repos = {'edrsr-tool': os.path.abspath(a.edrsr), 'sdi-tools': os.path.abspath(a.sdi)}
+    repos = {'edrsr-tool': os.path.abspath(a.edrsr), 'sdi-tools': os.path.abspath(a.sdi),
+             'edrsr-indeks': os.path.abspath(a.indeks) if a.indeks else None}
     for n, d in repos.items():
-        if not os.path.isdir(os.path.join(d, '.git')):
+        if d and not os.path.isdir(os.path.join(d, '.git')):
             sys.exit(f'{n}: {d} — не клон git')
-    # файли тестів, на які посилається матриця
+    bazy_skladu = {'': sklad['bazy'], **sklad.get('bazy_raundiv', {})}
+    # файли тестів, на які посилається матриця: (репозиторій, база) → {файл: вид}; вид — unittest чи skrypt
     potribni = {}
     for z in sklad['znakhidky'].values():
         for t in z.get('testy', []):
-            repo, fail = t.split(':')[:2]
-            potribni.setdefault(repo, set()).add(os.path.basename(fail))
+            repo, fail, klas = t.split(':')
+            vyd = 'skrypt' if klas == 'skrypt' else 'unittest'
+            kliuch = fail if vyd == 'skrypt' else os.path.basename(fail)
+            potribni.setdefault((repo, z.get('baza', '')), {})[kliuch] = vyd
     pislia, do, pomylky = {}, {}, []
-    for repo, faily in potribni.items():
-        for f in sorted(faily):
-            st, err = zapustyty_testy(repos[repo], f)
+
+    def zapusk_failu(repo_dir, f, vyd, dzherelo=None):
+        return zapustyty_skrypt(repo_dir, f, dzherelo) if vyd == 'skrypt' else zapustyty_testy(repo_dir, f)
+
+    for (repo, _), faily in potribni.items():
+        for f, vyd in sorted(faily.items()):
+            if (repo, f) in pislia:
+                continue
+            if not repos.get(repo):
+                pislia[(repo, f)] = None
+                pomylky.append(f'після: {repo} {f} — клон {repo} не задано')
+                continue
+            st, err = zapusk_failu(repos[repo], f, vyd)
             pislia[(repo, f)] = st
             if st is None:
                 pomylky.append(f'після: {repo} {f} — {err}')
     bazy = {}
     if not a.bez_do:
         tmp = tempfile.mkdtemp(prefix='matrytsia_')
+        dodani = []
         try:
-            for repo, faily in potribni.items():
-                b = sklad['bazy'][repo]['komit']
-                kudy = os.path.join(tmp, repo)
+            for (repo, baza), faily in potribni.items():
+                if not repos.get(repo):
+                    continue
+                opys_bazy = bazy_skladu.get(baza, {}).get(repo)
+                if not opys_bazy:
+                    pomylky.append(f'до: {repo} — у базі «{baza or "раунд 1"}» немає коміту')
+                    continue
+                b = opys_bazy['komit']
+                kudy = os.path.join(tmp, f'{baza or "r1"}_{repo}')
                 bazovyi_worktree(repos[repo], b, kudy)
-                bazy[repo] = git(repos[repo], 'rev-parse', '--short', b)
-                for f in sorted(faily):
-                    st, err = zapustyty_testy(kudy, f)
-                    do[(repo, f)] = st
+                dodani.append((repo, kudy))
+                bazy.setdefault(baza, {})[repo] = git(repos[repo], 'rev-parse', '--short', b)
+                for f, vyd in sorted(faily.items()):
+                    st, err = zapusk_failu(kudy, f, vyd, os.path.join(repos[repo], f) if vyd == 'skrypt' else None)
+                    do[(baza, repo, f)] = st
                     if st is None:
-                        pomylky.append(f'до: {repo} {f} — {err}')
+                        pomylky.append(f'до: {repo} {f} ({baza or "раунд 1"}) — {err}')
         finally:
-            for repo in potribni:
-                subprocess.run(['git', '-C', repos[repo], 'worktree', 'remove', '--force', os.path.join(tmp, repo)],
-                               capture_output=True)
+            for repo, kudy in dodani:
+                subprocess.run(['git', '-C', repos[repo], 'worktree', 'remove', '--force', kudy], capture_output=True)
             shutil.rmtree(tmp, ignore_errors=True)
     holovni = {r: {'komit': git(d, 'rev-parse', '--short', 'HEAD'), 'nezakomicheno': bool(git(d, 'status', '--porcelain'))}
-               for r, d in repos.items()}
+               for r, d in repos.items() if d}
     riadky = []
     for nomer in sorted(sklad['znakhidky'], key=int):
         z = sklad['znakhidky'][nomer]
@@ -366,21 +450,23 @@ def main():
         testy = []
         for t in z.get('testy', []):
             repo, rest = t.split(':', 1)
-            fail = rest.split(':', 1)[0]
-            ps = vidpovidni(pislia.get((repo, os.path.basename(fail))), rest)
-            ds = vidpovidni(do.get((repo, os.path.basename(fail))), rest) if not a.bez_do else {}
+            fail, _, klas = rest.partition(':')
+            kl = fail if klas == 'skrypt' else os.path.basename(fail)
+            ps = vidpovidni(pislia.get((repo, kl)), rest)
+            ds = vidpovidni_do(do.get((z.get('baza', ''), repo, kl)), rest, ps) if not a.bez_do else {}
             testy.append({'test': t, 'pislia': ps, 'do': ds})
         n_p = sum(len(x['pislia']) for x in testy)
         ok_p = sum(s == 'ok' for x in testy for s in x['pislia'].values())
         n_d = sum(len(x['do']) for x in testy)
         ok_d = sum(s == 'ok' for x in testy for s in x['do'].values())
         kontrol = sorted(i for x in testy for i, s in x['do'].items() if s == 'ok' and x['pislia'].get(i) == 'ok')
-        riadky.append({'nomer': int(nomer), **{k: z.get(k) for k in ('seriozn', 'sut', 'stan', 'cherga', 'pryklad', 'prymitka')},
+        riadky.append({'nomer': int(nomer), **{k: z.get(k) for k in ('seriozn', 'sut', 'stan', 'cherga', 'baza', 'pryklad', 'prymitka')},
                        'skrypty': sk, 'testy': testy, 'pislia': {'testiv': n_p, 'prokhodyt': ok_p},
                        'do': None if a.bez_do else {'testiv': n_d, 'prokhodyt': ok_d}, 'kontrol': kontrol})
     rez = {'skrypt': f'audyt_matrytsia.py {VERSIIA}', 'avtor': "В'ячеслав Плескач",
            'chas': datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=2))).strftime('%d.%m.%Y %H:%M'),
-           'repozytorii': holovni, 'bazy_do': bazy or None, 'znakhidky': riadky, 'pomylky_zapusku': pomylky}
+           'repozytorii': holovni, 'bazy_do': bazy.get('') or None,
+           'bazy_raundiv_do': {k: v for k, v in bazy.items() if k} or None, 'znakhidky': riadky, 'pomylky_zapusku': pomylky}
     with open(a.out + '.json', 'w', encoding='utf-8') as f:
         json.dump(rez, f, ensure_ascii=False, indent=1)
     with open(a.out + '.md', 'w', encoding='utf-8') as f:
@@ -399,9 +485,15 @@ def markdown(rez, sklad):
          f"Автор: В'ячеслав Плескач. Сформовано {rez['chas']} скриптом {rez['skrypt']}.", '']
     rr = ', '.join(f"{k} {v['komit']}" + (' (є незакомічені зміни)' if v['nezakomicheno'] else '') for k, v in rez['repozytorii'].items())
     r.append(f'Поточний код («після»): {rr}.')
-    if rez['bazy_do']:
-        r.append('Код «до»: ' + ', '.join(f"{k} {v} — {sklad['bazy'][k]['opys']}" for k, v in rez['bazy_do'].items())
-                 + '. Тести «до» — ті самі поточні файли тестів, запущені на цьому коді.')
+    if rez['bazy_do'] or rez.get('bazy_raundiv_do'):
+        if rez['bazy_do']:
+            r.append('Код «до» (типово): ' + ', '.join(f"{k} {v} — {sklad['bazy'][k]['opys']}" for k, v in rez['bazy_do'].items())
+                     + '.')
+        for nazva, b in (rez.get('bazy_raundiv_do') or {}).items():
+            r.append(f'Код «до» для знахідок з базою «{nazva}»: ' + ', '.join(
+                f"{k} {v} — {sklad['bazy_raundiv'][nazva][k]['opys']}" for k, v in b.items()) + '.')
+        r.append('Тести «до» — ті самі поточні файли тестів (і поточні тести-скрипти), запущені на цьому коді; модуль, '
+                 'який там не імпортується, — помилка кожного тесту.')
     else:
         r.append('Тести «до» не запускалися (--bez-do).')
     r += ['', '| № | Серйозність | Суть | Стан | Скрипти (версія, коміт) | Тести | До | Після |', '|---|---|---|---|---|---|---|---|']
@@ -419,6 +511,8 @@ def markdown(rez, sklad):
             else:
                 d = z['do']
                 do_ = f"{d['testiv'] - d['prokhodyt']} з {d['testiv']} не проходять" + (f" (контроль: {len(z['kontrol'])})" if z['kontrol'] else '')
+                if z.get('baza'):
+                    do_ += f" (база «{z['baza']}»)"
         r.append(f"| {z['nomer']} | {z['seriozn']} | {z['sut']} | {z['stan']} | {sk} | {ts} | {do_} | {pis} |")
     r += ['', '## Приклади «до / після» і примітки', '']
     for z in rez['znakhidky']:
