@@ -6,7 +6,7 @@ reportlab для PDF-тесту). Синтетичні дані без мере�
 № 33 (ukhvaly_stan_sprav.py 1.5.0; на патчі аудитора без доопрацювання не проходять):
   - код суду ЄДРСР з нулями попереду (0115) і код у протоколі без них (115) — той самий суд;
   - протокол без ручної звірки → стан «не встановлено» і файл <out>.peredacha_na_zvirku.tsv з усіма полями протоколу,
-    причинами й порожньою колонкою zvireno_doc_id; після заповнення zvireno_doc_id цей файл, переданий через --protokoly,
+    причинами й порожньою колонкою zvireno_doc_id; після заповнення zvireno_doc_id копія, передана через --zvirka разом з повним --protokoly,
     дає «передана»;
   - файл кандидатів попереднього запуску видаляється, якщо нових кандидатів немає.
 № 44 (skily_audyt.py 1.9.0; на 1.8.3 не проходять): маніфест експортованих байтів (SHA-256 кожного файла пакета) і
@@ -63,9 +63,9 @@ class Raund8_33PeredachaNaZvirku(unittest.TestCase):
                 w.writerow(r + ([z_zvirkoiu] if z_zvirkoiu is not None else []))
         return p
 
-    def cases(self, prot_path):
+    def cases(self, prot_path, *extra):
         argv = [os.path.join(self.t, "k.tsv"), os.path.join(self.t, "a.tsv"), SUDDIA, self.out, "2025-01-31",
-                "--protokoly", prot_path]
+                "--protokoly", prot_path, *extra]
         with contextlib.redirect_stdout(io.StringIO()):
             self.U.run_cases(argv)
         return pd.read_csv(self.out, sep="\t", dtype=str).iloc[0]
@@ -90,11 +90,13 @@ class Raund8_33PeredachaNaZvirku(unittest.TestCase):
         self.assertEqual(kd.zvireno_doc_id.iloc[0], "")
         self.assertEqual(kd.lyshe_zvirka.iloc[0], "так")
         self.assertEqual(kd.doc_id_ostannikh_aktiv.iloc[0], "11")
-        # звірку проведено → doc_id акта; той самий файл знову через --protokoly
+        # звірку проведено → doc_id акта; копія через --zvirka
         kd.loc[0, "zvireno_doc_id"] = "11"
         p2 = os.path.join(self.t, "zvireno.tsv")
         kd.to_csv(p2, sep="\t", index=False)
-        r2 = self.cases(p2)
+        with self.assertRaises(SystemExit):
+            self.cases(p2)
+        r2 = self.cases(os.path.join(self.t, "pr.tsv"), "--zvirka", p2)
         self.assertEqual(r2.stan, "передана")
         self.assertFalse(os.path.exists(self.kand))          # старий файл кандидатів прибрано
 

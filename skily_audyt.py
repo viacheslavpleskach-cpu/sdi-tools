@@ -41,6 +41,9 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 звіряється з ним точно (pereviryty_zip: зайвий, відсутній, повторний чи змінений файл, небезпечне ім'я — пакет не
 створено, код 2); у протоколі передачі — SHA-256 маніфесту. Звіт знеособлення без обіцянки повного знеособлення
 («потрібна ручна перевірка»; патч аудитора).
+1.11.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 56, патч аудитора): у знеособленій копії пакета опис кешу текстів
+_manifest.json (суми ДО знеособлення) перейменовується на _manifest_dzherela.json з поясненням у _ZNEOSOBLENNIA.txt —
+передані байти звіряються лише за зовнішнім .zip.manifest.json; робочий кеш не змінюється.
 1.10.0 (21.12.2026; незалежний аудит ЄДРСР, рецензія раунду 3, черга Г — пакет R4, № 46): тема edrsr_r4 (bazova
 edrsr_r3; edrsr_vybirka.py, test_skily_audyt.py, test_audyt_spilne.py — зразки секретів у них збираються під час запуску,
 тож перевірка секретів пакета їх пропускає; edrsr-indeks — з клону разом із perevirka.yml, .github/*.py і CHANGELOG.md);
@@ -106,7 +109,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.10.0"
+VERSIIA = "1.11.0"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -903,6 +906,26 @@ def protokol_peredachi(arkhiv, dani, zaholovok):
     return f
 
 
+def oznachyty_manifest_dzherela(K):
+    """Відокремити описи кешу текстів від маніфесту експортованих байтів у копії для аудиту."""
+    root = pathlib.Path(K)
+    moved = []
+    for src in sorted(root.rglob('_manifest.json')):
+        data = json.loads(src.read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or not isinstance(data.get('teksty'), dict):
+            continue
+        dst = src.with_name('_manifest_dzherela.json')
+        if dst.exists() or dst.is_symlink():
+            raise FileExistsError(dst)
+        src.rename(dst)
+        moved.append(dst.relative_to(root).as_posix())
+    if not moved:
+        return []
+    return ["", "Суми в наведених описах кешу стосуються текстів до знеособлення.",
+            "Звіряйте передані файли за зовнішнім .zip.manifest.json. Копію не використовуйте як робочий кеш.",
+            *["- " + name for name in moved]]
+
+
 def manifest_bajtiv(P):
     """1.9.0 (аудит ЄДРСР R3 № 44): маніфест експортованих байтів — кожен файл пакета після знеособлення й вилучення
     {відносний шлях: {bajtiv, sha256}}; це саме те, що отримає аудитор."""
@@ -1054,6 +1077,7 @@ def zibraty_temu(tema, a, cfg, out, nemaie_vsi):
             if dviikovi:
                 zvit += ["", "Двійкові файли, які скрипт не переглядав (перевірити вручну, якщо містять дані учасників):"]
                 zvit += [f"- {f}" for f in dviikovi]
+            zvit += oznachyty_manifest_dzherela(K)
             (K / "_ZNEOSOBLENNIA.txt").write_text("\n".join(zvit) + "\n", encoding="utf-8")
             print(f"  знеособлено: файлів {len(zminy)}, замін {sum(n for _, n in zminy)}; PDF перевірено {len(perev_pdf)}, "
                   f"вилучено з пакета {len(vyluch_28)}; двійкових не переглянуто {len(dviikovi)}")

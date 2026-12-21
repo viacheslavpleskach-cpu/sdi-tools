@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Пошук в індексі історії «Стан розгляду справ» (з 01.01.2023; кінець періоду — у stan_indeks_meta.json) для висновків.
 
+Версія 1.15.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 58, патч аудитора): тека старої збірки видаляється лише тоді,
+коли КОЖЕН її parquet є в теці поточної збірки й перевірений (версія збігається, SHA-256 записано й збігається); файли,
+яких поточний запуск не читав, лишаються (раніше перевірка одного нового файла видаляла стару теку з іншими частинами).
 Версія 1.14.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 48): теки кешу інших збірок прибираються лише після
 успішного запуску з відомою версією збірки й без пошкоджених файлів (раніше — до завантаження нової); остання справна
 копія для «версія невідома» — лише з перевіркою SHA-256. Версія 1.13.1 (20.12.2026; незалежний аудит ЄДРСР № 22): примітка suddia — порівняння судді із судом лише як
@@ -113,7 +116,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (1.12.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (1.13.0, аудит ЄДРСР № 10)
 
-VERSIIA = '1.14.0'
+VERSIIA = '1.15.0'
 MEZHI = kp.Mezhi('stan_poshuk.py', VERSIIA)
 
 FOLDER = '145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi'
@@ -759,13 +762,22 @@ def prybraty_staryi_kesh(a, mt):
     kd = os.path.join(a.kesh, tag)
     if not os.path.isdir(kd) or not os.listdir(kd):
         return
+    checked = set()
     for name in os.listdir(kd):
         q = os.path.join(kd, name)
-        if os.path.isfile(q) and name.endswith('.parquet') and kp.stan_keshu(q, 'parquet', None)[0] == 'пошкоджений':
-            return
+        if os.path.isfile(q) and name.endswith('.parquet'):
+            state, info, _ = kp.stan_keshu(q, 'parquet', zibrano)
+            if state != kp.ZBIGAIETSIA or not info or not info.get('sha256'):
+                return
+            checked.add(name)
+    if not checked:
+        return
     for old in os.listdir(a.kesh):
-        if old.startswith('idx_') and old != tag:
-            shutil.rmtree(os.path.join(a.kesh, old), ignore_errors=True)
+        path = os.path.join(a.kesh, old)
+        if old.startswith('idx_') and old != tag and os.path.isdir(path) and not os.path.islink(path):
+            names = {n for n in os.listdir(path) if n.endswith('.parquet')}
+            if names and names <= checked:
+                shutil.rmtree(path, ignore_errors=True)
 
 
 if __name__ == '__main__':

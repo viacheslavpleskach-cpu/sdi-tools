@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Аналіз руху справ судді за всіма документами ЄДРСР (рішення + ухвали).
 
-Автор: В'ячеслав Плескач. Версія 1.5.1 (21.12.2026): код суду — спільний kliuch_spravy.kod_sudu (поведінка та сама).
+Автор: В'ячеслав Плескач. Версія 1.6.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 50–52, патч аудитора): ручні звірки — окремими
+копіями --zvirka поверх повного --protokoly (усі хвилі того самого зрізу; кожна звірка накладається лише за однозначним
+збігом усіх полів протоколу; змінений, відсутній чи неоднозначний рядок і різні zvireno_doc_id одного протоколу — зупинка);
+файл кандидатів як --protokoly — зупинка (№ 50: повтор лише з кандидатами повертав уже передану справу до незавершених);
+вхід, що збігається з виходом чи файлом кандидатів, — зупинка до першого запису (№ 51); код суду має бути додатним числом —
+«0», «000» — «некоректний код суду», «не встановлено» (№ 52). Понад патч (перевірка на реальних протоколах Печерського
+районного суду): перший після акта судді звірений протокол підтверджує передачу і тоді, коли за ним ідуть нові повторні
+розподіли між іншими суддями (послідовні самовідводи) — якщо жоден пізніший протокол не повертає справу цьому судді чи
+особі з неповними ініціалами, а раніших незвірених протоколів після акта немає. Версія 1.5.1 (21.12.2026): код суду — спільний kliuch_spravy.kod_sudu (поведінка та сама).
 Версія 1.5.0 (21.12.2026; незалежний аудит ЄДРСР, рецензія раунду 3, № 33): «передана» —
 лише за протоколом повторного розподілу, звіреним вручну з актом судді (колонка zvireno_doc_id = doc_id акта), того
 самого суду (код без нулів попереду), з номером провадження й датою розподілу, без апеляції, касації чи відводу, з
@@ -9,7 +17,7 @@
 дати чи того самого дня — «не встановлено» (pending лише для «незавершена»); злиті ініціали («Вовк СА») розбираються.
 Протоколи справ, де стан не встановлено через протоколи, — у <out>.peredacha_na_zvirku.tsv: усі поля протоколу,
 причини (prychyny; lyshe_zvirka = так, якщо бракує лише ручної звірки), doc_id останніх актів судді, порожня
-колонка zvireno_doc_id — заповнити після звірки й передати файл знову через --protokoly.
+колонка zvireno_doc_id — заповнити після звірки й передати копію через --zvirka разом з повним --protokoly.
 Версія 1.4.0 (20.12.2026; незалежний аудит ЄДРСР № 30): обмін між кроками — TSV, а не pickle
 (pd.read_pickle виконує код із файла, а обидва шляхи приходили з командного рядка без перевірки походження); вхідні
 таблиці перевіряються за схемою — обов'язкові колонки, doc_id лише цифри, дата ухвалення — дата, вид ухвали — з відомого
@@ -25,7 +33,7 @@
 2) python3 -I ukhvaly_stan_sprav.py uhv   <tsv> <txtdir> <kinds.tsv>
    — вид кожної ухвали за резолютивною частиною (OPEN, CLOSE, LEAVE, RETURN, SUSPEND, EVIDENCE …).
 3) python3 -I ukhvaly_stan_sprav.py cases <kinds.tsv> <усі_документи_суду.tsv> "<Суддя>" <cases.tsv> [END РРРР-ММ-ДД]
-        [--protokoly <протоколи.tsv>]
+        [--protokoly <протоколи.tsv> [--zvirka <копія_звірки.tsv>] ...]
    — стан кожної справи на END: завершена / незавершена / передана іншому судді (лише за протоколом) /
    не встановлено (є пізніший акт іншого судді до END, протоколу немає); днів без документів.
    END — дата, станом на яку оцінюється стан (типово — сьогодні; для ОАСК — 2022-12-15). Документи після END не
@@ -220,6 +228,8 @@ def prychyny_protokolu(day, record, lastdoc, courts, doc_ids):
     kod = kod_sudu(record.get('court_code'))
     if not kod:
         p.append('немає коду суду')
+    elif not re.fullmatch('[1-9][0-9]*', kod):
+        p.append('некоректний код суду')
     elif courts != {kod}:
         p.append('код суду протоколу не збігається з судом актів судді')
     if not str(record.get('proc_number', '') or '').strip():
@@ -236,7 +246,7 @@ def prychyny_protokolu(day, record, lastdoc, courts, doc_ids):
 def zapysaty_na_zvirku(rows, out_cases):
     """1.5.0: <out>.peredacha_na_zvirku.tsv — протоколи справ зі станом «не встановлено» через протоколи: усі поля
     протоколу, причини, doc_id останніх актів судді, порожня колонка zvireno_doc_id (заповнити після ручної звірки
-    суду, інстанції, ролі, провадження й підстави — і передати файл знову через --protokoly). Старий файл з
+    суду, інстанції, ролі, провадження й підстави — і передати копію через --zvirka разом з повним --protokoly). Старий файл з
     попереднього запуску видаляється, щоб не прочитати застарілі кандидати."""
     path = out_cases + '.peredacha_na_zvirku.tsv'
     if not rows:
@@ -253,18 +263,42 @@ def zapysaty_na_zvirku(rows, out_cases):
     n_z = int((df.lyshe_zvirka == 'так').sum())
     print(f'Кандидати на ручну звірку передачі: {len(df)} протоколів у {n_spr} справах (з них лише без звірки — {n_z}) '
           f'→ {path}. Заповнити zvireno_doc_id (doc_id акта судді) лише після звірки суду, інстанції, ролі й '
-          'провадження; потім знову cases з --protokoly цим файлом.')
+          'провадження; збережіть копію і повторіть cases з повним --protokoly та копією --zvirka.')
     return path
 
 
-def chytaty_protokoly(path):
+def chytaty_protokoly(path, zvirka=None):
     """TSV protokoly_poshuk.py → {ключ справи: [(дата, поля протоколу)]}."""
     if not path:
         return None
-    pr = pd.read_csv(path, sep='\t', dtype=str).fillna('')
+    pr = pd.read_csv(path, sep='\t', dtype=str, keep_default_na=False)
     for c in ('case_number', 'reporting_judge', 'date_any'):
         if c not in pr.columns:
             sys.exit(f'У {path} немає колонки {c} (потрібен результат protokoly_poshuk.py --out).')
+    markers = {'doc_id_ostannikh_aktiv', 'lyshe_zvirka', 'prychyny'}
+    if markers.intersection(pr.columns):
+        sys.exit('Кандидати неповні. Потрібні --protokoly повний.tsv --zvirka звірено.tsv')
+    for source in ([zvirka] if isinstance(zvirka, (str, os.PathLike)) else zvirka or []):
+        z = pd.read_csv(source, sep='\t', dtype=str, keep_default_na=False)
+        fields = [c for c in pr.columns if c != 'zvireno_doc_id']
+        if not set(fields + ['zvireno_doc_id']) <= set(z.columns):
+            sys.exit('У звірці бракує полів протоколу або zvireno_doc_id')
+        if 'zvireno_doc_id' not in pr:
+            pr['zvireno_doc_id'] = ''
+        lookup = {}
+        for i, row in pr.iterrows():
+            lookup.setdefault(tuple(row[c] for c in fields), []).append(i)
+        for _, row in z.iterrows():
+            value = row.zvireno_doc_id.strip()
+            if not value:
+                continue
+            ids = lookup.get(tuple(row[c] for c in fields), [])
+            if len(ids) != 1:
+                sys.exit('Звірений протокол змінено, відсутній або не унікальний')
+            i = ids[0]
+            if pr.at[i, 'zvireno_doc_id'].strip() not in ('', value):
+                sys.exit('Суперечливі zvireno_doc_id для одного протоколу')
+            pr.at[i, 'zvireno_doc_id'] = value
     out = {}
     for _, r in pr.iterrows():
         d = pd.to_datetime(r.date_any[:10], errors='coerce')
@@ -284,6 +318,15 @@ def run_cases(argv):
             sys.exit('--protokoly потребує шляху до TSV протоколів')
         prot_path = argv[i + 1]
         del argv[i:i + 2]
+    zvirka = []
+    while '--zvirka' in argv:
+        i = argv.index('--zvirka')
+        if not prot_path or i + 1 >= len(argv):
+            sys.exit('--zvirka потребує файла звірки і --protokoly з повним набором')
+        zvirka.append(argv[i + 1])
+        del argv[i:i + 2]
+    if len(argv) not in (4, 5):
+        sys.exit('Перевірте параметри cases')
     END = pd.Timestamp(argv[4]) if len(argv) > 4 else pd.Timestamp.today().normalize()
     print('Стан на', END.date(), '(документи й протоколи після цієї дати не враховано)')
 
@@ -293,7 +336,13 @@ def run_cases(argv):
     judge = argv[2]
     if 'category_name' not in k.columns:
         k['category_name'] = None
-    prot = chytaty_protokoly(prot_path)
+    output = os.path.splitext(argv[3])[0] + '.tsv' if argv[3].lower().endswith(('.pkl', '.pickle')) else argv[3]
+    for target in (output, output + '.peredacha_na_zvirku.tsv'):
+        for src in (argv[0], argv[1], prot_path, *zvirka):
+            if src and (os.path.realpath(src) == os.path.realpath(target) or
+                        (os.path.exists(target) and os.path.exists(src) and os.path.samefile(src, target))):
+                sys.exit('Вхід збігається з виходом. Задайте нову назву результату cases')
+    prot = chytaty_protokoly(prot_path, zvirka)
     k['d'] = pd.to_datetime(k.adjudication_date)
     k = k[k.d <= END]
     allc = allc.copy()
@@ -349,6 +398,21 @@ def run_cases(argv):
                             uncertain = True
                     else:
                         uncertain = True  # повернення потребує перевірки актуального стану
+            elif candidates:
+                # 1.6.0 (перевірка рецензії R4 на реальних даних): у суді з послідовними самовідводами після передачі
+                # іншому судді йдуть нові повторні розподіли — їх не звірити з актом ЦЬОГО судді, тож «передана» не
+                # ставала досяжною навіть після ручної звірки. Звірений протокол підтверджує передачу, якщо він перший
+                # після акта судді, усі звірені — одного провадження, а пізніші незвірені протоколи справу йому не
+                # повертають (доповідач — інша особа з повними ініціалами); пізніший протокол без дати — сумнів.
+                pershyi = min(candidates, key=lambda row: row[0])
+                rani = [x for x in u_vikni if x[2] and (pd.isna(x[0]) or x[0] <= pershyi[0])]
+                piznishi = [str(x[1].get('reporting_judge', '') or '').strip()
+                            for x in u_vikni if x[2] and pd.notna(x[0]) and x[0] > pershyi[0]]
+                povernennia = [n for n in piznishi if n and (toi_samyi_suddia(n, judge) or len(kliuch_suddi(n)[1]) < 2)]
+                if (not rani and not povernennia and len({row[3] for row in candidates}) == 1
+                        and not toi_samyi_suddia(pershyi[1], judge)
+                        and all(len(kliuch_suddi(n)[1]) >= 2 for n in (judge, pershyi[1]))):
+                    pidtv = pershyi
         if uncertain and pidtv is None:     # 1.5.0: кандидати на ручну звірку — окремим файлом
             akty = ' '.join(g[g.d == lastdoc].doc_id)
             for day, record, prychyny in u_vikni:
@@ -356,7 +420,7 @@ def run_cases(argv):
                 r.update(sprava=c, suddia=judge, ostannii_akt_suddi=lastdoc.date(), doc_id_ostannikh_aktiv=akty,
                          prychyny='; '.join(prychyny) or 'протокол придатний; справа: кілька кандидатів, різні '
                          'провадження, повернення чи неповні ініціали',
-                         lyshe_zvirka='так' if prychyny == [BEZ_ZVIRKY] else 'ні', zvireno_doc_id='')
+                         lyshe_zvirka='так' if prychyny == [BEZ_ZVIRKY] else 'ні', zvireno_doc_id=record.get('zvireno_doc_id', ''))
                 na_zvirku.append(r)
         left = pidtv is not None
         if finished:

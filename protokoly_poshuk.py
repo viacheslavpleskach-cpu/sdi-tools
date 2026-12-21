@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 2.4.1 (21.12.2026): код суду в --court і у виборі груп покажчика — спільний
+Автор: В'ячеслав Плескач. Версія 2.5.0 (21.12.2026; аудит ЄДРСР, рецензія R4): № 57 (патч аудитора) — за міжрічного конфлікту
+застаріла версія протоколу відкидається за таблицями konflikty_mizhrichni_РРРР усіх охоплених років ДО фільтрів запиту:
+запит попереднього номера справи чи суду більше не повертає стару версію (раніше нову версію відсіював фільтр, а стара
+лишалася); кількість рядків таблиці має збігатися з описом року, інакше — зупинка. № 45 (залишок) — номери сумнівних
+протоколів у <out>.pidsumok.json: sumnivni.uchasnyk_zbig і sumnivni.storona_zbig (doc_dbid, doc_id, case_number, позначка;
+до 500 записів кожного виду і загальна кількість), а не лише кількість у попередженні. Версія 2.4.1 (21.12.2026): код суду в --court і у виборі груп покажчика — спільний
 kliuch_spravy.kod_sudu (раніше три окремі формули; код «0» у переліку груп ставав порожнім). Версія 2.4.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 47): протокол, повторно
 опублікований у пізнішому році з іншим вмістом (міжрічний конфлікт, protokoly_indeks.py 1.6), є в покажчиках обох років —
 у виводі лише пізніша версія; роки, звірені без суми вмісту, — «міжрічні конфлікти не перевірено» в межах перевірки.
@@ -73,8 +78,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.4.1'
+VERSIIA = '2.5.0'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
+SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
              'не віддає (404), на data.gov.ua їх немає')
 
@@ -249,9 +255,22 @@ def prizvyshche_zapytu(judge):
     return pr[0]
 
 
+SUMNIVNI_MAKS = 500
+
+
+def sumnivni(cols, rows, kolonka):
+    """2.5.0 (рецензія R4, № 45): номери протоколів із позначкою «перевірити» — для <out>.pidsumok.json."""
+    i = cols.index(kolonka)
+    ids = [c for c in ('doc_dbid', 'doc_id', 'case_number') if c in cols]
+    vyb = [dict({c: str(r[cols.index(c)]) for c in ids}, zbig=r[i]) for r in rows if 'перевірити' in str(r[i])]
+    return {'kilkist': len(vyb), 'protokoly': vyb[:SUMNIVNI_MAKS], 'obrizano': len(vyb) > SUMNIVNI_MAKS}
+
+
 def dodaty_zbig(a, cols, rows):
-    """2.1.0: відсіювання й позначки --uchasnyk / --storona в Python за розбором складу й учасників."""
+    """2.1.0: відсіювання й позначки --uchasnyk / --storona в Python за розбором складу й учасників.
+    2.5.0: номери сумнівних протоколів — у SUMNIVNI (пишеться в <out>.pidsumok.json)."""
     cols = list(cols)
+    SUMNIVNI.clear()
     if a.judge and a.uchasnyk and 'judges_field' in cols:
         i = cols.index('judges_field')
         nov = []
@@ -263,6 +282,7 @@ def dodaty_zbig(a, cols, rows):
         cols.append('uchasnyk_zbig')
         n = sum(1 for r in rows if 'перевірити' in r[-1])
         if n:
+            SUMNIVNI['uchasnyk_zbig'] = sumnivni(cols, rows, 'uchasnyk_zbig')
             MEZHI.uvaga(f'у {n} протоколах збіг особи неповний чи формат складу не розпізнано (колонка uchasnyk_zbig) — '
                   'звірити з текстом протоколу.')
     if a.storona and 'uchasnyky' in cols:
@@ -272,6 +292,7 @@ def dodaty_zbig(a, cols, rows):
         cols.append('storona_zbig')
         n = sum(1 for r in rows if 'перевірити' in r[-1])
         if n:
+            SUMNIVNI['storona_zbig'] = sumnivni(cols, rows, 'storona_zbig')
             MEZHI.uvaga(f'у {n} протоколах слова запиту --storona належать різним учасникам (колонка storona_zbig) — '
                   'це, найімовірніше, інші особи.')
     return cols, rows
@@ -361,7 +382,7 @@ def poshuk_dysk(a):
         with open(a.out, 'w', encoding='utf-8', newline='') as f:
             wr = csv.writer(f, delimiter='\t', lineterminator='\n'); wr.writerow(cols); wr.writerows(rows)
         print(f'  → {a.out}', file=sys.stderr)
-        MEZHI.zapysaty(a.out, dzherelo='dysk', znaideno=len(rows))
+        MEZHI.zapysaty(a.out, dzherelo='dysk', znaideno=len(rows), sumnivni=dict(SUMNIVNI))
     else:
         show = ['date_any', 'court_code', 'case_number', 'proc_number', 'doc_form', 'protocol_type', 'ground', 'reporting_judge', 'excluded_count', 'participating_count']
         if a.details: show += ['judges_field', 'excluded_judges']
@@ -584,6 +605,20 @@ def poshuk_indeks(a):
         if any((meta['roky'][str(y)].get('mizhrichni') or {}).get('konfliktiv') for y in roky):
             # 2.4.0 (№ 47): протокол, повторно опублікований у пізнішому році з іншим вмістом, є в покажчиках обох років —
             # лишається пізніша версія (за днем публікації), до фільтрів запиту
+            # 2.5.0 (рецензія R4, № 57, патч аудитора): старий номер справи чи суд можуть відсіяти нову версію ще на етапі
+            # вибору файлів — застарілі ключі відкидаються за таблицями конфліктів усіх охоплених років до фільтрів запиту.
+            for y in roky:
+                count = (meta['roky'][str(y)].get('mizhrichni') or {}).get('konfliktiv')
+                if not count:
+                    continue
+                path = ix_file(a, tag(y), f'konflikty_mizhrichni_{y}.parquet')
+                source = f"read_parquet('{esc(path)}')"
+                if con.execute(f"SELECT count(*) FROM {source}").fetchone()[0] != int(count):
+                    sys.exit(f'Не підтверджено кількість конфліктів протоколів за {y}')
+                con.execute(f"CREATE TEMP TABLE conflicts_{y} AS SELECT doc_dbid, doc_id, "
+                            f"greatest(day_file, day_file_ranishe) AS latest FROM {source}")
+                dzherelo = (f"(SELECT p.* FROM {dzherelo} p ANTI JOIN conflicts_{y} c "
+                            f"ON p.doc_dbid=c.doc_dbid AND p.doc_id=c.doc_id AND p.day_file<c.latest)")
             dzherelo = (f"(SELECT * FROM {dzherelo} QUALIFY row_number() OVER (PARTITION BY doc_dbid, doc_id "
                         f"ORDER BY day_file DESC) = 1)")
         res = con.execute(f"SELECT *, {dx} AS date_any FROM {dzherelo}"
@@ -639,7 +674,8 @@ def poshuk_indeks(a):
         with open(a.out, 'w', encoding='utf-8', newline='') as f:
             wr = csv.writer(f, delimiter='\t', lineterminator='\n'); wr.writerow(cols); wr.writerows(rows)
         print(f'  → {a.out}', file=sys.stderr)
-        MEZHI.zapysaty(a.out, dzherelo='indeks', znaideno=len(rows), den_pershyi=dp, den_ostannii=do)
+        MEZHI.zapysaty(a.out, dzherelo='indeks', znaideno=len(rows), den_pershyi=dp, den_ostannii=do,
+                       sumnivni=dict(SUMNIVNI))
         return
     show = ['date_any', 'court_code', 'case_number', 'proc_number', 'doc_form', 'protocol_type', 'ground', 'reporting_judge',
             'excluded_count', 'participating_count']

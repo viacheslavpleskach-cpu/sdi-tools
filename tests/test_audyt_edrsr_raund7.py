@@ -27,7 +27,7 @@ from test_audyt_edrsr_raund3b import ProtokolyBaza   # noqa: E402
 class ProtokolyMizhrichni47(ProtokolyBaza):
     TEGY = {"2025": "ix-2025-20261221-0000", "2026": "ix-2026-20261221-0000"}
 
-    def pobuduvaty(self, bez_sumy_2025=False):
+    def pobuduvaty(self, bez_sumy_2025=False, new_number="757/1/25"):
         import protokoly_indeks as PI
         PI = importlib.reload(PI)
         dni, out = os.path.join(self.tmp.name, "dni"), os.path.join(self.tmp.name, "out")
@@ -38,7 +38,7 @@ class ProtokolyMizhrichni47(ProtokolyBaza):
         def den(d, suddia):
             con.execute("CREATE OR REPLACE TABLE x (" + ", ".join(f"{c} VARCHAR" for c in F) + ")")
             r = dict.fromkeys(F, "")
-            r.update(day_file=d, dzherelo="dsa", court_code="2606", doc_dbid="1", doc_id="1", case_number="757/1/25",
+            r.update(day_file=d, dzherelo="dsa", court_code="2606", doc_dbid="1", doc_id="1", case_number=("757/1/25" if d=="20251231" else new_number),
                      reporting_judge=suddia, distribution_start="2025-12-30 10:00:00", protocol_type="Протокол")
             con.execute("INSERT INTO x VALUES (" + ", ".join("?" * len(F)) + ")", [r[c] for c in F])
             con.execute(f"COPY x TO '{dni}/den_{d}.parquet' (FORMAT parquet)")
@@ -68,13 +68,13 @@ class ProtokolyMizhrichni47(ProtokolyBaza):
             json.dump(meta, f, ensure_ascii=False)
         return p, roky
 
-    def zapyt(self, meta):
+    def zapyt(self, meta, number="757/1/25"):
         import csv
         from unittest import mock
         from test_audyt_edrsr_raund3b import zapusk
         out = os.path.join(self.tmp.name, "rez.tsv")
         with mock.patch.dict(os.environ, {"PROTOKOLY_META": meta}):
-            o, e, kod = zapusk(self.R.main, ["protokoly_poshuk.py", "--case", "757/1/25", "--cache", self.kesh,
+            o, e, kod = zapusk(self.R.main, ["protokoly_poshuk.py", "--case", number, "--cache", self.kesh,
                                              "--dzherelo", "indeks", "--out", out])
         self.assertIn(kod, (None, 0), e)
         with open(out, encoding="utf-8") as fh:

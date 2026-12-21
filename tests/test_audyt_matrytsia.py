@@ -24,11 +24,14 @@ class Sklad(unittest.TestCase):
         with open(M.SKLAD, encoding="utf-8") as f:
             self.s = json.load(f)
 
-    def test_32_znakhidky(self):          # з 21.12.2026 — № 1–49 (рецензія раунду 3)
-        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 50)])
+    def test_32_znakhidky(self):          # з 21.12.2026 — № 1–59 (рецензії раундів 3 і R4)
+        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 60)])
         for n in range(33, 50):
             self.assertEqual(self.s["znakhidky"][str(n)].get("baza"), "r3", n)
-        self.assertEqual(set(self.s["bazy_raundiv"]["r3"]), {"edrsr-tool", "sdi-tools", "edrsr-indeks"})
+        for n in range(50, 60):
+            self.assertEqual(self.s["znakhidky"][str(n)].get("baza"), "r4", n)
+        for r in ("r3", "r4"):
+            self.assertEqual(set(self.s["bazy_raundiv"][r]), {"edrsr-tool", "sdi-tools", "edrsr-indeks"})
         for n, z in self.s["znakhidky"].items():
             self.assertIn(z["stan"], ("виконано", "частково", "не виконано"), n)
             if z["stan"] == "виконано":
