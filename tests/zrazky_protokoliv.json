@@ -1,0 +1,528 @@
+{
+ "opys": "Формати полів протоколів автоматизованого розподілу (відкриті дані ДСА, protokoly-indeks) для тестів скриптів, що читають протоколи. ПІБ і номери вигадані, формати й кількості — справжні: 5 532 209 протоколів 2026 р., 596 судів. Новий формат додавати сюди після tests/zvirka_formativ.py.",
+ "avtor": "В'ячеслав Плескач",
+ "stanom_na": "2026-12-20",
+ "protokoliv_usoho": 5532209,
+ "polia": {
+  "reporting_judge": "суддя-доповідач, якого визначив САМЕ ЦЕЙ протокол (збігається зі звітом про розподіл у 46 434 випадках розбіжності полів проти 274)",
+  "judges_field": "склад на час публікації протоколу; у 88 189 протоколах (1,6 %) — уже інший, здебільшого наступний, доповідач"
+ },
+ "pib": [
+  {
+   "zrazok": "Сергій Андрійович Коваленко",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 3955719,
+   "sudiv": 516
+  },
+  {
+   "zrazok": "Коваленко С.А.",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 729683,
+   "sudiv": 47
+  },
+  {
+   "zrazok": "Коваленко Сергій Андрійович",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 467926,
+   "sudiv": 19
+  },
+  {
+   "zrazok": "С.А. Коваленко",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 94368,
+   "sudiv": 6
+  },
+  {
+   "zrazok": "С. А. Коваленко",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 57410,
+   "sudiv": 10
+  },
+  {
+   "zrazok": "Коваленко С. А.",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 50679,
+   "sudiv": 19
+  },
+  {
+   "zrazok": "Сергій КОВАЛЕНКО",
+   "prizvyshche": "коваленко",
+   "initsialy": "с",
+   "protokoliv": 38144,
+   "sudiv": 4
+  },
+  {
+   "zrazok": "Сергій Андрійович КОВАЛЕНКО",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": null,
+   "sudiv": null,
+   "prymitka": "у складі першого рядка"
+  },
+  {
+   "zrazok": "Сергій Ілліч Коваленко",
+   "prizvyshche": "коваленко",
+   "initsialy": "сі",
+   "protokoliv": 8199,
+   "sudiv": 10
+  },
+  {
+   "zrazok": "Коваленко Сергій Ілліч",
+   "prizvyshche": "коваленко",
+   "initsialy": "сі",
+   "protokoliv": null,
+   "sudiv": null
+  },
+  {
+   "zrazok": "Ольга Петрівна Іванович",
+   "prizvyshche": "іванович",
+   "initsialy": "оп",
+   "protokoliv": 61689,
+   "sudiv": 46,
+   "prymitka": "прізвище схоже на по батькові"
+  },
+  {
+   "zrazok": "Іванович Ольга Петрівна",
+   "prizvyshche": "іванович",
+   "initsialy": "оп",
+   "protokoliv": 18691,
+   "sudiv": 7
+  },
+  {
+   "zrazok": "Іванович О.П.",
+   "prizvyshche": "іванович",
+   "initsialy": "оп",
+   "protokoliv": 11139,
+   "sudiv": 13
+  },
+  {
+   "zrazok": "Сергій Андрійович Коваленко (С.А.)",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 2970,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "Сергій Андрійович КОВАЛЕНКО.",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 1886,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "Рустам Ельдар огли Мамедов",
+   "prizvyshche": "мамедов",
+   "initsialy": "ре",
+   "protokoliv": 789,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "С . А . Коваленко",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 28,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "С.А. КОВАЛЕНКО",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 14683,
+   "sudiv": null
+  },
+  {
+   "zrazok": "Ольга ІВАНОВИЧ",
+   "prizvyshche": "іванович",
+   "initsialy": "о",
+   "protokoliv": 2125,
+   "sudiv": null
+  },
+  {
+   "zrazok": "О.П. Іванович",
+   "prizvyshche": "іванович",
+   "initsialy": "оп",
+   "protokoliv": 1954,
+   "sudiv": null
+  },
+  {
+   "zrazok": "СЕРГІЙ АНДРІЙОВИЧ КОВАЛЕНКО",
+   "prizvyshche": "коваленко",
+   "initsialy": "са",
+   "protokoliv": 632,
+   "sudiv": null
+  },
+  {
+   "zrazok": "Марія Олегівна Гай-Нижник",
+   "prizvyshche": "гай-нижник",
+   "initsialy": "мо",
+   "protokoliv": null,
+   "sudiv": null
+  }
+ ],
+ "pib_ne_rozpiznaietsia": [
+  {
+   "zrazok": "Амір Рахім Надер",
+   "protokoliv": 371,
+   "prymitka": "без по батькові: порядок слів не визначити, перше слово читається як прізвище"
+  }
+ ],
+ "nomer_provadzhennia": [
+  {
+   "zrazok": "2/378/932/26",
+   "rozbir": [
+    "2",
+    "378",
+    "932",
+    "26"
+   ],
+   "protokoliv": 2234479,
+   "sudiv": 534
+  },
+  {
+   "zrazok": "4-с/378/8/26",
+   "rozbir": [
+    "4с",
+    "378",
+    "8",
+    "26"
+   ],
+   "protokoliv": 1872472,
+   "sudiv": 528
+  },
+  {
+   "zrazok": "",
+   "rozbir": null,
+   "protokoliv": 586906,
+   "sudiv": 116
+  },
+  {
+   "zrazok": "К/990/9902/26",
+   "rozbir": null,
+   "protokoliv": 497738,
+   "sudiv": 21
+  },
+  {
+   "zrazok": "577/1154/26",
+   "rozbir": null,
+   "protokoliv": 95773,
+   "sudiv": 40
+  },
+  {
+   "zrazok": "26109/25",
+   "rozbir": null,
+   "protokoliv": 68396,
+   "sudiv": 5
+  },
+  {
+   "zrazok": "2-н-301/26",
+   "rozbir": [
+    "2н",
+    "",
+    "301",
+    "26"
+   ],
+   "protokoliv": 62563,
+   "sudiv": 3
+  },
+  {
+   "zrazok": "7/01/320/10894/21",
+   "rozbir": null,
+   "protokoliv": 55966,
+   "sudiv": 2
+  },
+  {
+   "zrazok": "2-3146/10",
+   "rozbir": [
+    "2",
+    "",
+    "3146",
+    "10"
+   ],
+   "protokoliv": 20517,
+   "sudiv": 8
+  },
+  {
+   "zrazok": "000001",
+   "rozbir": null,
+   "protokoliv": 6448,
+   "sudiv": 21
+  },
+  {
+   "zrazok": "638 Х",
+   "rozbir": null,
+   "protokoliv": 4663,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "61-142 ск 26",
+   "rozbir": null,
+   "protokoliv": 4447,
+   "sudiv": 3
+  },
+  {
+   "zrazok": "1в/705/72/26",
+   "rozbir": [
+    "1в",
+    "705",
+    "72",
+    "26"
+   ],
+   "protokoliv": 2583,
+   "sudiv": 15
+  },
+  {
+   "zrazok": "2-о/153/24/26-ц",
+   "rozbir": [
+    "2о",
+    "153",
+    "24",
+    "26"
+   ],
+   "protokoliv": 1023,
+   "sudiv": 3
+  },
+  {
+   "zrazok": "1-кс/306/10/2026",
+   "rozbir": [
+    "1кс",
+    "306",
+    "10",
+    "26"
+   ],
+   "protokoliv": null,
+   "sudiv": null
+  },
+  {
+   "zrazok": "2536зв-26/0440/5209/18",
+   "rozbir": null,
+   "protokoliv": 7257,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "26/913/697/13-г",
+   "rozbir": [
+    "26",
+    "913",
+    "697",
+    "13"
+   ],
+   "protokoliv": 2378,
+   "sudiv": 5
+  },
+  {
+   "zrazok": "2-678-425/26",
+   "rozbir": null,
+   "protokoliv": 1650,
+   "sudiv": 2
+  },
+  {
+   "zrazok": "1-в-678-19/26",
+   "rozbir": null,
+   "protokoliv": 1166,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "\"Е\"2/519/814/26",
+   "rozbir": [
+    "2",
+    "519",
+    "814",
+    "26"
+   ],
+   "protokoliv": 793,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "13/08/911/3981/25 (362/9678/25)",
+   "rozbir": null,
+   "protokoliv": 484,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "\"Е\"2-сз/519/14/26",
+   "rozbir": [
+    "2сз",
+    "519",
+    "14",
+    "26"
+   ],
+   "protokoliv": 354,
+   "sudiv": 1
+  },
+  {
+   "zrazok": "29/114/14-14/17/23",
+   "rozbir": null,
+   "protokoliv": 267,
+   "sudiv": null
+  },
+  {
+   "zrazok": "//911/3925/25",
+   "rozbir": null,
+   "protokoliv": 267,
+   "sudiv": null
+  },
+  {
+   "zrazok": "помилково заведена",
+   "rozbir": null,
+   "protokoliv": 388,
+   "sudiv": 37
+  }
+ ],
+ "vyd_protokolu": [
+  {
+   "zrazok": "автоматизованого розподілу судової справи між суддями",
+   "protokoliv": 3694360,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "передачі судової справи раніше визначеному складу суду",
+   "protokoliv": 1038950,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "автоматизованого визначення слідчого судді",
+   "protokoliv": 420725,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "повторного автоматизованого розподілу судової справи між суддями",
+   "protokoliv": 219490,
+   "povtornyi_rozpodil": true
+  },
+  {
+   "zrazok": "щодо неможливості автоматизованого розподілу судової справи між суддями",
+   "protokoliv": 69276,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "повторного автоматизованого визначення слідчого судді",
+   "protokoliv": 17820,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "передачі судової справи",
+   "protokoliv": 7371,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "",
+   "protokoliv": 4511,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "автоматизованого визначення складу колегії суддів",
+   "protokoliv": 3322,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "повторного автоматизованого розподілу судової справи",
+   "protokoliv": 103,
+   "povtornyi_rozpodil": true
+  },
+  {
+   "zrazok": "попереднього відбору присяжних",
+   "protokoliv": 29072,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "автоматизованого визначення присяжних",
+   "protokoliv": 23683,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "щодо неможливості визначення присяжних",
+   "protokoliv": 1754,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "щодо неможливості автоматизованого розподілу судової справи",
+   "protokoliv": 608,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "автоматизованого розподілу судової справи",
+   "protokoliv": 486,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "розподілу справи між суддями",
+   "protokoliv": 407,
+   "povtornyi_rozpodil": false
+  },
+  {
+   "zrazok": "заміни основного судді запасним суддею",
+   "protokoliv": 16,
+   "povtornyi_rozpodil": false
+  }
+ ],
+ "judges_field": [
+  {
+   "zrazok": "Головуючий суддя: Коваленко Сергій Андрійович, Суддя-доповідач: Коваленко Сергій Андрійович",
+   "protokoliv": 3978177,
+   "sudiv": 554,
+   "uchasnyk": []
+  },
+  {
+   "zrazok": "Суддя-доповідач: Коваленко С.А.",
+   "protokoliv": 872856,
+   "sudiv": 78,
+   "uchasnyk": []
+  },
+  {
+   "zrazok": "Суддя-доповідач: Сергій КОВАЛЕНКО",
+   "protokoliv": 51338,
+   "sudiv": null,
+   "uchasnyk": []
+  },
+  {
+   "zrazok": "Головуючий суддя: Гай Анна Львівна, Суддя-доповідач: Гай Анна Львівна, Суддя-учасник колегії: Коваленко Сергій Андрійович, Суддя-учасник колегії: Мороз Ігор Ілліч",
+   "protokoliv": 670867,
+   "sudiv": 402,
+   "uchasnyk": [
+    "Коваленко С. А.",
+    "Мороз І. І."
+   ]
+  },
+  {
+   "zrazok": "Суддя-доповідач: Анна ГАЙ, Суддя-учасник колегії: Сергій КОВАЛЕНКО",
+   "protokoliv": null,
+   "sudiv": null,
+   "uchasnyk": [
+    "Коваленко С."
+   ]
+  }
+ ],
+ "excluded_judges": [
+  {
+   "zrazok": "Коваленко С.А. - Уже слухав цю справу;Зайнятість згідно табелю(Хвороба), Мороз І.І. - Відсутня спеціалізація",
+   "protokoliv": 2693428,
+   "sudiv": 526
+  },
+  {
+   "zrazok": "Коваленко С.А. : Не слухає категорiю; Виключений за Табелем; Мороз І.І. : Виключений за Табелем",
+   "protokoliv": 921979,
+   "sudiv": 62
+  }
+ ],
+ "kod_sudu": [
+  {
+   "zrazok": "201",
+   "yedrsr": "0201"
+  },
+  {
+   "zrazok": "2606",
+   "yedrsr": "2606"
+  }
+ ],
+ "data": [
+  "2026-12-20 10:15:30",
+  "2026-12-20",
+  ""
+ ]
+}

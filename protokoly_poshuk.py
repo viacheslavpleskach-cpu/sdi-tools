@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 2.5.0 (21.12.2026; аудит ЄДРСР, рецензія R4): № 57 (патч аудитора) — за міжрічного конфлікту
+Автор: В'ячеслав Плескач. Версія 2.5.1 (21.12.2026): ПІБ «Ім'я По батькові Прізвище» і «Ім'я ПРІЗВИЩЕ» — і в запиті
+--judge (раніше «Сергій Володимирович Вовк» шукало «сергій»), і в полі складу (--uchasnyk у 4 судах не впізнавав суддю
+«Анжеліка БАБИЧ»); порядок слів — kliuch_spravy.py 1.2.0. Версія 2.5.0 (21.12.2026; аудит ЄДРСР, рецензія R4): № 57 (патч аудитора) — за міжрічного конфлікту
 застаріла версія протоколу відкидається за таблицями konflikty_mizhrichni_РРРР усіх охоплених років ДО фільтрів запиту:
 запит попереднього номера справи чи суду більше не повертає стару версію (раніше нову версію відсіював фільтр, а стара
 лишалася); кількість рядків таблиці має збігатися з описом року, інакше — зупинка. № 45 (залишок) — номери сумнівних
@@ -78,7 +80,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.5.0'
+VERSIIA = '2.5.1'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -164,17 +166,19 @@ def osoba(tekst):
     """ПІБ → (прізвище, [компоненти: (буква, повне слово або '')]) або None, якщо прізвища немає.
     «Коваль І.П.», «Коваль Іван Петрович», «І.П. Коваль», «Коваль ІП» (ініціали великими без крапок)."""
     tekst = (tekst or '').translate(APOS)
-    toks = [t for t in re.split(r'[\s.,]+', tekst) if t]
+    toks = ks.slova_pib(tekst)
+    misce = ks.misce_prizvyshcha(toks)                    # 2.5.1: порядок слів — спільна функція kliuch_spravy.py
     komp = []
     for i, t in enumerate(toks):
-        if len(t) == 1 or (i > 0 and len(t) <= 3 and t.isupper() and t.isalpha() and len(toks) <= 3):
+        if len(t) == 1 or (i > 0 and i != misce and len(t) <= 3 and t.isupper() and t.isalpha() and len(toks) <= 3):
             komp += [(c.lower(), '') for c in t]          # ініціал(и)
         else:
             komp.append((t[0].lower(), t.lower()))
-    slova = [i for i, (_, w) in enumerate(komp) if w]
-    if not slova:
+    if misce is None:
         return None
-    pr = 0 if komp[0][1] else slova[-1]                   # «І.П. Коваль» — прізвище останнє
+    pr = misce if misce else next((i for i, (_, w) in enumerate(komp) if w), None)
+    if pr is None:
+        return None
     return komp[pr][1], [c for i, c in enumerate(komp) if i != pr]
 
 

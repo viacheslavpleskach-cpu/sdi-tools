@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""stroky_porivniannia.py 1.1 — строки розгляду справ судді порівняно з іншими суддями того самого суду
+"""stroky_porivniannia.py 1.2 — строки розгляду справ судді порівняно з іншими суддями того самого суду
 за відкритими даними ЄДРСР і протоколами автоматизованого розподілу (В'ячеслав Плескач, 18.12.2026).
 
 Для дисциплінарних справ про тривалий розгляд (п. 2 ч. 1 ст. 106 Закону «Про судоустрій і статус суддів»): чи
@@ -7,6 +7,9 @@
 Результат — реєстр Excel, який читач перевіряє сам: кожна справа має посилання на ухвалу про відкриття і на
 рішення в ЄДРСР, а аркуші «Порівняння», «За_роками» і підсумки судді рахуються формулами з реєстру.
 
+Зміни 1.2 (21.12.2026): прізвище судді з протоколів — спільна функція kliuch_spravy.py 1.2.0; раніше бралося останнє слово,
+тож у судах з форматом «Прізвище Ім'я По батькові» чи «Прізвище І.Б.» (≈23 % протоколів 2026 р.) протокол судді не
+зіставлявся з його рішенням і дата передачі справи судді губилася.
 Зміни 1.1 (20.12.2026, незалежний аудит ЄДРСР № 27): підсумкова ухвала — у резолютивній частині (раніше — лише в
 останніх двох третинах тексту); справа, у якій після відкриття є ухвала без тексту, — «стан не встановлено», а не
 незавершена; поновлення провадження після закриття чи повернення — окремий стан (раніше справа вважалася завершеною);
@@ -59,8 +62,11 @@ pidsumok.json — nezaversheni_usi, nezaversheni_suddi.stan_ne_vstanovleno і .p
 """
 import argparse, datetime as dt, glob, json, os, re, subprocess, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kliuch_spravy as ks  # noqa: E402  (1.2: порядок слів у ПІБ)
+
 TUT = os.path.dirname(os.path.abspath(__file__))
-VERSIIA = '1.1'
+VERSIIA = '1.2'
 MON = {'січня': 1, 'лютого': 2, 'березня': 3, 'квітня': 4, 'травня': 5, 'червня': 6, 'липня': 7, 'серпня': 8,
        'вересня': 9, 'жовтня': 10, 'листопада': 11, 'грудня': 12}
 D1 = r'(\d{1,2})\s+(' + '|'.join(MON) + r')\s+(\d{4})'
@@ -260,8 +266,7 @@ def kluch(s):
 
 
 def prizv(judge, merge):
-    s = (judge or '').split()
-    p = s[0] if s else ''
+    p = ks.prizvyshche(judge if isinstance(judge, str) else '')
     return merge.get(p, p)
 
 
@@ -291,7 +296,7 @@ def analiz(a):
     if os.path.exists(pf):
         p = pd.read_csv(pf, sep='\t', dtype=str)
         p['pdate'] = pd.to_datetime(p.doc_create_date.fillna(p.distribution_start).fillna(p.entry_date)).dt.date
-        p['sur'] = p.reporting_judge.fillna('').str.split().str[-1].map(lambda s: merge.get(s, s))
+        p['sur'] = p.reporting_judge.map(lambda s: prizv(s, merge))
         p['key'] = p.case_number.map(kluch)
         pg = dict(tuple(p.groupby('key')))
     else:

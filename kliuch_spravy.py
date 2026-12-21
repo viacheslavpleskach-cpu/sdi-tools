@@ -15,10 +15,14 @@ protokoly_indeks.py, protokoly_portal.py, spisok_poshuk.py, ukhvaly_stan_sprav.p
 1.1.0 (21.12.2026; «Можливості покращення» черги В аудиту ЄДРСР R3): kod_sudu — код суду для порівняння між джерелами:
 ЄДРСР пише 4 знаки з нулями попереду («0115»), протоколи автоматизованого розподілу — без них («115»). Одна функція
 для protokoly_poshuk.py (--court) і ukhvaly_stan_sprav.py (звірка суду протоколу з актами судді); у SQL — ltrim(…, '0').
+
+1.2.0 (21.12.2026; після № 61): misce_prizvyshcha, prizvyshche — де прізвище в ПІБ. У протоколах ДСА 2026 р. порядок різний:
+«Ім'я По батькові Прізвище» (≈73 %), «Прізвище І.Б.», «Прізвище Ім'я По батькові», «І.Б. Прізвище», «Ім'я ПРІЗВИЩЕ» (4 суди).
+Одна функція для ukhvaly_stan_sprav.py, protokoly_poshuk.py і stroky_porivniannia.py; зразки — tests/zrazky_protokoliv.json.
 """
 import re
 
-VERSIIA = '1.1.0'
+VERSIIA = '1.2.0'
 KLIUCH_VERSIIA = 2
 PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u2060\ufeff'
 _PROBILY_RE = re.compile('[' + re.escape(PROBILY) + ']+')
@@ -110,3 +114,36 @@ def kod_sudu(v):
     """1.1.0: «0115», «115», « 115 » → «115»; «0» і «000» → «0»; порожнє чи None → ''."""
     v = str(v if v is not None else '').strip()
     return v.lstrip('0') or ('0' if v else '')
+
+
+PO_BATKOVI = re.compile(r'.(?:ич|лліч|івна|ївна|ічна|овна|евна)$', re.I)
+
+
+def slova_pib(s):
+    """ПІБ → слова й ініціали без крапок, ком і дужок: «Валентина Дмитрівна Пироженко (В.Д.)» → 3 слова."""
+    return [t for t in re.split(r'[\s.,]+', re.sub(r'\([^)]*\)', ' ', s or '')) if t]
+
+
+def misce_prizvyshcha(slova):
+    """Номер слова-прізвища (від 0) у списку slova_pib(); None — прізвища немає (порожньо або самі ініціали)."""
+    dovhi = [i for i, t in enumerate(slova) if len(t) > 1]
+    if not dovhi:
+        return None
+    if len(slova[0]) == 1:                                       # «С. В. Вовк»
+        return dovhi[-1]
+    if len(slova) > 3 and slova[2].lower() in ('огли', 'кизи'):  # «Різван Ахмед огли Ахмедов»
+        return 3
+    if len(slova) > 2 and PO_BATKOVI.search(slova[1]):           # «Сергій Володимирович Вовк»
+        return 2
+    if len(slova) == 2 and len(slova[1]) > 2 and slova[1].isupper() and not slova[0].isupper():
+        return 1                                                 # «Анжеліка БАБИЧ»; «Вовк СВ» — ініціали
+    return 0                                                     # «Вовк С. В.», «Вовк Сергій Володимирович»
+
+
+def prizvyshche(s):
+    """Прізвище з ПІБ у будь-якому порядку; «ТКАЧЕНКО» → «Ткаченко»; '' — немає."""
+    slova = slova_pib(s)
+    i = misce_prizvyshcha(slova)
+    if i is None:
+        return ''
+    return '-'.join(x[:1] + x[1:].lower() for x in slova[i].split('-')) if slova[i].isupper() else slova[i]
