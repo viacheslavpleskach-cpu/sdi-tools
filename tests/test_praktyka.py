@@ -522,6 +522,19 @@ class AudytEtap2(unittest.TestCase):
         self.assertIn("постанов без файлу на Диску — 1", s)
         self.assertEqual(n, 2)
 
+    # № 8 (рішення власника 21.12.2026, варіант «в»): публічна копія ВРП не знеособлюється і прямо про це каже;
+    # слова «знеособлено» без заперечення в шапках немає, індекс ВП ВС не змінюється
+    def test_08_ne_znoosobleno(self):
+        pub = zavantazhyty("publichni_indeksy", "publichni_indeksy.py")
+        tekst = "Вступ\n**Пріоритет:** практика ВП ВС має перевагу.\nРішення щодо судді Іваненка І.І."
+        s = pub.vrp(tekst, "Сформовано 21.12.2026.", 1)
+        self.assertIn("не знеособлено", s)
+        self.assertIn("hcj.gov.ua", s.split("**Джерело текстів:**")[0])
+        self.assertIn("Іваненка І.І.", s)                        # текст не знеособлюється
+        self.assertFalse(re.search(r"(?<!не )знеособлено", s))
+        v = pub.vpvs("**Пріоритет (рішення інспектора від 23.10.2026): x", "")
+        self.assertNotIn("знеособ", v)
+
 
 class AudytEtap3(unittest.TestCase):
     """Аудит практики, етап 3 (20.12.2026): ЄСПЛ, hudoc.py (копія з espl-hudoc). Перевірки — спільні з
