@@ -25,8 +25,9 @@ class Sklad(unittest.TestCase):
             self.s = json.load(f)
 
     def test_32_znakhidky(self):          # з 21.12.2026 — № 1–60 (рецензії раундів 3 і R4)
-        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 61)])
+        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 62)])
         self.assertEqual(self.s["znakhidky"]["60"]["baza"], "r4integrated")
+        self.assertEqual(self.s["znakhidky"]["61"]["baza"], "r4kontrol")
         for n in range(33, 50):
             self.assertEqual(self.s["znakhidky"][str(n)].get("baza"), "r3", n)
         for n in range(50, 60):

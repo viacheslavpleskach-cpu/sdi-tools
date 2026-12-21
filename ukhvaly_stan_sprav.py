@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """Аналіз руху справ судді за всіма документами ЄДРСР (рішення + ухвали).
 
-Автор: В'ячеслав Плескач. Версія 1.6.1 (21.12.2026; аудит ЄДРСР, контроль R4, № 60, патч аудитора): виняток 1.6.0 для
+Автор: В'ячеслав Плескач. Версія 1.7.0 (21.12.2026; контроль R4 на реальних протоколах): 1) ПІБ «Ім'я По батькові Прізвище»
+— так записано доповідача у ≈73 % протоколів ДСА 2026 р. (516 із 596 судів) — читалося з ім'ям замість прізвища, тож суддю
+не впізнавали і перевірка повернення справи (№ 60) на справжніх даних не діяла: повернену справу могло бути названо
+«передана»; 2) розподіл самому судді в день його останнього акта — не ознака передачі (слідчий суддя отримав і вирішив
+клопотання того самого дня); 3) протокол іншого провадження відкидається, якщо номер прочитано в КОЖНОМУ акті судді у
+справі, жоден не збігається і це провадження ніколи не розподіляли цьому судді (uhv пише колонку nomer_provadzhennia;
+той самий індекс з іншим роком — лишається сумнів, бо номер міг змінитися з новим роком); 4) у файлі кандидатів — nomer_provadzhennia_aktiv і zbih_provadzhennia, у таблиці
+справ — protokoly_vidkynuto (що і чому не враховано). Версія 1.6.1 (21.12.2026; аудит ЄДРСР, контроль R4, № 60, патч аудитора): виняток 1.6.0 для
 послідовних самовідводів міг сховати звірене повернення справи цьому судді (повернення шукалося лише серед незвірених
 рядків, порожній доповідач проходив). Тепер кожен протокол після акта перевіряється на повернення й суперечності:
 підстава передачі — перший звірений розподіл; пізніший розподіл без звірки допускається лише в тому самому провадженні,
@@ -159,9 +166,11 @@ def zapysaty_tablytsiu(df, path):
 def run_uhv(argv):
     tsv, d, out = argv[0:3]
     df = chytaty_tablytsiu(tsv, ('doc_id', 'cause_num', 'adjudication_date', 'judgment_form'), 'uhv', z_doc_id=True)
-    kinds, snips = [], []
+    kinds, snips, nomery = [], [], []
     for _, r in df.iterrows():
         p = os.path.join(d, r.doc_id + '.txt')
+        shapka = open(p, encoding='utf-8', errors='ignore').read()[:SHAPKA_ZNAKIV] if os.path.exists(p) else ''
+        nomery.append(nomery_v_akti(shapka, r.cause_num))
         if r.judgment_form == 'Рішення':
             k = 'DECISION'; sn = ''
             if os.path.exists(p):
@@ -175,20 +184,28 @@ def run_uhv(argv):
             else:
                 rr = resol(ct); k = kind(rr); sn = rr[:300]
         kinds.append(k); snips.append(sn)
-    df['kind'] = kinds; df['res'] = snips
+    df['kind'] = kinds; df['res'] = snips; df['nomer_provadzhennia'] = nomery
     zapysaty_tablytsiu(df, out)
     print(df.kind.value_counts())
 
 
+LAT_KYR = str.maketrans('aceiopxykhtmb', 'асеіорхукнтмв')      # латинські двійники в індексах «1-kc»
 APOS = str.maketrans({'’': "'", 'ʼ': "'", '`': "'", '‘': "'"})
 
 
+PO_BATKOVI = re.compile(r'.(?:ич|івна|ївна|ічна|овна|евна)$')
+
+
 def kliuch_suddi(s):
-    """«Вовк С. В.», «Вовк Сергій Володимирович», «С.В. Вовк» → ('вовк', 'св'): прізвище й ініціали для порівняння."""
-    toks = [t for t in re.split(r'[\s.,]+', (s or '').lower().translate(APOS)) if t]
+    """«Вовк С. В.», «Вовк Сергій Володимирович», «Сергій Володимирович Вовк», «С.В. Вовк» → ('вовк', 'св'): прізвище й ініціали для порівняння."""
+    toks = [t for t in re.split(r'[\s.,]+', re.sub(r'\([^)]*\)', ' ', s or '').lower().translate(APOS)) if t]
     slova = [t for t in toks if len(t) > 1]
     if not slova:
         return ('', '')
+    # 1.7.0: «Сергій Володимирович Вовк», «Різван Ахмед огли Ахмедов» — друге слово по батькові, прізвище після нього
+    pislia = 3 if len(toks) > 3 and toks[2] in ('огли', 'кизи') else 2
+    if len(toks) > pislia and len(toks[0]) > 1 and (pislia == 3 or PO_BATKOVI.search(toks[1])):
+        return ('-'.join(toks[pislia:]), toks[0][0] + toks[1][0])
     if len(toks) > 1 and len(toks[0]) == 1:          # «С.В. Вовк»
         return (slova[-1], ''.join(t[0] for t in toks if t != slova[-1]))
     if len(toks) == 2 and len(toks[1]) == 2 and s.strip().rstrip('.').split()[-1].isupper():
@@ -200,6 +217,49 @@ def toi_samyi_suddia(a, b):
     """Той самий суддя: однакове прізвище, ініціали не суперечать (порожні — не суперечать)."""
     (pa, ia), (pb, ib) = kliuch_suddi(a), kliuch_suddi(b)
     return bool(pa) and pa == pb and (ia.startswith(ib) or ib.startswith(ia))
+
+
+# Номер провадження: «2-307/26», «1-кс-54731/26», «2/530/1317/26», «1-кс/306/10/26», «22-ц/4806/290/26»
+NOMER_PROV = re.compile(r'(?<![\w/\-])(\d{1,2}-?(?:[а-яіїєґ]{1,4})?(?:-[а-яіїєґ]{1,3})?)\s?(?:/\s?(\d{3,4})\s?/|-)\s?(\d{1,6})\s?/\s?'
+                        r'(\d{4}|\d{2})(?:-[а-яіїєґ]{1,3})?(?![\w/])', re.I)
+SHAPKA_ZNAKIV = 1500
+POZNACHKA_PROV = re.compile(r'(?:провадження|пров\.|пр\.|н/п|п/с)\s*(?:№|N|:)?\s*(?:№|N)?\s*$', re.I)
+
+
+def nomery_v_akti(tekst, cause_num=''):
+    """Номери проваджень у шапці акта: «2-307/26» — з позначкою «провадження №», «пр. №» перед ним; «~2-307/26» — без
+    позначки (може бути номером іншої справи — придатний лише для збігу). Номер самої справи не береться."""
+    t = re.sub('[‐-―−]', '-', (tekst or '')[:SHAPKA_ZNAKIV])
+    svoi, out = rozbir_provadzhennia(cause_num), {}
+    for m in NOMER_PROV.finditer(t):
+        if rozbir_provadzhennia(m[0]) <= svoi:
+            continue
+        n = re.sub(r'\s+', '', m[0])
+        out[n] = out.get(n) or bool(POZNACHKA_PROV.search(t[max(0, m.start() - 30):m.start()]))
+    return ' '.join(sorted((n if z else '~' + n) for n, z in out.items()))
+
+
+def rozbir_provadzhennia(s):
+    """Номери проваджень у тексті → {(індекс, код суду або '', номер, рік двома цифрами)}. Номер справи «757/2031/26-ц»
+    не підходить (починається з трьох цифр)."""
+    t = re.sub(r'[‐-―−]', '-', (s or '').lower()).translate(LAT_KYR)
+    return {(m[1].replace('-', ''), (m[2] or '').lstrip('0'), m[3].lstrip('0'), m[4][-2:]) for m in NOMER_PROV.finditer(t)}
+
+
+def zbih_provadzhennia(proc_number, nomery_aktiv):
+    """Провадження протоколу проти номерів у ВСІХ актах судді в справі (список рядків, '' — номер не прочитано):
+    'збіг', 'інше' (кожен акт має номер, жоден не той) або 'не встановлено'."""
+    pr = rozbir_provadzhennia(proc_number)
+    if len(pr) != 1 or not nomery_aktiv:
+        return 'не встановлено'
+    pr = next(iter(pr))
+    akty = [rozbir_provadzhennia(x.replace('~', ' ')) for x in nomery_aktiv]
+    toi = lambda a: a[0] == pr[0] and a[2:] == pr[2:] and (a[1] == pr[1] or not a[1] or not pr[1])
+    if any(toi(a) for x in akty for a in x):
+        return 'збіг'
+    if not all(akty) or any('~' in x for x in nomery_aktiv) or any(a[0] == pr[0] and a[3] != pr[3] for x in akty for a in x):
+        return 'не встановлено'           # номер не прочитано або той самий індекс іншого року (перенумерація)
+    return 'інше'
 
 
 def kliuch_spravy(s):                # 1.3.0 (аудит № 10): ключ версії 2 — kliuch_spravy.py (тире нормалізуються)
@@ -262,7 +322,8 @@ def zapysaty_na_zvirku(rows, out_cases):
             os.remove(path)
         return None
     df = pd.DataFrame(rows)
-    pershi = ['sprava', 'suddia', 'ostannii_akt_suddi', 'doc_id_ostannikh_aktiv', 'prychyny', 'lyshe_zvirka']
+    pershi = ['sprava', 'suddia', 'ostannii_akt_suddi', 'doc_id_ostannikh_aktiv', 'prychyny', 'lyshe_zvirka',
+              'zbih_provadzhennia', 'nomer_provadzhennia_aktiv']
     df = df[pershi + [c for c in df.columns if c not in pershi + ['zvireno_doc_id']] + ['zvireno_doc_id']]
     tmp = f'{path}.{os.getpid()}.tmp'
     df.to_csv(tmp, sep='\t', index=False)
@@ -359,6 +420,9 @@ def run_cases(argv):
     inshi = ~allc.judge.fillna('').map(lambda v: toi_samyi_suddia(v, judge))
     oth = allc[inshi & (allc.d <= END) & allc.cause_num.isin(k.cause_num.unique())]
     othlast = oth.groupby('cause_num').d.max()
+    # 1.7.0: інше провадження доводиться лише за номерами в УСІХ актах судді; акт судді поза таблицею видів — номер невідомий
+    svoi_akty = (allc[~inshi & (allc.d <= END)].groupby('cause_num').doc_id.agg(lambda x: {str(v) for v in x}).to_dict()
+                 if 'doc_id' in allc.columns else None)
     rows, na_zvirku = [], []
     for c, g in k.sort_values(['d', 'doc_id']).groupby('cause_num'):
         st = g[g.kind.isin(START)]
@@ -377,14 +441,35 @@ def run_cases(argv):
         ol = othlast.get(c, pd.NaT)
         inshyi_akt = ol if (not finished) and pd.notna(ol) and ol > lastdoc else pd.NaT
         # Позитивний висновок вимагає ручного підтвердження зв’язку з провадженням (аудит ЄДРСР R3 № 33).
-        pidtv, uncertain, u_vikni = None, False, []
+        pidtv, uncertain, u_vikni, vidkynuto = None, False, [], []
         if prot is not None and not finished:
             candidates = []
             courts = {kod_sudu(x) for x in g['court_code'].fillna('')} if 'court_code' in g else set()
             doc_ids = set(g.doc_id)
+            nomery = [] if 'nomer_provadzhennia' not in g or svoi_akty is None or svoi_akty.get(c, set()) - doc_ids \
+                else list(g.nomer_provadzhennia.fillna(''))
+            # провадження, яке хоч раз розподіляли цьому судді, не чуже, навіть якщо його актів у ньому немає
+            svoi_prov = set()
+            for _, x in prot.get(kliuch_spravy(c), []):
+                if toi_samyi_suddia(str(x.get('reporting_judge') or ''), judge):
+                    svoi_prov |= rozbir_provadzhennia(x.get('proc_number'))
             for day, record in prot.get(kliuch_spravy(c), []):
                 if pd.notna(day) and (day < lastdoc or day > END):
                     continue
+                dopovidach = str(record.get('reporting_judge') or '').strip()
+                povni = len(kliuch_suddi(dopovidach)[1]) >= 2 and len(kliuch_suddi(judge)[1]) >= 2
+                toi_sud = courts == {kod_sudu(record.get('court_code'))} and '' not in courts
+                zbih = zbih_provadzhennia(record.get('proc_number'), nomery)
+                if povni and toi_sud and not str(record.get('zvireno_doc_id') or '').strip():
+                    if day == lastdoc and toi_samyi_suddia(dopovidach, judge):
+                        vidkynuto.append(f"розподіл самому судді в день акта ({record.get('proc_number') or 'без номера'})")
+                        continue
+                    if (zbih == 'інше' and not toi_samyi_suddia(dopovidach, judge)
+                            and not rozbir_provadzhennia(record.get('proc_number')) & svoi_prov):
+                        vidkynuto.append(f"інше провадження ({record.get('proc_number')})")
+                        continue
+                record = dict(record, nomer_provadzhennia_aktiv='; '.join(x or 'не прочитано' for x in nomery),
+                              zbih_provadzhennia=zbih)
                 prychyny = prychyny_protokolu(day, record, lastdoc, courts, doc_ids)
                 u_vikni.append((day, record, prychyny))
                 if prychyny:
@@ -444,7 +529,7 @@ def run_cases(argv):
                          zriz=END, lastdoc=lastdoc, lastact=lastact, ndocs=len(g),
                          nuhv=(g.judgment_form == 'Ухвала').sum(), nrish=(g.kind == 'DECISION').sum(),
                          kinds=' '.join(g.kind), cat=g.category_name.dropna().iloc[0] if g.category_name.notna().any() else '',
-                         maxgap=maxgap, has_start=pd.notna(start)))
+                         maxgap=maxgap, has_start=pd.notna(start), protokoly_vidkynuto='; '.join(vidkynuto)))
     cs = pd.DataFrame(rows)
     cs['pending'] = cs.stan.eq('незавершена')
     cs['idle'] = (END - cs.lastact).dt.days
