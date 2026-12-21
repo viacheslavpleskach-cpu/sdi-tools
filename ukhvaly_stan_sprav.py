@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Аналіз руху справ судді за всіма документами ЄДРСР (рішення + ухвали).
 
-Автор: В'ячеслав Плескач. Версія 1.7.1 (21.12.2026): порядок слів у ПІБ — спільна функція kliuch_spravy.py 1.2.0
-(додано «Анжеліка БАБИЧ»: ім'я і прізвище великими). Версія 1.7.0 (21.12.2026; контроль R4 на реальних протоколах): 1) ПІБ «Ім'я По батькові Прізвище»
+Автор: В'ячеслав Плескач. Версія 1.7.2 (21.12.2026; патч аудитора, № 61–64): протокол після END не впливає на зріз на
+раніші дати; протокол без дати розподілу або з датою, відмінною від distribution_start, не відкидається (протоколи
+визначення слідчого судді ДСА публікує без distribution_start — для них правила 1.7.0 не діють, стан «не встановлено»);
+номер провадження з кодом суду і без нього — сумісні; код суду — лише додатне число; інше провадження відкидається
+лише після дня останнього акта. Версія 1.7.1 (21.12.2026): порядок слів у ПІБ — спільна функція kliuch_spravy.py 1.2.0
+(додано «Анжеліка БАБИЧ»: ім'я і прізвище великими; «Ілліч» у будь-якій позиції). Версія 1.7.0 (21.12.2026; контроль R4 на реальних протоколах): 1) ПІБ «Ім'я По батькові Прізвище»
 — так записано доповідача у ≈73 % протоколів ДСА 2026 р. (516 із 596 судів) — читалося з ім'ям замість прізвища, тож суддю
 не впізнавали і перевірка повернення справи (№ 60) на справжніх даних не діяла: повернену справу могло бути названо
 «передана»; 2) розподіл самому судді в день його останнього акта — не ознака передачі (слідчий суддя отримав і вирішив
@@ -244,6 +248,11 @@ def rozbir_provadzhennia(s):
     return {(m[1].replace('-', ''), (m[2] or '').lstrip('0'), m[3].lstrip('0'), m[4][-2:]) for m in NOMER_PROV.finditer(t)}
 
 
+def sumisni_provadzhennia(a, b):
+    """Захист від відкидання, коли в одному написанні немає коду суду."""
+    return a[0] == b[0] and a[2:] == b[2:] and (a[1] == b[1] or not a[1] or not b[1])
+
+
 def zbih_provadzhennia(proc_number, nomery_aktiv):
     """Провадження протоколу проти номерів у ВСІХ актах судді в справі (список рядків, '' — номер не прочитано):
     'збіг', 'інше' (кожен акт має номер, жоден не той) або 'не встановлено'."""
@@ -252,8 +261,7 @@ def zbih_provadzhennia(proc_number, nomery_aktiv):
         return 'не встановлено'
     pr = next(iter(pr))
     akty = [rozbir_provadzhennia(x.replace('~', ' ')) for x in nomery_aktiv]
-    toi = lambda a: a[0] == pr[0] and a[2:] == pr[2:] and (a[1] == pr[1] or not a[1] or not pr[1])
-    if any(toi(a) for x in akty for a in x):
+    if any(sumisni_provadzhennia(a, pr) for x in akty for a in x):
         return 'збіг'
     if not all(akty) or any('~' in x for x in nomery_aktiv) or any(a[0] == pr[0] and a[3] != pr[3] for x in akty for a in x):
         return 'не встановлено'           # номер не прочитано або той самий індекс іншого року (перенумерація)
@@ -448,7 +456,9 @@ def run_cases(argv):
                 else list(g.nomer_provadzhennia.fillna(''))
             # провадження, яке хоч раз розподіляли цьому судді, не чуже, навіть якщо його актів у ньому немає
             svoi_prov = set()
-            for _, x in prot.get(kliuch_spravy(c), []):
+            for d_prot, x in prot.get(kliuch_spravy(c), []):
+                if pd.notna(d_prot) and d_prot > END:
+                    continue
                 if toi_samyi_suddia(str(x.get('reporting_judge') or ''), judge):
                     svoi_prov |= rozbir_provadzhennia(x.get('proc_number'))
             for day, record in prot.get(kliuch_spravy(c), []):
@@ -456,14 +466,17 @@ def run_cases(argv):
                     continue
                 dopovidach = str(record.get('reporting_judge') or '').strip()
                 povni = len(kliuch_suddi(dopovidach)[1]) >= 2 and len(kliuch_suddi(judge)[1]) >= 2
-                toi_sud = courts == {kod_sudu(record.get('court_code'))} and '' not in courts
+                code = kod_sudu(record.get('court_code'))
+                toi_sud = courts == {code} and bool(re.fullmatch('[1-9][0-9]*', code))
                 zbih = zbih_provadzhennia(record.get('proc_number'), nomery)
-                if povni and toi_sud and not str(record.get('zvireno_doc_id') or '').strip():
+                data_ok = pd.notna(day) and str(record.get('distribution_start') or '')[:10] == day.date().isoformat()
+                if data_ok and povni and toi_sud and not str(record.get('zvireno_doc_id') or '').strip():
                     if day == lastdoc and toi_samyi_suddia(dopovidach, judge):
                         vidkynuto.append(f"розподіл самому судді в день акта ({record.get('proc_number') or 'без номера'})")
                         continue
-                    if (zbih == 'інше' and not toi_samyi_suddia(dopovidach, judge)
-                            and not rozbir_provadzhennia(record.get('proc_number')) & svoi_prov):
+                    if (day > lastdoc and zbih == 'інше' and not toi_samyi_suddia(dopovidach, judge)
+                            and not any(sumisni_provadzhennia(pr, own)
+                                        for pr in rozbir_provadzhennia(record.get('proc_number')) for own in svoi_prov)):
                         vidkynuto.append(f"інше провадження ({record.get('proc_number')})")
                         continue
                 record = dict(record, nomer_provadzhennia_aktiv='; '.join(x or 'не прочитано' for x in nomery),
