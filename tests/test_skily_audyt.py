@@ -15,12 +15,21 @@ KORIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, KORIN)
 import skily_audyt as S  # noqa: E402
 
+# «Можливості покращення» черги Г рецензії R3 (№ 46): у пакеті аудиту (03_kod/sdi-tools) є лише файли однієї теми, тож
+# тести, що перевіряють шаблони й файли ВСІХ тем конфігу, там пропускаються з поясненням; у клоні (є .git) — ні
+# (TestPovnyiKlon стежить, щоб пропуск не спрацював у репозиторії).
+POVNYI_KLON = all(pathlib.Path(KORIN, f).is_file() for f in
+                  {t.get("shablon") for t in S.konfig()["temy"].values()} - {None})
+TILKY_KLON = unittest.skipUnless(POVNYI_KLON, "у пакеті аудиту немає шаблонів і файлів інших тем — тест конфігу "
+                                              "всіх тем запускається з клону sdi-tools")
+
 
 class TestKonfig(unittest.TestCase):
     def setUp(self):
         self.cfg = S.konfig()
         self.temy = {tema: S.tema_konfig(self.cfg, tema) for tema in self.cfg["temy"]}
 
+    @TILKY_KLON
     def test_temy_i_shablony(self):
         self.assertEqual(set(self.cfg["temy"]), {"edrsr", "edrsr_r3", "edrsr_r4", "praktyka", "praktyka_r3", "praktyka_r4"})
         for tema, t in self.temy.items():
@@ -30,6 +39,7 @@ class TestKonfig(unittest.TestCase):
             self.assertNotIn(S.VLASNYK_NOREPLY, s)
         self.assertTrue(pathlib.Path(KORIN, "skily_audyt_instruktsiia_proektu.md").is_file())
 
+    @TILKY_KLON
     def test_kontrol_symptomiv(self):
         """Тема з ключем kontrol: скрипт існує, шаблон має {KONTROL}, скрипт кладеться в пакет (аудит практики, 20.12.2026)."""
         t = self.cfg["temy"]["praktyka"]
@@ -38,6 +48,7 @@ class TestKonfig(unittest.TestCase):
         self.assertIn("bezpechne_rozpakuvannia.py", t["sdi_tools"])   # № 35: test_vrp_kesh без нього не завантажувався
         self.assertIn("{KONTROL}", pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8"))
 
+    @TILKY_KLON
     def test_kolonka_perevirka(self):
         for tema, t in self.temy.items():
             s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
@@ -55,6 +66,7 @@ class TestKonfig(unittest.TestCase):
                     self.assertIn(k, z, f"{tema} {z.get('id')}: {k}")
                 self.assertIsInstance(z["cmd"], list)
 
+    @TILKY_KLON
     def test_faily_sdi_tools_isnuiut(self):
         for tema, t in self.temy.items():
             for f in t["sdi_tools"]:
@@ -79,6 +91,7 @@ class TestRaund3(unittest.TestCase):
     def setUp(self):
         self.cfg = S.konfig()
 
+    @TILKY_KLON
     def test_bazova_tema(self):
         t = S.tema_konfig(self.cfg, "praktyka_r3")
         b = S.tema_konfig(self.cfg, "praktyka")
@@ -126,6 +139,7 @@ class TestRaund3(unittest.TestCase):
             S.matrytsia_paketa(pathlib.Path(KORIN, "audyt_matrytsia.py"), None, KORIN, pathlib.Path(d), nenul)
             self.assertTrue(nenul)
 
+    @TILKY_KLON
     def test_statusy_1_36(self):
         d = json.loads(pathlib.Path(KORIN, "audyt_praktyka_statusy.json").read_text(encoding="utf-8"))
         self.assertEqual([x["n"] for x in d["punkty"]], list(range(1, 37)))
@@ -326,6 +340,7 @@ class TestRaund4(unittest.TestCase):
     def setUp(self):
         self.cfg = S.konfig()
 
+    @TILKY_KLON
     def test_tema_r4(self):
         t = S.tema_konfig(self.cfg, "praktyka_r4")
         r3 = S.tema_konfig(self.cfg, "praktyka_r3")
@@ -351,6 +366,7 @@ class TestRaund4(unittest.TestCase):
         for f in (t["statusy"], "audyt_kontrol_praktyky.py", "audyt_testy_paketa.py", "vpvs_docx_zvirka.py"):
             self.assertIn(f, t["sdi_tools"])
 
+    @TILKY_KLON
     def test_statusy_r4(self):
         t = S.tema_konfig(self.cfg, "praktyka_r4")
         d = json.loads(pathlib.Path(KORIN, t["statusy"]).read_text(encoding="utf-8"))
@@ -524,6 +540,12 @@ class TestPaketR4_46(unittest.TestCase):
             p = pathlib.Path(KORIN, f)
             if p.suffix in (".py", ".md", ".json", ".txt", ".sh", ".csv") and p.is_file():
                 self.assertIsNone(S.SEKRETY.search(p.read_text(encoding="utf-8", errors="replace")), f)
+
+
+class TestPovnyiKlon(unittest.TestCase):
+    def test_u_kloni_ne_propuskaietsia(self):
+        if pathlib.Path(KORIN, ".git").exists():
+            self.assertTrue(POVNYI_KLON, "у клоні sdi-tools бракує шаблону якоїсь теми skily_audyt.json")
 
 
 if __name__ == "__main__":

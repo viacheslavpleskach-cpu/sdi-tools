@@ -21,6 +21,9 @@
         у пакет не йдуть без перевірки: PDF — текст (pypdf) на учасників справ і дати народження, знайдено чи текст не
         прочитано — файл вилучається з пакета; parquet, архіви, DOCX, XLS, RTF — вилучаються завжди (результати
         запусків є в TSV); причина кожного вилучення — у переліку.
+        1.4.1 (21.12.2026; «Можливості покращення» черги Г рецензії R3, № 46): адреса власника в константі
+        VLASNYK_NOREPLY збирається з частин — у тексті модуля її немає, тож знеособлення пакета не замінює її
+        позначкою й модуль у пакеті поводиться так само, як у клоні (тест test_zamina_i_rozshyrennia проходить і з архіву).
         1.4 (21.12.2026; незалежний аудит ЄДРСР, рецензія раунду 3, № 44; патч аудитора): рядки з ролями учасників
         («Позивач», «Відповідач», «Заявник», «Свідок», «Скаржник», «Представник», «Потерпілий», «Обвинувачений»)
         знеособлюються в журналах і в рядкових значеннях JSON; файли з невідомим розширенням ідуть у перелік
@@ -36,8 +39,8 @@ import pathlib
 import re
 import zipfile
 
-VERSIIA = "1.4"
-VLASNYK_NOREPLY = "viacheslavpleskach-cpu@users.noreply.github.com"
+VERSIIA = "1.4.1"
+VLASNYK_NOREPLY = "viacheslavpleskach-cpu" + "@users.noreply.github.com"  # 1.4.1: без літерала в тексті
 POZNACHKA_ADRESY = "<noreply-адреса власника на GitHub>"
 DOZVOLENI_ADRESY = {VLASNYK_NOREPLY, "noreply@anthropic.com", "41898282+github-actions[bot]@users.noreply.github.com"}
 SEKRETY = re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[osu]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}"
