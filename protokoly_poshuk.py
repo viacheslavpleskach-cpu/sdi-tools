@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 2.5.1 (21.12.2026): ПІБ «Ім'я По батькові Прізвище» і «Ім'я ПРІЗВИЩЕ» — і в запиті
+Автор: В'ячеслав Плескач. Версія 2.6.0 (21.12.2026): --judge порівнює ОСОБУ, а не рядок: будь-який запис ПІБ («Вовк С. В.»,
+«Вовк Сергій Володимирович», «Сергій Володимирович Вовк») дає той самий результат (раніше «Вовк С. В.» давало 0 без
+попередження), і лише за reporting_judge — суддею, якого визначив САМЕ ЦЕЙ протокол; рівень збігу — колонка judge_zbig.
+Протоколи, де суддю названо доповідачем лише в складі на час публікації (judges_field; протокол обрав іншого чи нікого), —
+кількістю в межах перевірки, з --usi-polia — у виводі з позначкою. Лише прізвище — попередження з переліком осіб; нічого
+не знайдено — перелік подібних прізвищ. Апостроф у прізвищі — будь-який (і для --uchasnyk). Версія 2.5.1 (21.12.2026): ПІБ «Ім'я По батькові Прізвище» і «Ім'я ПРІЗВИЩЕ» — і в запиті
 --judge (раніше «Сергій Володимирович Вовк» шукало «сергій»), і в полі складу (--uchasnyk у 4 судах не впізнавав суддю
 «Анжеліка БАБИЧ»); порядок слів — kliuch_spravy.py 1.2.0. Версія 2.5.0 (21.12.2026; аудит ЄДРСР, рецензія R4): № 57 (патч аудитора) — за міжрічного конфлікту
 застаріла версія протоколу відкидається за таблицями konflikty_mizhrichni_РРРР усіх охоплених років ДО фільтрів запиту:
@@ -70,7 +75,7 @@ edrsr_vybirka.py meta --case-file <out.tsv> --court <код>). Версія 1.6 
   python3 protokoly_poshuk.py --court 2606 --type "повторного" --years 2024-2025 --out povtorni.tsv
 
 Фільтри (поєднуються через І): --case (номер справи або шаблон із %), --court (код ЄДРСР, 3 чи 4 цифри),
---judge (частина ПІБ судді-доповідача; шукає і в повному ПІБ поля judges_field — потребує --details),
+--judge (суддя-доповідач, якого визначив протокол: ПІБ у будь-якому записі або лише прізвище; прізвище — повністю),
 --type (частина виду протоколу), --from/--to (дата розподілу або внесення, РРРР-ММ-ДД), --years (роки файлів).
 Без --out друкує результат на екран (до 200 рядків).
 """
@@ -80,7 +85,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.5.1'
+VERSIIA = '2.6.0'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -259,6 +264,33 @@ def prizvyshche_zapytu(judge):
     return pr[0]
 
 
+def like_prizvyshcha(judge):
+    """Прізвище запиту для ILIKE: апостроф у даних — «'», «’», «ʼ» чи «`», тож у шаблоні — будь-який один знак."""
+    return prizvyshche_zapytu(judge).replace("'", '_')
+
+
+LYSHE_SKLAD = 'лише склад на час публікації'
+
+
+def zbig_dopovidacha(dopovidach, pole, zapyt):
+    """--judge (2.6.0): (позначка, вид). Вид: 'так' — протокол визначив цього суддю; 'sklad' — він доповідач лише в
+    judges_field (склад на час публікації); 'kolegiia' — лише член колегії; 'insha' — інша особа."""
+    r = zbig_osoby(zapyt, dopovidach or '')
+    if r:
+        if r != 'неповний':
+            return r, 'так'
+        return ('лише прізвище' if not osoba(zapyt)[1] else 'неповний — перевірити'), 'так'
+    kolegiia, pary = False, sklad(pole)
+    if pary is None and osoba(zapyt)[0] in (pole or '').lower().translate(APOS):
+        return 'невідомий формат складу — перевірити', 'sklad'
+    for rol, imia in pary or []:
+        if zbig_osoby(zapyt, imia):
+            if 'доповідач' in rol or rol.startswith('слідчий'):
+                return LYSHE_SKLAD, 'sklad'
+            kolegiia = True
+    return '', 'kolegiia' if kolegiia else 'insha'
+
+
 SUMNIVNI_MAKS = 500
 
 
@@ -289,6 +321,39 @@ def dodaty_zbig(a, cols, rows):
             SUMNIVNI['uchasnyk_zbig'] = sumnivni(cols, rows, 'uchasnyk_zbig')
             MEZHI.uvaga(f'у {n} протоколах збіг особи неповний чи формат складу не розпізнано (колонка uchasnyk_zbig) — '
                   'звірити з текстом протоколу.')
+    if a.judge and not a.uchasnyk and 'reporting_judge' in cols:
+        i = cols.index('reporting_judge')
+        j = cols.index('judges_field') if 'judges_field' in cols else None
+        nov, vyd, osoby, inshi = [], {}, {}, {}
+        for r in rows:
+            pozn, v = zbig_dopovidacha(r[i], r[j] if j is not None else '', a.judge)
+            vyd[v] = vyd.get(v, 0) + 1
+            if v == 'так':
+                kl = osoba(r[i])
+                kl = (kl[0], ''.join(b for b, _ in kl[1]))
+                osoby.setdefault(kl, r[i])
+            elif v == 'insha' and r[i] and prizvyshche_zapytu(a.judge) in r[i].lower().translate(APOS):
+                inshi[r[i]] = inshi.get(r[i], 0) + 1
+            if v == 'так' or (v == 'sklad' and a.usi_polia):
+                nov.append(tuple(r) + (pozn,))
+        rows = nov
+        cols.append('judge_zbig')
+        n = sum(1 for r in rows if 'перевірити' in r[-1])
+        if n:
+            SUMNIVNI['judge_zbig'] = sumnivni(cols, rows, 'judge_zbig')
+            MEZHI.uvaga(f'у {n} протоколах збіг доповідача із запитом неповний (колонка judge_zbig) — звірити з текстом протоколу.')
+        if not osoba(a.judge)[1]:
+            MEZHI.uvaga(f'--judge «{a.judge}» — лише прізвище: можливі тезки; осіб за ініціалами: {len(osoby)}'
+                        + (' (' + '; '.join(sorted(osoby.values())[:10]) + ('; …' if len(osoby) > 10 else '') + ')' if osoby else ''))
+        if vyd.get('sklad'):
+            MEZHI.uvaga(f"{vyd['sklad']} протоколів, де суддю названо доповідачем лише в складі на час публікації "
+                        '(judges_field), а сам протокол визначив іншого суддю чи нікого, — '
+                        + ('включено з позначкою в judge_zbig.' if a.usi_polia else 'не включено (показати: --usi-polia).'))
+        if vyd.get('kolegiia'):
+            MEZHI.uvaga(f"{vyd['kolegiia']} протоколів, де суддя — лише член колегії, не включено (показати: --uchasnyk).")
+        if not vyd.get('так') and inshi:
+            MEZHI.uvaga(f'--judge «{a.judge}»: такого доповідача немає; подібні прізвища чи інші ініціали: '
+                        + '; '.join(f'{x} ({n})' for x, n in sorted(inshi.items(), key=lambda t: -t[1])[:8]))
     if a.storona and 'uchasnyky' in cols:
         i = cols.index('uchasnyky')
         tok = [x for x in re.split(r"[\s,;]+", a.storona) if len(x) > 1]
@@ -353,9 +418,11 @@ def poshuk_dysk(a):
     dexpr = DATE_ANY                              # 2.3.0 (№ 23): одна формула
     if a.dfrom: w.append(f"substr({dexpr},1,10) >= '{a.dfrom}'")
     if a.dto: w.append(f"substr({dexpr},1,10) <= '{a.dto}'")
-    jw = f"(reporting_judge ILIKE '%{esc(a.judge)}%'" + (f" OR judges_field ILIKE '%{esc(a.judge)}%')" if a.details else ')') if a.judge else None
+    # 2.6.0: у SQL — лише прізвище; особа — dodaty_zbig
+    jl = esc(like_prizvyshcha(a.judge)) if a.judge else None
+    jw = f"(reporting_judge ILIKE '%{jl}%'" + (f" OR judges_field ILIKE '%{jl}%')" if a.details else ')') if a.judge else None
     if a.uchasnyk:                                   # 2.1.0: у SQL — лише прізвище; особа й роль — dodaty_zbig
-        jw = f"judges_field ILIKE '%{esc(prizvyshche_zapytu(a.judge))}%'"
+        jw = f"judges_field ILIKE '%{jl}%'"
     parts = []
     for y in years:
         core = fetch(FILES[y][0], os.path.join(a.cache, f'protokoly_core_{y}.tsv.gz'))
@@ -391,6 +458,7 @@ def poshuk_dysk(a):
         show = ['date_any', 'court_code', 'case_number', 'proc_number', 'doc_form', 'protocol_type', 'ground', 'reporting_judge', 'excluded_count', 'participating_count']
         if a.details: show += ['judges_field', 'excluded_judges']
         if 'uchasnyk_zbig' in cols: show += ['uchasnyk_zbig']
+        if 'judge_zbig' in cols: show += ['judge_zbig']
         idx = [cols.index(c) for c in show]
         print('\t'.join(show))
         for r in rows[:200]:
@@ -582,9 +650,10 @@ def poshuk_indeks(a):
         for tok in [x for x in re.split(r"[\s,;]+", a.storona) if len(x) > 1]:
             w.append(f"uchasnyky ILIKE '%{esc(tok.strip('.'))}%'")
     if a.judge and a.uchasnyk:                     # 2.1.0: у SQL — лише прізвище; особа й роль — dodaty_zbig
-        w.append(f"judges_field ILIKE '%{esc(prizvyshche_zapytu(a.judge))}%'")
+        w.append(f"judges_field ILIKE '%{esc(like_prizvyshcha(a.judge))}%'")
     elif a.judge:
-        w.append(f"(reporting_judge ILIKE '%{esc(a.judge)}%' OR judges_field ILIKE '%{esc(a.judge)}%')")
+        jl = esc(like_prizvyshcha(a.judge))        # 2.6.0: у SQL — лише прізвище; особа — dodaty_zbig
+        w.append(f"(reporting_judge ILIKE '%{jl}%' OR judges_field ILIKE '%{jl}%')")
     fs = []
     if grupy is None and a.storona and not (a.type or a.judge):
         fs = [ix_file(a, tag(y), f'storony_{y}.parquet') for y in roky]     # лише учасник: тонкий файл
@@ -689,6 +758,8 @@ def poshuk_indeks(a):
         show += ['judges_field', 'excluded_judges', 'zvit_vykliucheni', 'zvit_obrano']
     if 'uchasnyk_zbig' in cols:
         show += ['uchasnyk_zbig']
+    if 'judge_zbig' in cols:
+        show += ['judge_zbig']
     if a.storona or a.details:
         show += ['uchasnyky']
     if 'storona_zbig' in cols:
@@ -711,6 +782,8 @@ def main():
     ap.add_argument('--details', action='store_true', help='у виводі на екран: склад, виключені судді, звіт про розподіл, учасники')
     ap.add_argument('--uchasnyk', action='store_true',
                     help='лише протоколи, де --judge — член колегії (головуючий чи учасник), але не доповідач; вмикає --details')
+    ap.add_argument('--usi-polia', action='store_true',
+                    help='з --judge: також протоколи, де суддя — доповідач лише в складі на час публікації (judges_field)')
     ap.add_argument('--dzherelo', choices=['auto', 'indeks', 'dysk'], default='auto',
                     help='auto — покажчик protokoly-indeks (GitHub), якщо недоступний — Диск (16.11.2023–08.02.2026)')
     ap.add_argument('--cache', default=os.path.expanduser('~/.cache/protokoly'))

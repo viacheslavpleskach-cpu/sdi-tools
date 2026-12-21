@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Аналіз руху справ судді за всіма документами ЄДРСР (рішення + ухвали).
 
-Автор: В'ячеслав Плескач. Версія 1.7.2 (21.12.2026; патч аудитора, № 61–64): протокол після END не впливає на зріз на
+Автор: В'ячеслав Плескач. Версія 1.8.0 (21.12.2026; аудит ЄДРСР, № 65–66): 1) № 65 (патч аудитора) — акти цього судді до END
+звіряються за doc_id між таблицею видів і таблицею суду в обох напрямах; розбіжність чи нечитаний акт (NOTEXT) — «не
+встановлено» з переліком (zvirka_aktiv, brakuie_doc_id, poza_sudom_doc_id, neprochytani_doc_id); без doc_id у таблиці суду —
+попередження. Якщо актів бракує — <out>.povnyi_perelik.tsv: усі акти судді в цих справах (колонка brakuie), готовий вхід для
+edrsr.py texts → uhv → cases. Справи судді, яких немає в таблиці видів, — попередження з кількістю. 2) № 66 (патч аудитора) —
+«незавершена» після рішення → «не встановлено»; пізніші акти — pislia_rishennia_doc_id, їхнє провадження —
+pislia_rishennia_provadzhennia (інше / те саме / не встановлено, з номером). 3) Кандидати на звірку: dzherelo_daty (поле, з
+якого взято дату) і hrupa_zvirky — розподіл самому судді в день акта без дати розподілу (слідчий суддя); це лише
+групування: рядок і стан «не встановлено» лишаються. Версія 1.7.2 (21.12.2026; патч аудитора, № 61–64): протокол після END не впливає на зріз на
 раніші дати; протокол без дати розподілу або з датою, відмінною від distribution_start, не відкидається (протоколи
 визначення слідчого судді ДСА публікує без distribution_start — для них правила 1.7.0 не діють, стан «не встановлено»);
 номер провадження з кодом суду і без нього — сумісні; код суду — лише додатне число; інше провадження відкидається
@@ -317,6 +325,57 @@ def prychyny_protokolu(day, record, lastdoc, courts, doc_ids):
     return p
 
 
+HRUPA_DEN_AKTA = 'той самий суддя, внесено в день акта, дата розподілу невідома'
+
+
+def dzherelo_daty(record):
+    """З якого поля взято date_any протоколу (порядок — protokoly_poshuk.date_any_sql)."""
+    for pole, nazva in (('distribution_start', 'дата розподілу'), ('entry_date', 'дата внесення (дата розподілу невідома)'),
+                        ('doc_create_date', 'дата створення документа (дата розподілу невідома)')):
+        if str(record.get(pole) or '').strip():
+            return nazva
+    return 'немає дати'
+
+
+def prot_vid(prot, sprava, vid, do):
+    """Усі протоколи справи від дня vid до do, і без дати, — також ті, що відкинуто як інше провадження."""
+    return [x for d, x in (prot or {}).get(kliuch_spravy(sprava), []) if pd.isna(d) or vid <= d <= do]
+
+
+def provadzhennia_pislia(g, later):
+    """№ 66: провадження актів після рішення проти провадження рішення. Лише розмежування — результату розгляду не доводить."""
+    if later.empty:
+        return ''
+    if 'nomer_provadzhennia' not in g:
+        return 'не встановлено (таблиця видів до 1.7.0)'
+    nomery = lambda t: [rozbir_provadzhennia(x.replace('~', ' ')) for x in t.nomer_provadzhennia.fillna('')]
+    rish, pislia = nomery(g[g.kind.eq('DECISION')]), nomery(later)
+    vsi = [a for x in rish for a in x]
+    if any(sumisni_provadzhennia(a, b) for x in pislia for a in x for b in vsi):
+        return 'те саме'
+    if not all(rish) or not all(pislia):
+        return 'не встановлено'
+    return 'інше: ' + ' '.join(dict.fromkeys(z.lstrip('~') for x in later.nomer_provadzhennia for z in x.split()))
+
+
+def zapysaty_povnyi_perelik(allc, inshi, end, nepovni, k, out_cases):
+    """№ 65: <out>.povnyi_perelik.tsv — усі акти судді до END у справах, де в таблиці видів їх бракує (колонка brakuie);
+    вхід для «edrsr.py texts --in …» → uhv → cases. Старий файл видаляється."""
+    path = out_cases + '.povnyi_perelik.tsv'
+    if not nepovni:
+        if os.path.exists(path):
+            os.remove(path)
+        return None
+    df = allc[~inshi & (allc.d <= end) & allc.cause_num.isin(set(k.cause_num))].drop(columns=['d']).copy()
+    df['brakuie'] = (~df.doc_id.isin(set(k.doc_id))).map({True: 'так', False: ''})
+    tmp = f'{path}.{os.getpid()}.tmp'
+    df.to_csv(tmp, sep='\t', index=False)
+    os.replace(tmp, path)
+    print(f'УВАГА: у {len(nepovni)} справах таблиця видів не має всіх актів судді (бракує {int((df.brakuie == "так").sum())}) → '
+          f'{path}: повний перелік для edrsr.py texts → uhv → cases.')
+    return path
+
+
 def zapysaty_na_zvirku(rows, out_cases):
     """1.5.0: <out>.peredacha_na_zvirku.tsv — протоколи справ зі станом «не встановлено» через протоколи: усі поля
     протоколу, причини, doc_id останніх актів судді, порожня колонка zvireno_doc_id (заповнити після ручної звірки
@@ -329,6 +388,7 @@ def zapysaty_na_zvirku(rows, out_cases):
         return None
     df = pd.DataFrame(rows)
     pershi = ['sprava', 'suddia', 'ostannii_akt_suddi', 'doc_id_ostannikh_aktiv', 'prychyny', 'lyshe_zvirka',
+              'hrupa_zvirky', 'dzherelo_daty',
               'zbih_provadzhennia', 'nomer_provadzhennia_aktiv']
     df = df[pershi + [c for c in df.columns if c not in pershi + ['zvireno_doc_id']] + ['zvireno_doc_id']]
     tmp = f'{path}.{os.getpid()}.tmp'
@@ -336,6 +396,10 @@ def zapysaty_na_zvirku(rows, out_cases):
     os.replace(tmp, path)
     n_spr = df.sprava.nunique()
     n_z = int((df.lyshe_zvirka == 'так').sum())
+    n_h = int((df.hrupa_zvirky != '').sum())
+    if n_h:
+        print(f'  з них {n_h} — {HRUPA_DEN_AKTA} (колонка hrupa_zvirky): перевіряти першими; стан не змінено, повноту '
+              'покажчика протоколів до END звірити окремо.')
     print(f'Кандидати на ручну звірку передачі: {len(df)} протоколів у {n_spr} справах (з них лише без звірки — {n_z}) '
           f'→ {path}. Заповнити zvireno_doc_id (doc_id акта судді) лише після звірки суду, інстанції, ролі й '
           'провадження; збережіть копію і повторіть cases з повним --protokoly та копією --zvirka.')
@@ -412,7 +476,7 @@ def run_cases(argv):
     if 'category_name' not in k.columns:
         k['category_name'] = None
     output = os.path.splitext(argv[3])[0] + '.tsv' if argv[3].lower().endswith(('.pkl', '.pickle')) else argv[3]
-    for target in (output, output + '.peredacha_na_zvirku.tsv'):
+    for target in (output, output + '.peredacha_na_zvirku.tsv', output + '.povnyi_perelik.tsv'):
         for src in (argv[0], argv[1], prot_path, *zvirka):
             if src and (os.path.realpath(src) == os.path.realpath(target) or
                         (os.path.exists(target) and os.path.exists(src) and os.path.samefile(src, target))):
@@ -426,10 +490,23 @@ def run_cases(argv):
     inshi = ~allc.judge.fillna('').map(lambda v: toi_samyi_suddia(v, judge))
     oth = allc[inshi & (allc.d <= END) & allc.cause_num.isin(k.cause_num.unique())]
     othlast = oth.groupby('cause_num').d.max()
+    # 1.8.0: акти інших суддів від дня останнього акта судді включно (для групування кандидатів)
+    ostannii = k.groupby('cause_num').d.max()
+    othvid = oth[oth.d >= oth.cause_num.map(ostannii)].groupby('cause_num').d.max()
     # 1.7.0: інше провадження доводиться лише за номерами в УСІХ актах судді; акт судді поза таблицею видів — номер невідомий
     svoi_akty = (allc[~inshi & (allc.d <= END)].groupby('cause_num').doc_id.agg(lambda x: {str(v) for v in x}).to_dict()
                  if 'doc_id' in allc.columns else None)
-    rows, na_zvirku = [], []
+    # № 65. Для старих таблиць без doc_id результат є лише попереднім.
+    if svoi_akty is None:
+        print('УВАГА: немає doc_id у таблиці суду. Повноту актів не перевірено. '
+              'Для висновку повторіть із повним переліком актів та doc_id.', file=sys.stderr)
+    # № 65: справа судді, повністю відсутня в таблиці видів, у результат не потрапляє — лише попередження
+    svoi_vsi = allc[~inshi & (allc.d <= END)]
+    poza = sorted(set(svoi_vsi.cause_num.fillna('')) - set(k.cause_num) - {''})
+    if poza:
+        print(f'УВАГА: {len(poza)} справ цього судді є в таблиці суду, але немає в таблиці видів — у результат не '
+              f'включено (перші: {", ".join(poza[:5])}). Якщо вони мають бути в переліку, доповніть таблицю видів.', file=sys.stderr)
+    rows, na_zvirku, nepovni = [], [], []
     for c, g in k.sort_values(['d', 'doc_id']).groupby('cause_num'):
         st = g[g.kind.isin(START)]
         start = st.d.min() if len(st) else pd.NaT
@@ -448,6 +525,7 @@ def run_cases(argv):
         inshyi_akt = ol if (not finished) and pd.notna(ol) and ol > lastdoc else pd.NaT
         # Позитивний висновок вимагає ручного підтвердження зв’язку з провадженням (аудит ЄДРСР R3 № 33).
         pidtv, uncertain, u_vikni, vidkynuto = None, False, [], []
+        n_zvirky = len(na_zvirku)
         if prot is not None and not finished:
             candidates = []
             courts = {kod_sudu(x) for x in g['court_code'].fillna('')} if 'court_code' in g else set()
@@ -514,7 +592,8 @@ def run_cases(argv):
                 r.update(sprava=c, suddia=judge, ostannii_akt_suddi=lastdoc.date(), doc_id_ostannikh_aktiv=akty,
                          prychyny='; '.join(prychyny) or 'протокол придатний; справа: кілька кандидатів, різні '
                          'провадження, повернення чи неповні ініціали',
-                         lyshe_zvirka='так' if prychyny == [BEZ_ZVIRKY] else 'ні', zvireno_doc_id=record.get('zvireno_doc_id', ''))
+                         lyshe_zvirka='так' if prychyny == [BEZ_ZVIRKY] else 'ні', dzherelo_daty=dzherelo_daty(record),
+                         hrupa_zvirky='', zvireno_doc_id=record.get('zvireno_doc_id', ''))
                 na_zvirku.append(r)
         left = pidtv is not None
         if finished:
@@ -532,10 +611,50 @@ def run_cases(argv):
             stan, pidstava = 'незавершена', f'відкрито {start.date()}, підсумкового акта до {END.date()} немає'
         else:
             stan, pidstava = 'без відкриття', 'ухвали про відкриття чи прийняття у вибірці немає'
+        # № 65. Контроль має пріоритет і над передачею, і над завершенням.
+        actual = set(g.doc_id)
+        expected = svoi_akty.get(c, set()) if svoi_akty is not None else set()
+        missing = sorted(expected - actual - {'nan', ''})
+        unmatched = sorted(actual - expected) if svoi_akty is not None else []
+        unread = sorted(set(g.loc[g.kind.eq('NOTEXT'), 'doc_id']))
+        issues = []
+        if missing:
+            issues.append('бракує актів судді у таблиці видів: ' + ', '.join(missing))
+        if unmatched:
+            issues.append('немає відповідності в таблиці суду: ' + ', '.join(unmatched))
+        if expected.intersection({'nan', ''}):
+            issues.append('порожній doc_id у таблиці суду')
+        if unread:
+            issues.append('вид акта не встановлено: ' + ', '.join(unread))
+        # № 66. Наступний акт не встановлює поновлення первісного розгляду.
+        decisions = g.loc[g.kind.eq('DECISION'), 'd']
+        later = g[g.d > decisions.max()] if not decisions.empty else g.iloc[:0]
+        if not later.empty and stan == 'незавершена':
+            issues.append('після рішення є інші акти. Звірити провадження і поновлення розгляду')
+        if issues:
+            stan, pidstava = 'не встановлено', '. '.join(issues)
+            left = finished = False
+        coverage = ('немає doc_id у таблиці суду' if svoi_akty is None else
+                    'розбіжність' if missing or unmatched or expected.intersection({'nan', ''}) else 'зіставлено')
+        if missing or expected.intersection({'nan', ''}):
+            nepovni.append(c)
+        # 1.8.0: групування для ручної звірки (рішення аудитора щодо № 62): стан і кандидат не змінюються
+        dlia_hrupy = (na_zvirku[n_zvirky:] if coverage == 'зіставлено' and not unread and pd.isna(othvid.get(c, pd.NaT)) else [])
+        if len(dlia_hrupy) == 1 and len(prot_vid(prot, c, lastdoc, END)) == 1:
+            r = dlia_hrupy[0]
+            if (toi_samyi_suddia(str(r.get('reporting_judge') or ''), judge) and len(kliuch_suddi(judge)[1]) >= 2
+                    and len(kliuch_suddi(str(r.get('reporting_judge') or ''))[1]) >= 2
+                    and not str(r.get('distribution_start') or '').strip()
+                    and courts == {kod_sudu(r.get('court_code'))} and re.fullmatch('[1-9][0-9]*', kod_sudu(r.get('court_code')))
+                    and all(str(r.get(x) or '')[:10] == lastdoc.date().isoformat() for x in ('entry_date', 'doc_create_date'))):
+                r['hrupa_zvirky'] = HRUPA_DEN_AKTA
         ds = g.d.sort_values().drop_duplicates()
         gaps = ds.diff().dt.days
         maxgap = gaps.max() if len(ds) > 1 else 0
-        rows.append(dict(case=c, start=start, first_doc=g.d.min(), first_fin=first_fin, last_fin=last_fin,
+        rows.append(dict(case=c, zvirka_aktiv=coverage, brakuie_doc_id=' '.join(missing),
+                         poza_sudom_doc_id=' '.join(unmatched), neprochytani_doc_id=' '.join(unread),
+                         pislia_rishennia_doc_id=' '.join(later.doc_id),
+                         pislia_rishennia_provadzhennia=provadzhennia_pislia(g, later), start=start, first_doc=g.d.min(), first_fin=first_fin, last_fin=last_fin,
                          finished=finished, left=left, inshyi_akt=inshyi_akt, stan=stan, pidstava=pidstava,
                          zriz=END, lastdoc=lastdoc, lastact=lastact, ndocs=len(g),
                          nuhv=(g.judgment_form == 'Ухвала').sum(), nrish=(g.kind == 'DECISION').sum(),
@@ -548,12 +667,13 @@ def run_cases(argv):
     cs['dur'] = (cs.last_fin - cs.start).dt.days
     out_cases = zapysaty_tablytsiu(cs, argv[3])
     zapysaty_na_zvirku(na_zvirku, out_cases)
+    zapysaty_povnyi_perelik(allc, inshi, END, nepovni, k, out_cases)
     nevst = int((cs.stan == 'не встановлено').sum())
     print('справ', len(cs), 'з відкриттям', cs.has_start.sum(), 'завершено', cs.finished.sum(),
           'передано іншим (за протоколом)', cs.left.sum(), 'незавершено', cs.pending.sum(), 'стан не встановлено', nevst)
     if nevst:
         print(f'УВАГА: у {nevst} справах станом на {END.date()} недостатньо доказів передачі або актуального стану — стан не '
-              'встановлено; для висновку перевірити протоколи розподілу (protokoly_poshuk.py --case …, далі --protokoly), '
+              'встановлено (причина — pidstava); для висновку перевірити повноту актів, протоколи розподілу (protokoly_poshuk.py --case …, далі --protokoly), '
               'провадження, роль судді й інстанцію.')
 
 
