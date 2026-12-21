@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Пошук в індексі історії «Стан розгляду справ» (з 01.01.2023; кінець періоду — у stan_indeks_meta.json) для висновків.
 
-Версія 1.13.1 (20.12.2026; незалежний аудит ЄДРСР № 22): примітка suddia — порівняння судді із судом лише як
+Версія 1.14.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 48): теки кешу інших збірок прибираються лише після
+успішного запуску з відомою версією збірки й без пошкоджених файлів (раніше — до завантаження нової); остання справна
+копія для «версія невідома» — лише з перевіркою SHA-256. Версія 1.13.1 (20.12.2026; незалежний аудит ЄДРСР № 22): примітка suddia — порівняння судді із судом лише як
 частота записів системи (однакову похибку не перевірено, Довідник, розд. 4.4), без «для порівняння придатні».
 Версія 1.13.0 (20.12.2026): ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10); індекс stan_istoriia заморожено з ключем версії 1 — sprava шукає
 за обома ключами (обидва шарди). Версія 1.12.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш і межі перевірки — через kesh_perevirka.py. Якщо
@@ -111,7 +113,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (1.12.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (1.13.0, аудит ЄДРСР № 10)
 
-VERSIIA = '1.13.1'
+VERSIIA = '1.14.0'
 MEZHI = kp.Mezhi('stan_poshuk.py', VERSIIA)
 
 FOLDER = '145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi'
@@ -186,8 +188,6 @@ def list_folder(folder):
 DEFAULT_META = {'vid': '2023-01-02', 'do': '2026-10-30', 'misiats_do': '2026-09', 'intervaly_do': '2026-10-30', 'khvist_folder': ''}
 _meta = None
 _meta_lock = threading.Lock()   # 1.9: метадані читаються один раз і публікуються лише повністю
-_kesh_lock = threading.Lock()   # 1.9: прибирання старих тек кешу — один раз за запуск
-_kesh_prybrano = False
 def meta(a):
     """Період індексу (1.8): stan_indeks_meta.json з теки індексу. 1.12.0: якщо опис не прочитано — поле
     «versiia_nevidoma» з причиною; період — типовий, але з явною позначкою в межах перевірки."""
@@ -275,20 +275,14 @@ def get(name, a):
     # — 1.12.0: лише коли версію поточної збірки відомо.
     tag = 'idx_' + re.sub(r'\W', '', zibrano) if zibrano else 'idx_nevidoma'
     kd = os.path.join(a.kesh, tag)
-    global _kesh_prybrano
-    with _kesh_lock:                                   # 1.9: один раз за запуск, не з кожного потоку
-        os.makedirs(kd, exist_ok=True)
-        if not _kesh_prybrano and zibrano:
-            for old in os.listdir(a.kesh):
-                if old.startswith('idx_') and old != tag:
-                    shutil.rmtree(os.path.join(a.kesh, old), ignore_errors=True)
-            _kesh_prybrano = True
+    # Не видаляти останню копію до перевірки повної нової збірки.
+    os.makedirs(kd, exist_ok=True)
     p = os.path.join(kd, name)
     if not zibrano and not os.path.exists(p):         # 1.12.0: версія невідома — остання справна копія іншої збірки
         kand = []
         for old in os.listdir(a.kesh):
             q = os.path.join(a.kesh, old, name)
-            if old.startswith('idx_') and old != tag and kp.perevir_format(q, 'parquet', povno=False) is None:
+            if old.startswith('idx_') and old != tag and kp.stan_keshu(q, 'parquet', None)[0] == kp.NEVIDOMA:
                 kand.append((os.path.getmtime(q), q, old))
         if kand:
             _, q, old = max(kand)
@@ -751,6 +745,27 @@ def mezhi_zapusku(a):
     out = a.pidsumok or (a.tsv if a.cmd in ('sprava', 'spysok') else None)
     if out:
         print('Межі перевірки:', MEZHI.zapysaty(out, indeks_do=mt['do'], prirosty_do=a._kh_do))
+    prybraty_staryi_kesh(a, mt)
+
+
+def prybraty_staryi_kesh(a, mt):
+    """1.14.0 (аудит ЄДРСР, рецензія R3, № 48): теки кешу інших збірок прибираються лише після успішного запуску
+    з відомою версією поточної збірки — коли кожен прочитаний цим запуском файл перевірено (stan_keshu). Остання
+    справна копія не видаляється до підтвердження нової."""
+    zibrano = None if mt.get('versiia_nevidoma') else mt.get('zibrano')
+    if not zibrano or not os.path.isdir(a.kesh):
+        return
+    tag = 'idx_' + re.sub(r'\W', '', zibrano)
+    kd = os.path.join(a.kesh, tag)
+    if not os.path.isdir(kd) or not os.listdir(kd):
+        return
+    for name in os.listdir(kd):
+        q = os.path.join(kd, name)
+        if os.path.isfile(q) and name.endswith('.parquet') and kp.stan_keshu(q, 'parquet', None)[0] == 'пошкоджений':
+            return
+    for old in os.listdir(a.kesh):
+        if old.startswith('idx_') and old != tag:
+            shutil.rmtree(os.path.join(a.kesh, old), ignore_errors=True)
 
 
 if __name__ == '__main__':

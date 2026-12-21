@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Звірка дат стадій «Стану розгляду справ» з реальними подіями у справах — відтворювана таблиця відповідностей.
 
-Автор: В'ячеслав Плескач. Версія 1.0.0 (20.12.2026; незалежний аудит ЄДРСР № 22, рецензія раунду 2, розд. 4: «з'ясувати,
+Автор: В'ячеслав Плескач. Версія 1.0.1 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 43): неповне покриття суду
+за D…D+10 — «не перевірено», а не «не знайдено». Версія 1.0.0 (20.12.2026; незалежний аудит ЄДРСР № 22, рецензія раунду 2, розд. 4: «з'ясувати,
 до яких подій належать позначки −1; таблицю звіряти за унікальними подіями»). Довідник відкритих даних судів, § 4.4,
 спирався на звірку 11.11.2026, первинну таблицю якої не збережено; цей скрипт зберігає її щоразу.
 
@@ -47,7 +48,7 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 import kliuch_spravy as ks  # noqa: E402
 
-VERSIIA = '1.0.0'
+VERSIIA = '1.0.1'
 PASPORT = 'https://dsa.court.gov.ua/open_data_json.php?json=532'
 KESH = os.path.expanduser(os.environ.get('STAN_ZVIRKA_KESH', '~/.cache/stan_zvirka'))
 UA = 'SDI-stan-zvirka/1.0 (+https://github.com/viacheslavpleskach-cpu/sdi-tools)'
@@ -222,6 +223,8 @@ def zvirka(podii, zapysy, nemaie=(), sud_dnia=None):
                 stan = 'не перевірено (немає файлів днів вікна)'
             elif pokryto and all(sud_dnia[d].get(sud, 0) == 0 for d in pokryto):
                 stan = 'не перевірено (суду немає в даних днів D…D+10)'
+            elif len(pokryto) != len(pislia) or any(sud_dnia[d].get(sud, 0) <= 0 for d in pokryto):
+                stan = 'не перевірено (неповне покриття суду за D…D+10)'
             else:
                 stan = 'немає запису'
         dni_sudu = ''

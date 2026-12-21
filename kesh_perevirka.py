@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Спільна перевірка кешу і блок «межі перевірки» для stan_poshuk.py, protokoly_poshuk.py, potochni_dani.py.
 
-Автор: В'ячеслав Плескач. Версія 1.0.0 (20.12.2026; незалежний аудит ЄДРСР, № 26; реєстр пропозицій, запис 188).
+Автор: В'ячеслав Плескач. Версія 1.1.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 48): stan_keshu звіряє SHA-256
+файла із записом версії, коли сума записана, — інакше «пошкоджений». Версія 1.0.0 (20.12.2026; незалежний аудит ЄДРСР, № 26; реєстр пропозицій, запис 188).
 
 Навіщо. До цього модуля кеш кожного скрипта перевірявся по-своєму: стан — лише «розмір > 0», протоколи — лише
 наявність файла, поточні файли ДСА — збіг рядка версії (зокрема порожнього рядка з порожнім), а попередня копія
@@ -30,7 +31,7 @@ import time
 import zipfile
 import zlib
 
-VERSIIA = '1.0.0'
+VERSIIA = '1.1.0'
 SUFIKS = '.versiia.json'
 
 # стани файла кешу (поле «stan» у mezhi_perevirky.kesh)
@@ -209,6 +210,8 @@ def stan_keshu(path, vyd, versiia_dzherela, stovptsi=None):
     if p:
         return 'пошкоджений', None, p
     info = prochytaty_versiiu(path)
+    if info and info.get('sha256') and sha256(path) != info['sha256']:
+        return 'пошкоджений', info, 'вміст не відповідає збереженій сумі SHA-256'
     if info is None or not info.get('versiia'):
         return NEVIDOMA, info, 'для кешованого файла версію не записано'
     if not versiia_dzherela:
