@@ -113,6 +113,16 @@ class PeredPush(unittest.TestCase):
         self.assertEqual(g(self.a, "status", "--porcelain"), "")
         self.assertEqual(g(self.a, "rev-list", "--count", "origin/main..HEAD").strip(), "1")
 
+    def test_nomer_u_povidomlenni_komitu(self):
+        # 1.6: версію піднято заново від main — новий номер і в повідомленні коміту
+        self.zmina(self.b, {"y.py": "y = 2\n"}, "чужий запис")
+        g(self.b, "push", "-q", "origin", "main")
+        self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "свій запис", msg="Плагін 1.0.1: свій запис (не 1.0.10)")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(g(self.a, "log", "-1", "--format=%s").strip(), "Плагін 1.0.2: свій запис (не 1.0.10)")
+        self.assertIn("у повідомленні коміту", r.stdout)
+
     def test_spravzhnii_konflikt(self):
         self.zmina(self.b, {"x.py": "a = 2\nb = 2\nc = 3\n"}, "чужий")
         g(self.b, "push", "-q", "origin", "main")
