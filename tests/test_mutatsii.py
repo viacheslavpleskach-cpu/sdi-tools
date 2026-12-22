@@ -106,12 +106,88 @@ class Prohin(unittest.TestCase):
             self.assertEqual(f.read(), KOD)                                                  # репозиторій не змінено
         self.pysaty("tests/test_zrazok.py", TEST.replace("(30, True)", "(18, True)").replace('Z.tvaryna("кіт"))', 'Z.tvaryna("кіт") and Z.tvaryna("пес"))'))
         r2 = self.zapusk("b.tsv", "--vykliuchyty", "bez_testu", "--povtor", self.t + "/a.tsv")
-        self.assertEqual(set(r2), {k for k, x in r.items() if x == "вижила"})
+        self.assertEqual({k for k, x in r2.items() if x != "помічено раніше"}, {k for k, x in r.items() if x == "вижила"})
+        self.assertEqual(set(r2), set(r))                                                    # перелік вад — повний
+        with open(self.t + "/b.tsv.pidsumok.json", encoding="utf-8") as f:
+            p = json.load(f)
+        self.assertEqual((p["vad"], p["pomicheno_ranishe"], p["pomicheno"] + p["vyzhylo"]), (len(r), sum(x == "помічено" for x in r.values()), len(r)))
         self.assertEqual(r2["dorosla", "порівняння >= → >", "8"], "помічено")
         self.assertEqual(r2["модуль", "вираз без «|пес»", "3"], "помічено")
         self.pysaty("sk_zrazok.py", KOD + "\n")
         with self.assertRaises(SystemExit):
             self.zapusk("c.tsv", "--povtor", self.t + "/a.tsv")
+
+    def test_zmineno(self):
+        """Скрипт змінено: перевіряються вади, що вижили, і вади в нових рядках; зсув рядків і однакові рядки ключа не плутають."""
+        dva = "\n\ndef dva(x):\n    if x == 1:\n        return 5\n    if x == 2:\n        return 5\n    return 7\n"
+        self.pysaty("sk_zrazok.py", KOD + dva)
+        self.pysaty("tests/test_zrazok.py", TEST + "    def test_dva(self):\n        self.assertEqual(Z.dva(2), 5)\n")
+        r = self.zapusk("a.tsv")
+        r5 = {k[2]: x for k, x in r.items() if k[0] == "dva" and k[1] == "5 → 6"}
+        self.assertEqual(r5, {"27": "вижила", "29": "помічено"})
+        self.pysaty("sk_zrazok.py", "# новий рядок\n" + KOD.replace("vik >= 18", "vik >= 21") + dva)
+        r2 = self.zapusk("b.tsv", "--povtor", self.t + "/a.tsv", "--zmineno")
+        self.assertEqual({k[2]: x for k, x in r2.items() if k[0] == "dva" and k[1] == "5 → 6"}, {"28": "вижила", "30": "помічено раніше"})
+        self.assertEqual(r2["dorosla", "21 → 22", "9"], "вижила")
+        self.assertEqual(r2["dorosla", "умова = False", "9"], "помічено")                    # рядок змінено — перевірено знову
+        self.assertEqual(r2["dorosla", "True → False", "10"], "помічено раніше")
+        r3 = self.zapusk("c.tsv", "--povtor", self.t + "/b.tsv")                              # повтор від повтору: стани не губляться
+        self.assertEqual({k for k, x in r3.items() if x == "вижила"}, {k for k, x in r2.items() if x == "вижила"})
+        self.assertEqual(set(r3.values()), {"вижила", "помічено раніше"})
+
+    def test_bez_riadkiv(self):
+        r = self.zapusk("a.tsv", "--bez-riadkiv", "8-10, 18", "--import", "json")
+        self.assertEqual({k[2] for k in r}, {"3", "14"})
+        with self.assertRaises(SystemExit):
+            self.zapusk("a.tsv", "--bez-riadkiv", "8-")
+
+    def baza(self, kod, test, **k):
+        self.pysaty("sk_zrazok.py", kod)
+        self.pysaty("tests/test_zrazok.py", test)
+        b = M.pokryttia_testiv(self.t + "/r", "sk_zrazok.py", ["test_zrazok"], "tests", **k)
+        with open(self.t + "/r/sk_zrazok.py", encoding="utf-8") as f:
+            self.assertEqual(f.read(), kod)                                                  # доданий рядок прибрано
+        return b
+
+    def test_pokryttia_ditei(self):
+        """№ 332: функція, яку виконує лише дочірній процес (зокрема потік і вихід через sys.exit), має свої тести."""
+        kod = ('#!/usr/bin/env python3\n"""Опис."""\nfrom __future__ import annotations\nimport sys, threading\n\n\ndef f(x):\n    return x + 1\n\n\ndef g():\n    print(f(1))\n    sys.exit(3)\n\n\n'
+               'def u_pototsi():\n    pass\n\n\ndef nichyia():\n    return 5\n\n\ndef na_importi():\n    return 4\n\n\nclass K:\n    a = 1\n\n    def m(self):\n        return self.a\n\n\nSTALA = na_importi()\n'
+               'if __name__ == "__main__":\n    p = threading.Thread(target=u_pototsi)\n    p.start()\n    p.join()\n    g()\n')
+        test = ("import os, subprocess, sys, unittest\nS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'sk_zrazok.py')\n"
+                "class A(unittest.TestCase):\n    def test_ditia(self):\n        r = subprocess.run([sys.executable, '-I', S], capture_output=True, text=True)\n        self.assertEqual((r.returncode, r.stdout), (3, '2\\n'))\n"
+                "    def test_importu(self):\n        import sk_zrazok\n        self.assertEqual(sk_zrazok.K().m(), 1)\n")
+        b = self.baza(kod, test)
+        self.assertEqual((b["nevdachi"], b["testiv"], b.get("bez_ditei")), ([], 2, None))
+        d, i = "test_zrazok.A.test_ditia", "test_zrazok.A.test_importu"
+        p = b["pokryttia"]
+        self.assertEqual({k: p.get(k) for k in ("f", "g", "u_pototsi", "K", "nichyia")}, dict(f=[d], g=[d], u_pototsi=[d], K=[i], nichyia=None))
+        self.assertLessEqual({d, i}, set(p["na_importi"]))
+        self.assertEqual(set(b["tryvalist"]), {d, i})
+        self.assertNotIn("f", self.baza(kod, test, dity=False)["pokryttia"])
+        r = self.zapusk("a.tsv")
+        self.assertEqual({k[0]: x for k, x in r.items() if k[1] in ("1 → 2", "3 → 4", "5 → 6", "4 → 5")}, {"f": "помічено", "K": "помічено", "nichyia": "вижила", "na_importi": "вижила"})
+
+    def test_testy_bachat_dodanyi_riadok(self):
+        """Тест звіряє байти скрипта: прогін без доданого рядка, а ваду, що вижила, перевіряють усі тести."""
+        import hashlib
+        test = ("import hashlib, os, unittest\nimport sk_zrazok as Z\nclass T(unittest.TestCase):\n    def test_sha(self):\n        with open(Z.__file__, 'rb') as f:\n"
+                f"            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), '{hashlib.sha256(KOD.encode()).hexdigest()}')\n")
+        b = self.baza(KOD, test)
+        self.assertEqual((b["nevdachi"], b.get("bez_ditei")), ([], True))
+        self.assertEqual(set(self.zapusk("a.tsv").values()), {"помічено"})
+
+    def test_stala_napriamu(self):
+        """Тест звертається до сталої, а не до функції, яка нею користується: вада сталої має бути помічена (і через похідну сталу)."""
+        self.pysaty("sk_zrazok.py", KOD + "MEZHA = 40\nPODVIINA = MEZHA * 1\n\n\ndef mezha(x):\n    return x > PODVIINA\n")
+        self.pysaty("tests/test_zrazok.py", TEST + "        self.assertTrue(Z.mezha(99))\n    def test_stala(self):\n        self.assertTrue(Z.VYRAZ.search('пес'))\n        self.assertEqual(getattr(Z, 'PODVIINA'), 40)\n")
+        r = self.zapusk("a.tsv")
+        self.assertEqual({r["модуль", "вираз без «|пес»", "3"], r["модуль", "40 → 41", "23"], r["модуль", "1 → 2", "24"]}, {"помічено"})
+        self.assertEqual(M.zghadky_stalykh(self.t + "/r", "tests", ["test_zrazok.T.test_stala", "test_zrazok.T.test_vik"])["VYRAZ"], ["test_zrazok.T.test_stala"])
+
+    def test_poriadok(self):
+        ch = {"m.A.x": 3, "m.A.y": 1, "m.B.x": 0.5, "m.B.y": 0.1}
+        self.assertEqual(M.vporiadkuvaty(set(ch), ch), ["m.B.y", "m.B.x", "m.A.y", "m.A.x"])
 
     def test_dochirnii_proces_i_pyc(self):
         """Дочірній «python -I» пише .pyc; вада тієї самої довжини в ту саму секунду не має читатися з кешу попередньої."""
