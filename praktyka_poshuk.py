@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.6.2 (22.12.2026; самоперевірка після аудиту практики): файл
+Автор: В'ячеслав Плескач. Версія 1.7.0 (23.12.2026; реєстр пропозицій, № 342): рядки реєстру ВРП з
+помилковим номером чи палатою (напр., «488/2дп/15-26», якого немає, — справжнє 488/3дп/15-26) не видаються як рішення:
+виправлення — з «ua_vypravlennia.csv», вибір між рядками з тим самим номером — з «ua_dubli.csv» (лише погоджені
+власником; ті самі файли, що й для Judex; сам реєстр не змінюється). Версія 1.6.2 (22.12.2026; самоперевірка після аудиту практики): файл
 акта завантажується й перетворюється в окремій тимчасовій теці процесу (раніше два одночасні процеси писали в один файл, і
 один міг узяти в кеш лише частину тексту). Версія 1.6.1 (22.12.2026; рецензія раунду 5 аудиту практики, Н23 — патч аудитора): якщо номер пункту
 неоднозначний, застереження мають і всі абзаци його продовження (раніше «п. 10 (продовження)» друкувався без нього, коли
@@ -54,7 +57,7 @@ https://drive.google.com/drive/folders/1u3pg4mfNgqvmp7h_WagnwXUeZWomCBzG («Рі
 прочитано не всі акти після фільтрів, висновок «практики немає» робити не можна — лише «у переглянутих не знайдено».
 Номер пункту — лише кандидат: перед цитуванням звірити з текстом акта; «п. —» означає лише «номер не розпізнано».
 """
-import argparse, collections, csv, datetime as dt, html, os, re, subprocess, sys, tempfile, zipfile
+import argparse, collections, csv, datetime as dt, hashlib, html, os, re, subprocess, sys, tempfile, zipfile
 import concurrent.futures as cf
 import itertools
 
@@ -487,7 +490,58 @@ def zghrupuvaty_vpvs(rows):
     return out
 
 
+# Погодження власника у «ua_vypravlennia.csv» і «ua_dubli.csv» — той самий формат, що й в ua_dysc.py (R_POHODZHENO)
+POHODZHENO = re.compile(r'^власник: погоджено \d{2}\.\d{2}\.\d{4}(?: \([^()]+\))?$')
+
+
+def pidpys_riadka(x):
+    """Підпис рядка реєстру, як в ua_dysc.pidpys_riadka (рівність перевіряє тест): за ним «ua_dubli.csv» називає рядок."""
+    k = '|'.join((x.get(c) or '').strip() for c in ('org', 'number', 'date', 'about', 'result', 'qual_106', 'title', 'hcj'))
+    return hashlib.sha256(k.encode('utf-8')).hexdigest()[:12]
+
+
+def tablytsia_vyprav(path):
+    """Погоджені рядки таблиці виправлень; якщо файлу немає — попередження, бо помилкові номери тоді видаються."""
+    if not os.path.exists(path):
+        print(f'⚠ Немає {os.path.basename(path)}: рядки реєстру з помилковими номерами не вилучено — номер рішення звірити з текстом.')
+        return []
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        riadky = [{k: (v or '').strip() for k, v in x.items() if isinstance(k, str) and isinstance(v, (str, type(None)))}
+                  for x in csv.DictReader(f, delimiter=';')]
+    return [x for x in riadky if x.get('id') and POHODZHENO.match(x.get('skhvalyv', ''))]
+
+
+def bez_pomylkovykh(rows, vypr=None, dubli=None):
+    """Рядки реєстру ВРП без записів з помилковими реквізитами → (рядки, [(хибний id, справжній id)]).
+    Рядок вилучається, лише коли справжній запис є в тому самому реєстрі; інакше він лишається з позначкою '_pomylka'
+    (cite() тоді не дає формули цитування) — щоб текст рішення не зник з пошуку мовчки."""
+    def ident(r):   # орган не зазначено — за номером рішення (правило ua_dysc.py: «0» — ВРП, «1дп» — палата)
+        n = re.sub(r'\s+', '', r.get('number') or '')
+        m = re.search(r'/([123]дп|0)/', n)
+        return f"{r.get('org') or (('ВРП' if m[1] == '0' else m[1]) if m else '')}:{n}"
+    vypr = tablytsia_vyprav(vypr or os.path.join(HERE, 'ua_vypravlennia.csv'))
+    dubli = tablytsia_vyprav(dubli or os.path.join(HERE, 'ua_dubli.csv'))
+    perenapr = {x['id']: x['do_id'] for x in vypr if x.get('dia') in ('perenapravyty', 'obiednaty') and x.get('do_id')}
+    vybrani = {x['id']: x['pidpys'] for x in dubli if x.get('pidpys')}
+    nayavni = {ident(r) for r in rows}
+    pidpysy = {pidpys_riadka(r) for r in rows if ident(r) in vybrani}
+    out, vylucheno = [], []
+    for r in rows:
+        i = ident(r)
+        if i in perenapr:
+            if perenapr[i] in nayavni and perenapr[i] not in perenapr:
+                vylucheno.append((i, perenapr[i])); continue
+            r['_pomylka'] = perenapr[i]
+        elif i in vybrani and vybrani[i] in pidpysy and pidpys_riadka(r) != vybrani[i]:
+            vylucheno.append((f"{i} від {r.get('date', '')}", i)); continue
+        out.append(r)
+    return out, vylucheno
+
+
 def cite(row):
+    if row.get('_pomylka'):
+        return (f"⚠ ПОМИЛКОВИЙ НОМЕР у реєстрі ({row.get('number', '')} від {row.get('date', '')}): справжній запис — "
+                f"{row['_pomylka']}; формулу цитування не наведено, реквізити звірити з текстом рішення")
     if row.get('_vpvs'):
         i = edrsr_id(row)
         if row.get('_konflikt'):
@@ -539,6 +593,12 @@ def main(argv=None):
     else:
         rows = list(csv.DictReader(open(a.reg, encoding='utf-8')))
     vsogo = len(rows)
+    vylucheno = []
+    if not a.vpvs:
+        rows, vylucheno = bez_pomylkovykh(rows)
+        if vylucheno:
+            print(f'Вилучено рядків реєстру з помилковими реквізитами: {len(vylucheno)} ('
+                  + '; '.join(dict.fromkeys(f'{x} → {y}' for x, y in vylucheno)) + ').')
     if a.folder:
         rows = [r for r in rows if a.folder in r['folder']]
     if a.qual:
@@ -638,7 +698,7 @@ def main(argv=None):
         print('ПЕРЕГЛЯД НЕПОВНИЙ (' + '; '.join(prychyny) + f'): прочитано {prochytano} з {pislia_filtriv}. '
               'Висновок «практики немає» не допускається — лише «у переглянутих актах не знайдено»; '
               'решта — --offset, --do чи вужчі фільтри.')
-    return {**({'nepovni_abzatsy': incomplete} if incomplete else {}), 'pislia_filtriv': pislia_filtriv, 'uziato': len(rows), 'prochytano': prochytano,
+    return {**({'nepovni_abzatsy': incomplete} if incomplete else {}), **({'vylucheno': len(vylucheno)} if vylucheno else {}), 'pislia_filtriv': pislia_filtriv, 'uziato': len(rows), 'prochytano': prochytano,
             'nedostupno': len(nedostupni), 'zi_zbihamy': hits, 'pokazano': pokazano}
 
 

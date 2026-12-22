@@ -101,6 +101,65 @@ class PraktykaVydacha(Tymchasova):
         self.assertIn("… ще 2 збіг(и) в цьому акті не показано", o)
         self.assertNotIn("скорочено", self.zapusk("навантаження", "--folder", "3дп", "--povnyi", teksty={"C": t}))
 
+    def _vyprav(self, vypr=(), dubli=()):
+        """Тека зі скриптом (HERE) зі штучними таблицями виправлень."""
+        h = self.t / "here"
+        h.mkdir(exist_ok=True)
+        (h / "ua_vypravlennia.csv").write_text("\ufeffid;dia;pole;bulo;znachennia;do_id;pidstava;dzherelo;data;skhvalyv\n" + "".join(
+            f"{i};{dia};;;;{do};підстава;джерело;2026-12-20;{ok}\n" for i, dia, do, ok in vypr), encoding="utf-8")
+        (h / "ua_dubli.csv").write_text("id;pidpys;pidstava;dzherelo;data;skhvalyv;kandydaty\n" + "".join(
+            f"{i};{p};підстава;джерело;2026-12-20;{ok};\n" for i, p, ok in dubli), encoding="utf-8")
+        return patch.object(P, "HERE", str(h))
+
+    @staticmethod
+    def _riadok(org, number, i, folder="3дп", date="25.03.2026"):
+        return dict(org=org, number=number, date=date, about="суддя " + i, result="", qual_106="", folder=folder, id=i, title=i + ".docx", topics="")
+
+    OK = "власник: погоджено 22.12.2026 (перший випуск)"
+
+    def test_pomylkovyi_nomer_ne_vydaietsia(self):
+        # № 342: «488/2дп/15-26» не існує — рішення ухвалила Третя палата
+        rows = [self._riadok("2дп", "488/2дп/15-26", "X", "2дп"), self._riadok("3дп", "488/3дп/15-26", "Y"),
+                self._riadok("", " 344/1дп/15-17 ", "Z", "1дп"), self._riadok("1дп", "1896-1/1дп/15-17", "W", "1дп")]
+        with self._vyprav([("2дп:488/2дп/15-26", "perenapravyty", "3дп:488/3дп/15-26", self.OK), ("1дп:344/1дп/15-17", "perenapravyty", "1дп:1896-1/1дп/15-17", self.OK)]):
+            o = self.zapusk("навантаження", rows=[dict(r) for r in rows])
+            self.assertEqual(self.rez["vylucheno"], 2)
+            self.assertNotIn("(id X)", o); self.assertNotIn("(id Z)", o)
+            self.assertIn("№ 488/3дп/15-26 — суддя Y", o); self.assertIn("(id W)", o)
+            self.assertIn("Вилучено рядків реєстру з помилковими реквізитами: 2 (2дп:488/2дп/15-26 → 3дп:488/3дп/15-26; 1дп:344/1дп/15-17 → 1дп:1896-1/1дп/15-17).", o)
+            self.assertIn("у реєстрі 4; після фільтрів 2;", o)
+            # справжнього запису в реєстрі немає — текст лишається, але без формули цитування
+            o = self.zapusk("навантаження", rows=[dict(rows[0])])
+            self.assertIn("ПОМИЛКОВИЙ НОМЕР", o); self.assertIn("справжній запис — 3дп:488/3дп/15-26", o)
+            self.assertNotIn("2ДП, рішення від", o)
+        with self._vyprav([("2дп:488/2дп/15-26", "perenapravyty", "3дп:488/3дп/15-26", "")]):     # не погоджено — не застосовується
+            self.assertIn("(id X)", self.zapusk("навантаження", rows=[dict(r) for r in rows]))
+
+    def test_dubl_nomera_za_tablytseiu(self):
+        a, b = self._riadok("ВРП", "330/0/15-21", "A", "зміна", "11.02.2021"), self._riadok("ВРП", "330/0/15-21", "B", "скасування", "06.02.2021")
+        with self._vyprav(dubli=[("ВРП:330/0/15-21", P.pidpys_riadka(a), self.OK)]):
+            self.assertEqual(self.id_("навантаження", rows=[dict(a), dict(b)]), ["A"])
+        with self._vyprav(dubli=[("ВРП:330/0/15-21", "0" * 12, self.OK)]):                         # вибраного рядка немає — нічого не вилучати
+            self.assertEqual(sorted(self.id_("навантаження", rows=[dict(a), dict(b)])), ["A", "B"])
+
+    def test_tablyts_nemaie_poperedzhennia(self):
+        with patch.object(P, "HERE", str(self.t / "nemaie")):
+            o = self.zapusk("навантаження")
+        self.assertIn("⚠ Немає ua_vypravlennia.csv", o); self.assertIn("(id C)", o)
+
+    def test_vypravlennia_yak_na_saiti(self):
+        # справжні таблиці: підпис рядка й формат погодження — ті самі, що в ua_dysc.py; жоден хибний номер не лишається
+        D = zavantazhyty("ua_dysc_vydacha", "ua_dysc.py")
+        rows = list(csv.DictReader(open(os.path.join(P.HERE, "Реєстр_рішень_ВРП.csv"), encoding="utf-8")))
+        self.assertEqual([P.pidpys_riadka(r) for r in rows], [D.pidpys_riadka(r) for r in rows])
+        self.assertEqual(P.POHODZHENO.pattern.replace("(", "").replace(")", ""), D.R_POHODZHENO.pattern.replace("(", "").replace(")", ""))
+        out, vyl = P.bez_pomylkovykh([dict(r) for r in rows])
+        perenapr = {i for i in D.vypravlennia()[0] if not i.startswith("ВП ВС")}
+        self.assertEqual({x for x, _ in vyl if " від " not in x}, perenapr)
+        self.assertFalse([r for r in out if r.get("_pomylka")])
+        self.assertFalse({f"{r['org']}:{r['number'].strip()}" for r in out} & perenapr)
+        self.assertEqual(len(rows) - len(out), len(vyl))
+
     def test_vpvs_rozdil_i_prodovzhennia(self):
         t = "Доводи скаржника\n\n5. Скаржник вказує.\n\nНавантаження було надмірним.\n\nПозиція Великої Палати\n\n6. Навантаження не звільняє.\n\nКеруючись статтями\n\nНавантаження поза пунктом."
         rows = [dict(date="19.11.2026", case="990SCGC/31/26", provadzhennia="11-1сап26", id="V", title="v.docx", edrsr="777", result="відмовлено", qual_106="", topics="", subject="скарга")]
