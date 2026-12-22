@@ -4,6 +4,7 @@
 """
 import contextlib
 import io
+import json
 import os
 import pathlib
 import subprocess
@@ -282,6 +283,89 @@ class TestKartka(Tymchasova):
         self.assertIn("--data 01.12.2026", md)
         self.assertIn("sprava 000/1/24 --uchasnyky", md)
         self.assertTrue((self.t / "k.json").exists())
+
+    # --- 1.6.0: спершу суддя за списком ВККСУ, решта кроків — за ПІБ і судом зі списку ---
+    INSHI = ("akty_poshuk.py", "navantazhennia_poshuk.py", "statystyka_sud.py", "stan_poshuk.py", "protokoly_poshuk.py",
+             "vrp_vidkryti_dani.py")
+
+    def kartka_z(self, vyvid, pib, sud, kod=0, kliuchi=()):
+        """Картка з підставним suddi_poshuk.py; повертає (код виходу, верх картки, вивід кроків за назвою)."""
+        for n in self.INSHI:
+            self.skrypt(n, "import sys; print('ARG', '|'.join(sys.argv[1:]))")
+        self.skrypt("suddi_poshuk.py", "import sys\nprint(%r)\nsys.exit(%d)" % (vyvid, kod))
+        argv = ["kartka.py", "--suddia", pib, "--sud", sud, "--sprava", "000/1/24", "--skarzhnyk", "Зразок З.З.",
+                "--out", str(self.t / "k"), *kliuchi]
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.t)
+        with mock.patch.object(kartka, "HERE", str(self.t)), mock.patch.object(kartka, "EDRSR_LOCK", str(self.t / "lock" / "l")), \
+                mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+            r = kartka.main()
+        d = json.loads((self.t / "k.json").read_text(encoding="utf-8"))
+        md = (self.t / "k.md").read_text(encoding="utf-8")
+        return r, md.split("## Підсумок кроків")[0], {k["крок"]: k["вивід"] for k in d["кроки"]}
+
+    def test_osoba_za_spyskom(self):
+        r, verkh, k = self.kartka_z("⚠ ПІБ: у скарзі «Прикладова Наталія Іванівна», у списку ВККСУ — «Прікладова Наталя Іванівна» (інше написання).\n"
+                                    "ПІБ за списком ВККСУ: Прікладова Наталя Іванівна — Південний районний суд міста Зразкова Зразківської області",
+                                    "Прикладова Наталія Іванівна", "Південний районний суд м. Зразкова")
+        self.assertEqual(r, 0)
+        for n in ("акти", "суддя-ВРП", "скаржник щодо цього судді", "скарги щодо судді", "стягнення"):
+            self.assertIn("Прікладова Наталя Іванівна", k[n], n)
+            self.assertNotIn("Прикладова Наталія", k[n], n)
+        self.assertTrue(k["скарги щодо судді"].split("--sud|")[1].startswith("Південний районний суд міста Зразкова|"))  # без області
+        self.assertIn("Зразківської області", k["навантаження"])
+        self.assertIn("**особа судді**: ⚠ у скарзі «Прикладова Наталія Іванівна»", verkh)
+
+    def test_osoba_kilka(self):
+        r, verkh, k = self.kartka_z("- Приклад Ірина Іванівна — Зразковий районний суд (стать: жінка; досьє № 1)\n"
+                                    "- Приклад Інна Ігорівна — Зразковий районний суд (стать: жінка; досьє № 2)\n"
+                                    "⚠ ПІБ: однозначно встановити суддю за написанням у скарзі не вдалося (кілька осіб)",
+                                    "Приклад І.І.", "Зразковий районний суд")
+        self.assertEqual(r, 3)
+        for n in ("акти", "суддя-ВРП", "скаржник щодо цього судді", "скарги щодо судді", "стягнення"):
+            self.assertNotIn(n, k)
+        for n in ("рух справи", "звернення скаржника", "навантаження"):
+            self.assertIn(n, k)
+        self.assertIn("Приклад Інна Ігорівна — Зразковий районний суд", verkh)
+        self.assertIn("НЕ шукалися", verkh)
+
+    def test_osoba_yak_ie(self):
+        r, verkh, k = self.kartka_z("⚠ ПІБ: однозначно встановити суддю за написанням у скарзі не вдалося (кілька осіб)",
+                                    "Приклад Ірина Іванівна", "Зразковий районний суд", kliuchi=("--pib-yak-ie",))
+        self.assertEqual(r, 0)
+        self.assertIn("Приклад Ірина Іванівна", k["скарги щодо судді"])
+        self.assertIn("не звірялося", verkh)
+
+    def test_osoba_inshyi_sud(self):
+        _, verkh, k = self.kartka_z("ПІБ за списком ВККСУ: Приклад Ірина Іванівна — Перший апеляційний суд",
+                                    "Приклад Ірина Іванівна", "Другий апеляційний суд")
+        self.assertNotIn("--sud|", k["скарги щодо судді"])
+        self.assertIn("--sud|Перший апеляційний суд", k["акти"])
+        self.assertIn("Другий апеляційний суд", k["навантаження"])
+        self.assertIn("перевірте тезок", verkh)
+
+    def test_osoba_bez_spysku(self):
+        for vyvid, kod, slovo in (("⚠ СПИСОК: жодного списку ВККСУ не знайдено", 1, "список ВККСУ не отримано"),
+                                  ("⚠ ПІБ: «Приклад І.І.» не знайдено в списку ВККСУ за жодним написанням.", 0, "судді немає в списку")):
+            r, verkh, k = self.kartka_z(vyvid, "Приклад І.І.", "Зразковий районний суд", kod)
+            self.assertEqual(r, 0)
+            self.assertIn("Приклад І.І.", k["скарги щодо судді"])
+            self.assertIn(slovo, verkh)
+            self.assertIn("порожній результат нічого не доводить", verkh)
+
+    def test_bez_oblasti(self):
+        for a, b in (("Південний районний суд міста Кам’янського Дніпропетровської області", "Південний районний суд міста Кам’янського"),
+                     ("Долинський районний суд Івано-Франківської області", "Долинський районний суд"),
+                     ("Господарський суд Миколаївської області", "Господарський суд Миколаївської області"),
+                     ("Київський апеляційний суд", "Київський апеляційний суд")):
+            self.assertEqual(kartka.bez_oblasti(a), b)
+
+    def test_nazvy_sudu(self):
+        self.skrypt("dovidnyk.py", "import sys; sys.exit(0 if sys.argv[1] == 'друга' else 'Суд не знайдено')")
+        with mock.patch.object(kartka, "HERE", str(self.t)):
+            self.assertEqual(kartka.run_nazvy("а", [["dovidnyk.py", s] for s in ("перша", "друга", "третя")], str(self.t))["статус"], "ok")
+            self.assertIn("код 1", kartka.run_nazvy("а", [["dovidnyk.py", "перша"]], str(self.t))["статус"])
+
 
 
 if __name__ == "__main__":

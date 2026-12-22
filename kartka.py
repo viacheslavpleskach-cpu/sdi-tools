@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.5.2 (20.12.2026).
+"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.6.0 (22.12.2026).
+
+Версія 1.6.0 (22.12.2026; контрольний прогін на трьох скаргах, реєстр пропозицій СДІ): спершу суддю встановлюють за «Списком суддів»
+ВККСУ (suddi_poshuk.py --bez-edrsr), і решта кроків шукає за ПІБ і судом зі списку, а не за написанням зі скарги. Раніше для «Петухова
+Наталія» (за списком — Пєтухова Наталя) картка без попередження показувала 0 актів, 0 скарг щодо судді й «акт не знайдено».
+Кілька кандидатів — кроки, що залежать від судді, не запускаються (нуль за чужим ПІБ нічого не доводить), код виходу 3;
+для звільненого судді, якого в списку вже немає, — ключ --pib-yak-ie.
+Списку немає або судді в ньому немає — пошук за написанням зі скарги з попередженням. Для наборів ВРП суд передається без області
+(«Дніпровський районний суд міста Кам’янського» — так його там записано; з областю скарг щодо суддів цих судів не знаходило).
 
 Версія 1.5.2 (20.12.2026; аудит ЄДРСР № 28): крок «рух справи» — stan_poshuk.py sprava з --uchasnyky (з 1.12.0 учасники
 справи без цього ключа не друкуються; картка — робочий документ інспектора, учасники в ній потрібні для звірки зі скаргою).
@@ -37,10 +45,13 @@
 
   --data   дата подання скарги (для навантаження й статистики; за замовчуванням — сьогодні)
   --skarga номер скарги з протоколу розподілу ВРП (розподіл і засідання палат саме за цією скаргою)
+  --pib-yak-ie  не підставляти ПІБ зі списку ВККСУ: суддю звільнено, ПІБ узято з рішення
   --edrsr  ще й вибірка ЄДРСР у справі (meta за роки від року з номера справи до поточного; довше)
+Код виходу: 0 — картку складено; 3 — суддю однозначно не встановлено, кроки щодо судді не запускалися.
 Результат: <out>.md (для чату й для роботи) і <out>.json (статус, тривалість і повний вивід кожного кроку).
 
 Кроки (кожен — окремий скрипт, тайм-аут 10 хв, кроки ВРП — 45 хв, невдалий крок не зупиняє інші; «суддя» і «ЄДРСР» — по черзі, під замком кешу ЄДРСР):
+  (спершу)   suddi_poshuk.py --bez-edrsr — ПІБ і суд за списком ВККСУ для всіх кроків нижче
   суддя      suddi_poshuk.py        — «Список суддів» ВККСУ, ПІБ, стать, статус (останнє рішення в ЄДРСР)
   акти       akty_poshuk.py --akt   — акти про призначення / обрання / переведення
   рух        stan_poshuk.py sprava  — рух і стан справи (з --sprava)
@@ -56,10 +67,15 @@
   ця скарга  vrp_vidkryti_dani.py rozpodil --nomer і poriadok --nomer — доповідач, розподіл, засідання палат (з --skarga)
   ЄДРСР      edrsr_vybirka.py meta  — документи у справі (з --edrsr)
 """
-VERSIIA = '1.5.2'
+VERSIIA = '1.6.0'
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, json, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)                  # python3 -I не додає теку скрипта
+try:
+    from suddi_poshuk import same_court
+except ImportError:                       # без suddi_poshuk.py картка все одно працює — за написанням зі скарги
+    same_court = None
 TIMEOUT = 600
 TIMEOUT_VRP = 2700   # кроки vrp_vidkryti_dani.py: перший запуск завантажує набір розподілу ВРП (1,8 ГБ) і будує індекс
 EDRSR_STEPS = {'суддя', 'ЄДРСР'}          # кроки, що читають і поповнюють кеш ЄДРСР
@@ -109,6 +125,44 @@ def run_step(name, path, args, cwd, wait, timeout):
     return dict(крок=name, статус=st, сек=round(time.time() - t0 + wait, 1), вивід=out.strip())
 
 
+def osoba_suddi(pib, sud, cwd):
+    """Суддя за «Списком суддів» ВККСУ — до решти кроків. Повертає dict: stan — «є» / «кілька» / «немає» / «без списку»,
+    pib і sud — чим шукати далі, toi_samyi_sud — чи суд зі списку той самий, що в скарзі, kandydaty, vyvid."""
+    o = dict(stan='без списку', pib=pib, sud=sud, toi_samyi_sud=True, kandydaty=[], vyvid='')
+    path = os.path.join(HERE, 'suddi_poshuk.py')
+    if not os.path.exists(path):
+        return dict(o, vyvid='suddi_poshuk.py не знайдено поруч із kartka.py')
+    r = run_step('особа', path, ['suddi_poshuk.py', pib, sud, '--bez-edrsr'], cwd, 0, TIMEOUT)
+    o['vyvid'] = r['вивід']
+    if r['статус'] != 'ok':
+        return o
+    m = re.search(r'^ПІБ за списком ВККСУ: (.+?) — (.+)$', r['вивід'], re.M)
+    if m:
+        toi = bool(same_court and same_court(sud, m[2].strip()))
+        return dict(o, stan='є', pib=m[1].strip(), sud=m[2].strip(), toi_samyi_sud=toi)
+    if re.search(r'^⚠ ПІБ: однозначно', r['вивід'], re.M):
+        return dict(o, stan='кілька', kandydaty=[f'{a} — {b}' for a, b in re.findall(r'^- (.+?) — (.+?) \(стать', r['вивід'], re.M)])
+    if re.search(r'^⚠ ПІБ: .* не знайдено', r['вивід'], re.M):
+        return dict(o, stan='немає')
+    return o
+
+
+def bez_oblasti(sud):
+    """Назва суду без області наприкінці: у наборах ВРП районні суди міст записано без неї. «Господарський суд
+    Миколаївської області» лишається повністю — без області це вже не назва суду."""
+    k = re.sub(r"\s+[А-ЯІЇЄҐ][\w'’ʼ-]+ої\s+(?:області|обл\.?)\s*$", '', sud)
+    return k if len(k.split()) > 2 else sud
+
+
+def run_nazvy(name, sproby, cwd):
+    """Крок довідника про суд: назви — від офіційної до написаної в скарзі, до першого вдалого виклику."""
+    for args in sproby:
+        r = run(name, args, cwd)
+        if r['статус'] == 'ok':
+            break
+    return r
+
+
 def flags(text, name=''):
     """Попередження, які інспектор має побачити першими. Для нових кроків ВРП — лише «⚠» і недоступність:
     у їхньому виводі «звільнення» — назва набору, а не статус судді."""
@@ -137,26 +191,51 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--suddia', required=True); ap.add_argument('--sud', required=True)
     ap.add_argument('--sprava'); ap.add_argument('--skarzhnyk'); ap.add_argument('--skarga'); ap.add_argument('--data')
+    ap.add_argument('--pib-yak-ie', action='store_true', help='шукати за написанням --suddia, не за списком ВККСУ')
     ap.add_argument('--edrsr', action='store_true'); ap.add_argument('--out', default='kartka')
     a = ap.parse_args()
     data = norm_data(a.data) if a.data else dt.date.today().strftime('%d.%m.%Y')
     rik = str(int(data[-4:]) - 1)
-    prizv = a.suddia.replace('судді', '').replace('суддя', '').split()[0].strip(',')
     cwd = os.getcwd()
-    jobs = [('суддя', ['suddi_poshuk.py', a.suddia, a.sud]),
-            ('акти', ['akty_poshuk.py', a.suddia, '--sud', a.sud, '--akt']),
-            ('навантаження', ['navantazhennia_poshuk.py', a.sud, '--data', data]),
-            ('стабільність', ['statystyka_sud.py', a.sud, '--rik', rik])]
+    t0 = time.time()
+    o = (dict(stan='як є', pib=a.suddia, sud=a.sud, toi_samyi_sud=True, kandydaty=[], vyvid='') if a.pib_yak_ie
+         else osoba_suddi(a.suddia, a.sud, cwd))
+    pib, sud = o['pib'], o['sud']
+    osoba = []                                 # рядки для «Що перевірити насамперед»
+    if o['stan'] == 'є' and pib != a.suddia.strip():
+        osoba.append(f'⚠ у скарзі «{a.suddia}» — усі кроки щодо судді шукали за списком ВККСУ: «{pib}»')
+    if o['stan'] == 'є' and not o['toi_samyi_sud']:
+        osoba.append(f'⚠ суд за списком — «{sud}», у скарзі — «{a.sud}»: у наборах ВРП шукали за ПІБ у всіх судах, перевірте тезок; '
+                     'навантаження й стабільність — суду зі скарги')
+    if o['stan'] == 'кілька':
+        osoba.append('⚠ суддю однозначно не встановлено — акти, скарги щодо судді й стягнення НЕ шукалися. Кандидати: '
+                     + ('; '.join(o['kandydaty']) or 'див. крок «суддя»') + '. Уточніть ПІБ за рішеннями у справі й повторіть запуск; якщо ПІБ правильне, а судді в списку немає (звільнено), — з --pib-yak-ie')
+    prychyna = {'немає': 'судді немає в списку ВККСУ', 'без списку': 'список ВККСУ не отримано',
+                'як є': 'ПІБ зі списком ВККСУ не звірялося (--pib-yak-ie)'}.get(o['stan'])
+    if prychyna:
+        osoba.append(f'⚠ {prychyna} — усі кроки шукали за написанням «{a.suddia}»: порожній результат нічого не доводить')
+    ye_suddia = o['stan'] != 'кілька'
+    # суд для наборів ВРП: офіційна назва без області; якщо суд інший, ніж у скарзі (відрядження, переведення), — без фільтра
+    sud_vrp = ['--sud', bez_oblasti(sud)] if o['toi_samyi_sud'] else []
+    sudy = list(dict.fromkeys([sud, bez_oblasti(sud), a.sud])) if o['toi_samyi_sud'] else [a.sud]
+    jobs = [('суддя', ['suddi_poshuk.py', a.suddia, a.sud])]
+    if ye_suddia:
+        jobs.append(('акти', ['akty_poshuk.py', pib, '--sud', sud, '--akt']))
+    jobs += [('навантаження', [['navantazhennia_poshuk.py', s, '--data', data] for s in sudy]),
+             ('стабільність', [['statystyka_sud.py', s, '--rik', rik] for s in sudy])]
     vrp = []   # набір ВРП завантажується один раз: кроки з ним ідуть послідовно в одному потоці
     if a.skarzhnyk:
         vrp.append(('скаржник', ['vrp_vidkryti_dani.py', 'skarzhnyk', a.skarzhnyk, '--teksty']))
-    vrp.append(('суддя-ВРП', ['vrp_vidkryti_dani.py', 'suddia', a.suddia, '--sud', a.sud]))
+    if ye_suddia:
+        vrp.append(('суддя-ВРП', ['vrp_vidkryti_dani.py', 'suddia', pib] + sud_vrp))
     if a.skarzhnyk:
-        vrp += [('скаржник щодо цього судді', ['vrp_vidkryti_dani.py', 'rozpodil', '--skarzhnyk', a.skarzhnyk, '--suddia', a.suddia,
-                                                '--sud', a.sud, '--novishi', '--limit', '40']),
-                ('звернення скаржника', ['vrp_vidkryti_dani.py', 'rozpodil', '--skarzhnyk', a.skarzhnyk, '--novishi', '--limit', '40'])]
-    vrp.append(('скарги щодо судді', ['vrp_vidkryti_dani.py', 'rozpodil', '--suddia', a.suddia, '--sud', a.sud, '--novishi', '--limit', '40']))
-    vrp.append(('стягнення', ['vrp_vidkryti_dani.py', 'stiahnennia', a.suddia, '--sud', a.sud]))
+        if ye_suddia:
+            vrp.append(('скаржник щодо цього судді', ['vrp_vidkryti_dani.py', 'rozpodil', '--skarzhnyk', a.skarzhnyk, '--suddia', pib]
+                        + sud_vrp + ['--novishi', '--limit', '40']))
+        vrp.append(('звернення скаржника', ['vrp_vidkryti_dani.py', 'rozpodil', '--skarzhnyk', a.skarzhnyk, '--novishi', '--limit', '40']))
+    if ye_suddia:
+        vrp.append(('скарги щодо судді', ['vrp_vidkryti_dani.py', 'rozpodil', '--suddia', pib] + sud_vrp + ['--novishi', '--limit', '40']))
+        vrp.append(('стягнення', ['vrp_vidkryti_dani.py', 'stiahnennia', pib] + sud_vrp))
     if a.skarga:
         vrp += [('ця скарга: розподіл', ['vrp_vidkryti_dani.py', 'rozpodil', '--nomer', a.skarga]),
                 ('ця скарга: засідання', ['vrp_vidkryti_dani.py', 'poriadok', '--nomer', a.skarga])]
@@ -167,18 +246,18 @@ def main():
         m = re.search(r'/(\d{2})(?:-\w+)?$', a.sprava.strip())
         y0 = 2000 + int(m.group(1)) if m else int(data[-4:]) - 3
         jobs.append(('ЄДРСР', ['edrsr_vybirka.py', 'meta', '--years', f'{y0}-{data[-4:]}', '--case', a.sprava, '--out', a.out + '_sprava.tsv']))
-    t0 = time.time()
     with cf.ThreadPoolExecutor(max_workers=6) as ex:
-        fut = [ex.submit(run, j[0], j[1], cwd) for j in jobs]
+        fut = [ex.submit(run_nazvy if isinstance(j[1][0], list) else run, j[0], j[1], cwd) for j in jobs]
         fvrp = ex.submit(lambda: [run(j[0], j[1], cwd) for j in vrp])
         res = [f.result() for f in fut] + fvrp.result()
     order = [j[0] for j in jobs] + [j[0] for j in vrp]
     res.sort(key=lambda r: order.index(r['крок']))
-    md = [f'# Картка справи: {a.suddia} — {a.sud}', '',
+    md = [f'# Картка справи: {pib} — {sud}', '',
           f'Скарга' + (f' № {a.skarga}' if a.skarga else '') + f' від {data}' + (f'; справа № {a.sprava}' if a.sprava else '') + (f'; скаржник {a.skarzhnyk}' if a.skarzhnyk else ''),
           f'Складено {dt.datetime.now().strftime("%d.%m.%Y %H:%M")}, {round(time.time() - t0)} с (kartka.py {VERSIIA}). Джерела й дати даних — у виводі кожного кроку; у текст висновку їх не переносити.', '',
           '## Що перевірити насамперед', '']
-    any_flag = False
+    md += [f'- **особа судді**: {x}' for x in osoba]
+    any_flag = bool(osoba)
     for r in res:
         fl = ([f"крок не виконано: {r['статус']}"] if r['статус'] != 'ok' else []) + flags(r['вивід'], r['крок'])
         for x in fl:
@@ -192,11 +271,14 @@ def main():
         if len(out) > 6000:
             out = out[:6000] + f'\n… (обрізано; повністю — у {a.out}.json)'
         md += ['', f"## {r['крок']}", '', '```', out or '(порожньо)', '```']
-    open(a.out + '.md', 'w', encoding='utf-8').write('\n'.join(md) + '\n')
-    json.dump(dict(параметри=vars(a), кроки=res), open(a.out + '.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    with open(a.out + '.md', 'w', encoding='utf-8') as f:
+        f.write('\n'.join(md) + '\n')
+    with open(a.out + '.json', 'w', encoding='utf-8') as f:
+        json.dump(dict(параметри=vars(a), особа=o, кроки=res), f, ensure_ascii=False, indent=1)
     print('\n'.join(md[:md.index('## Підсумок кроків') + 4 + len(res)]))
     print(f'\nФайли: {a.out}.md, {a.out}.json')
+    return 0 if ye_suddia else 3
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
