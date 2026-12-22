@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
+Версія 2.7.3 (22.12.2026; штучні вади, mutatsii.py): --storona — апостроф будь-який («Дем'яненко» знаходить і «Дем’яненко»,
+«Дем`яненко», «Дем"яненко», «Демьяненко»; раніше за 2026 рік — 1 041 протокол з 1 378 без попередження), лапки навколо слова не
+враховуються, запит без жодного слова — помилка (раніше — усі протоколи); запасний покажчик Диска: --case з переліком справ різних
+років (і --case-file) — усі справи (раніше рік останньої відкидав файли попередніх років), шаблони з % у переліку — кожен окремо;
+номер справи з «_» — помилка (раніше фільтр за справою мовчки не застосовувався).
 Версія 2.7.1 (22.12.2026): опис покажчика (meta.json) зі значеннями не того типу — зупинка «опис
 покажчика непридатний», а не traceback; файл запасного покажчика без запису суми перевіряється повністю — обрізаний gzip
 завантажується знову.
@@ -92,7 +97,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.7.2'
+VERSIIA = '2.7.3'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -186,7 +191,7 @@ RIVNI = {'точний': 3, 'скорочений': 2, 'неповний': 1}
 def osoba(tekst):
     """ПІБ → (прізвище, [компоненти: (буква, повне слово або '')]) або None, якщо прізвища немає.
     «Коваль І.П.», «Коваль Іван Петрович», «І.П. Коваль», «Коваль ІП» (ініціали великими без крапок)."""
-    tekst = (tekst or '').translate(APOS)
+    tekst = (tekst or '').translate(APOS).replace('"', "'")   # 2.7.3: «Овсеп"ян»
     toks = ks.slova_pib(tekst)
     misce = ks.misce_prizvyshcha(toks)                    # 2.5.1: порядок слів — спільна функція kliuch_spravy.py
     komp = []
@@ -263,12 +268,18 @@ def zbig_uchasnyka(pole, zapyt):
     return poznaka, True
 
 
+def slova_storony(zapyt):
+    """2.7.3: слова запиту --storona без крапок і лапок по краях; апостроф — «'»."""
+    slova = (x.strip('.«»"“”„').translate(APOS) for x in re.split(r"[\s,;]+", zapyt or '') if len(x) > 1)
+    return [x for x in slova if x.strip("'")]
+
+
 def zbig_storony(pole, tokeny):
     """--storona: чи всі слова запиту в одному учаснику (сегмент поля між «,», «;», розривом рядка)."""
-    tokeny = [t.lower().strip('.').translate(APOS) for t in tokeny if len(t) > 1]
+    # 2.7.3: на місці апострофа — будь-який знак або «ь», «ъ», як і у фільтрі SQL
+    vyrazy = [re.compile(r"(?<![\w'-])" + re.escape(t.lower()).replace("'", r"(?:[^\w\s]|[ьъ])")) for t in tokeny]
     for seg in re.split(r'[,;\n]', (pole or '').lower().translate(APOS)):
-        slova = re.findall(r"[\w'-]+", seg)
-        if all(any(w.startswith(t) for w in slova) for t in tokeny):
+        if all(v.search(seg) for v in vyrazy):
             return 'в одному учаснику'
     return 'слова в різних учасниках — перевірити'
 
@@ -372,7 +383,7 @@ def dodaty_zbig(a, cols, rows):
                         + '; '.join(f'{x} ({n})' for x, n in sorted(inshi.items(), key=lambda t: -t[1])[:8]))
     if a.storona and 'uchasnyky' in cols:
         i = cols.index('uchasnyky')
-        tok = [x for x in re.split(r"[\s,;]+", a.storona) if len(x) > 1]
+        tok = slova_storony(a.storona)
         rows = [tuple(r) + (zbig_storony(r[i], tok),) for r in rows]
         cols.append('storona_zbig')
         n = sum(1 for r in rows if 'перевірити' in r[-1])
@@ -416,7 +427,7 @@ def poshuk_dysk(a):
     years = [y for y in range(int(y1), int(y2 or y1) + 1) if y in FILES]
     if a.dfrom:  # файл року публікації не раніше року розподілу
         years = [y for y in years if y >= int(a.dfrom[:4])]
-    m = re.search(r'/(\d{2})$', case_key(a.case)) if a.case and '%' not in a.case else None
+    m = re.search(r'/(\d{2})$', case_key(a.case)) if a.case and ',' not in a.case and '%' not in a.case else None
     if m and 20 <= int(m.group(1)) <= datetime.date.today().year % 100:   # «757/30191/25»: протоколів до 2025 року бути не може
         years = [y for y in years if y >= 2000 + int(m.group(1))]
     if not years:
@@ -425,8 +436,9 @@ def poshuk_dysk(a):
     w = []
     esc = lambda s: s.replace("'", "''")
     if a.case:
-        w.append(f"case_number LIKE '{esc(a.case)}'" if '%' in a.case else
-                 f"{CASE_SQL} IN ({','.join(chr(39) + esc(k) + chr(39) for k in kliuchi_zapytu(a.case))})")
+        kl = kliuchi_zapytu(a.case)               # 2.7.3: номери й шаблони з % можуть бути в одному переліку
+        w.append('(' + ' OR '.join(([f"{CASE_SQL} IN ({','.join(chr(39) + esc(k) + chr(39) for k in kl)})"] if kl else []) +
+                                   [f"case_number LIKE '{esc(c.strip())}'" for c in a.case.split(',') if '%' in c]) + ')')
     if a.court:
         w.append('court_code IN (' + ','.join(f"'{ks.kod_sudu(c)}'" for c in a.court.split(',') if c.strip()) + ')')
     if a.type:
@@ -672,8 +684,8 @@ def poshuk_indeks(a):
     if a.dfrom: w.append(f"substr({dexpr},1,10) >= '{a.dfrom}'")
     if a.dto: w.append(f"substr({dexpr},1,10) <= '{a.dto}'")
     if a.storona:
-        for tok in [x for x in re.split(r"[\s,;]+", a.storona) if len(x) > 1]:
-            w.append(f"uchasnyky ILIKE '%{esc(tok.strip('.'))}%'")
+        for tok in slova_storony(a.storona):       # 2.7.3: апостроф у даних — різні знаки, тож у шаблоні — будь-який один
+            w.append("uchasnyky ILIKE '%" + tok.replace("'", '_') + "%'")
     if a.judge and a.uchasnyk:                     # 2.1.0: у SQL — лише прізвище; особа й роль — dodaty_zbig
         w.append(f"judges_field ILIKE '%{esc(like_prizvyshcha(a.judge))}%'")
     elif a.judge:
@@ -850,6 +862,12 @@ def main():
         a.case = ','.join(([a.case] if a.case else []) + spravy_z_faila(a.case_file))
     if not any([a.case, a.court, a.judge, a.type, a.dfrom, a.storona]):
         sys.exit('Задайте хоча б один фільтр (--case, --court, --judge, --storona, --type, --from).')
+    if a.case:                                     # 2.7.3: kliuch_spravy.kliuchi такі номери пропускає — фільтр не застосувався б
+        pohani = [x.strip() for x in a.case.split(',') if '_' in x and '%' not in x]
+        if pohani or not a.case.strip(' ,'):
+            sys.exit(f'--case «{", ".join(pohani) or a.case}»: це не номер справи (роздільник — «/», напр. 757/30191/25-к).')
+    if a.storona and not slova_storony(a.storona):
+        sys.exit(f'--storona «{a.storona}»: немає слова для пошуку.')
     if a.uchasnyk and not a.judge:
         sys.exit('--uchasnyk потребує --judge (прізвище, можна з ініціалами: «Крейбух О.Г.»).')
     if a.uchasnyk:
