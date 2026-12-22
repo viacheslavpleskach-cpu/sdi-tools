@@ -2,7 +2,9 @@
 """Пошук в архіві «Список справ, призначених до розгляду» (приватний GitHub viacheslavpleskach-cpu/spisok-sprav-arkhiv):
 засідання справи, судді чи суду і справи за учасником — з історією появи, змін і зникнення записів.
 
-Автор: В'ячеслав Плескач. Версія 1.4.1 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 34): невідомий початок
+Автор: В'ячеслав Плескач. Версія 1.5.0 (22.12.2026): --court приймає і код суду ЄДРСР (раніше код мовчки давав 0 записів);
+«м.» і «міста», різні апострофи рівнозначні; якщо такого суду в архіві немає або назві відповідають кілька судів — попередження.
+Версія 1.4.1 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 34): невідомий початок
 версії запису не підтверджує перетину (раніше вважався найранішою датою). Версія 1.4.0 (20.12.2026): ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10); блок «МЕЖІ ПЕРЕВІРКИ» в кінці
 виводу і з --out — <out>.pidsumok.json (mezhi_perevirky: що запитано, перевірений період архіву й коміт клону, пропущені
 щоденні файли, дні після останнього файла, період до вихідного знімка; запис 188, клас Mezhi з kesh_perevirka.py).
@@ -51,17 +53,19 @@
 import argparse
 import csv
 import datetime
+import difflib
 import glob
 import lzma
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kliuch_spravy as ks  # noqa: E402  (аудит ЄДРСР № 10: ключ справи версії 2)
 import kesh_perevirka as kp  # noqa: E402  (1.4.0: межі перевірки — запис 188)
 
-VERSIIA = '1.4.0'
+VERSIIA = '1.5.0'
 csv.field_size_limit(10 ** 9)
 POLIA = ['date', 'judges', 'case', 'court_name', 'court_room', 'case_involved', 'case_description']
 ARKHIV = '/home/claude/spisok-sprav-arkhiv'
@@ -280,18 +284,43 @@ def opys_vydymosti(z):
     return f"у списку {v[0]['vid'] or '?'}–{z['znyklo'] or '…'}" if v else 'період невідомий'
 
 
+def norm_sud(s):
+    """1.5.0: назва суду для порівняння — регістр, апостроф, пробіли, «м.» і «міста» рівнозначні."""
+    s = re.sub(r"[’ʼ`‘´]", "'", (s or '').lower())
+    return re.sub(r'\s+', ' ', re.sub(r'(?<!\w)м\.\s*(?=\w)', 'міста ', s)).strip()
+
+
+def nazva_za_kodom(kod):
+    """1.5.0: код суду ЄДРСР → назва (довідник ЄДРСР, edrsr_vybirka.py courts). В архіві списку справ кодів немає."""
+    skrypt = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'edrsr_vybirka.py')
+    try:
+        r = subprocess.run([sys.executable, '-I', skrypt, 'courts', '--code', kod], capture_output=True, text=True, timeout=900)
+        for riadok in r.stdout.splitlines():
+            p = riadok.split('\t')
+            if len(p) > 1 and p[0].lstrip('0') == kod.lstrip('0'):
+                return p[1].strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def filtr(a):
     """1.3.0: (фільтр ключа запису — справа, суд, дата; фільтр версії — суддя, учасник, або None)."""
     keys = {case_key(c) for c in a.case.split(',')} if a.case else None
     tokeny = [t.lower() for t in re.split(r"[\s,;]+", a.storona or '') if len(t) > 1]
-    judge, court = (a.judge or '').lower(), (a.court or '').lower()
+    judge, court = (a.judge or '').lower(), norm_sud(a.court)
+    sudy = {}                            # назва суду в архіві → чи відповідає --court
     dfrom = iso(a.dfrom, '--from') if a.dfrom else None
     dto = iso(a.dto, '--to') if a.dto else None
 
     def ok_kliuch(r):
+        if court:
+            n = r['court_name'] or ''
+            if n not in sudy:
+                sudy[n] = court in norm_sud(n)
+            if not sudy[n]:
+                return False
         if keys is not None and case_key(r['case']) not in keys:
-            return False
-        if court and court not in (r['court_name'] or '').lower():
             return False
         if dfrom or dto:
             d = data_zasidannia(r['date'])
@@ -305,6 +334,7 @@ def filtr(a):
         if judge and judge not in (r['judges'] or '').lower():
             return False
         return True
+    ok_kliuch.sudy = sudy
     return ok_kliuch, (ok_versiia if (tokeny or judge) else None)
 
 
@@ -325,14 +355,28 @@ def vidibraty(fls, ok_kliuch, ok_versiia, z_istoriieiu=False):
     return zapysy, istoriia
 
 
-def mezhi_perevirky(a, fls, rows, lyshe_mynuli):
+def uvahy_pro_sud(zapyt, sudy):
+    """1.5.0: суду з такою назвою в архіві немає — це не «засідань немає»; назві відповідають кілька судів."""
+    zbih = sorted(n for n, ok in sudy.items() if ok)
+    if not zbih:
+        za_normoiu = {norm_sud(n): n for n in sudy}
+        podibni = [za_normoiu[x] for x in difflib.get_close_matches(norm_sud(zapyt), za_normoiu, n=3, cutoff=0.6)]
+        return [f'суду з назвою «{zapyt}» в архіві списку справ немає: 0 записів не означає, що засідань не було'
+                + (f' (подібні: {"; ".join(podibni)})' if podibni else '')]
+    if len(zbih) > 1:
+        return [f'назві «{zapyt}» відповідають {len(zbih)} судів: {"; ".join(zbih[:10])}{" …" if len(zbih) > 10 else ""}']
+    return []
+
+
+def mezhi_perevirky(a, fls, rows, lyshe_mynuli, sudy=None):
     """1.4.0 (запис 188, аудит ЄДРСР № 26): межі перевірки — що запитано, що перевірено, чого не підтверджено."""
     m = kp.Mezhi('spisok_poshuk.py', VERSIIA, 'istoriia' if a.istoriia else 'zapysy')
     m.zapyt(sprava=a.case, storona=a.storona, suddia=a.judge, sud=a.court, vid=a.dfrom, do=a.dto,
             mynuli=a.mynuli, peretyny=(f'вікно {a.vikno} хв' if a.peretyny else None))
+    for u in (uvahy_pro_sud(a.court, sudy) if a.court and sudy is not None else []):
+        m.uvaga(u)
     pochatok, ostannii = os.path.basename(fls[0])[:10], os.path.basename(fls[-1])[:10]
     try:
-        import subprocess
         g = subprocess.run(['git', '-C', a.repo, 'log', '-1', '--format=%h %cI'], capture_output=True, text=True, timeout=10)
         komit = g.stdout.strip() if g.returncode == 0 else ''
     except Exception:
@@ -374,7 +418,8 @@ def main():
     ap.add_argument('--repo', default=ARKHIV, help=f'клон spisok-sprav-arkhiv (типово {ARKHIV})')
     ap.add_argument('--case', help='номер(и) справи через кому')
     ap.add_argument('--storona', help="учасник справи: прізвище й ім'я (усі слова мають бути в полі учасників)")
-    ap.add_argument('--judge'); ap.add_argument('--court')
+    ap.add_argument('--judge')
+    ap.add_argument('--court', help='частина назви суду або код ЄДРСР (4 цифри — назву буде взято з довідника ЄДРСР)')
     ap.add_argument('--from', dest='dfrom'); ap.add_argument('--to', dest='dto')
     ap.add_argument('--istoriia', action='store_true', help='друкувати кожен рядок змін, а не зведення за записом')
     ap.add_argument('--peretyny', action='store_true',
@@ -390,6 +435,12 @@ def main():
     if not os.path.isdir(os.path.join(a.repo, 'data')):
         sys.exit(f'Немає архіву {a.repo}. Спершу add_repo (читання) viacheslavpleskach-cpu/spisok-sprav-arkhiv і '
                  f'git clone --depth 1 https://github.com/viacheslavpleskach-cpu/spisok-sprav-arkhiv {a.repo}')
+    if re.fullmatch(r'\s*\d{1,4}\s*', a.court or ''):
+        kod, a.court = a.court.strip(), nazva_za_kodom(a.court.strip())
+        if not a.court:
+            sys.exit(f'--court {kod}: в архіві списку справ судів записано назвами, а назву за кодом не отримано '
+                     f'(edrsr_vybirka.py courts --code {kod}). Задайте назву суду або перевірте код.')
+        print(f'Суд за кодом {kod}: {a.court}')
     ok_kliuch, ok_versiia = filtr(a)
     fls = fajly(a.repo)
 
@@ -437,7 +488,7 @@ def main():
     print('Архів — з 31.10.2026 (давнішої історії списку засідань у відкритих даних немає); «znyklo» — день, коли '
           'запис зник зі списку: це не доводить, що засідання відбулося. Учасники — персональні дані: у висновку лише '
           'ті, що стосуються доводів скарги.')
-    mezhi = mezhi_perevirky(a, fls, rows, lyshe_mynuli)
+    mezhi = mezhi_perevirky(a, fls, rows, lyshe_mynuli, ok_kliuch.sudy)
     print(mezhi.tekst())
     if a.out:
         mezhi.zapysaty(a.out, znaideno=len(rows))

@@ -7,6 +7,7 @@
 import contextlib
 import csv
 import io
+import json
 import lzma
 import os
 import sys
@@ -112,6 +113,39 @@ class SpisokPoshuk(unittest.TestCase):
         self.assertEqual(z["peretyny"],
                          "753/555/26 (09:00; спільні учасники: Іваненко Петро); 753/558/26 (09:00)")  # прокуратура не рахується
         self.assertEqual(z["peretyny_bez_spilnykh"], "1")
+
+    def mezhi(self):
+        with open(os.path.join(self.tmp.name, "rez.tsv.pidsumok.json"), encoding="utf-8") as fh:
+            return [u for u in json.load(fh)["poperedzhennia"] if "суд" in u]
+
+    def test_sud(self):
+        """1.5.0: код суду — через довідник; невідома назва й кілька судів — попередження, а не тихий нуль."""
+        nazva = next(iter({r["court_name"] for r in self.zapusk("--case", "753/304/25")}))
+        vsi = len(self.zapusk("--court", nazva))
+        self.assertGreater(vsi, 0)
+        self.assertEqual(self.mezhi(), [])
+        with mock.patch.object(spisok_poshuk, "nazva_za_kodom", return_value=nazva) as m:
+            self.assertEqual(len(self.zapusk("--court", " 2602 ")), vsi)
+            m.assert_called_once_with("2602")
+        with mock.patch.object(spisok_poshuk, "nazva_za_kodom", return_value=None), self.assertRaises(SystemExit) as e:
+            self.zapusk("--court", "9998")
+        self.assertIn("9998", str(e.exception))
+        self.assertEqual(self.zapusk("--court", nazva[:-3] + "щщщ"), [])
+        self.assertTrue(any("немає: 0 записів не означає" in u and nazva in u for u in self.mezhi()), self.mezhi())
+        self.assertEqual(self.zapusk("--court", nazva, "--case", "1/1/26"), [])          # суд є, справи немає — без попередження про суд
+        self.assertEqual(self.mezhi(), [])
+
+    def test_nazva_sudu(self):
+        n = spisok_poshuk.norm_sud
+        self.assertEqual(n("Подільський районний суд м. Полтави"), n("ПОДІЛЬСЬКИЙ  районний суд міста Полтави"))
+        self.assertEqual(n("суд м.Кам’янського"), "суд міста кам'янського")
+        self.assertEqual(n("Суд ім. Т"), "суд ім. т")
+        self.assertIn("2 судів", spisok_poshuk.uvahy_pro_sud("Суд", {"Суд А": True, "Суд Б": True, "В": False})[0])
+        vyvid = mock.Mock(stdout="court_code\tназва\n0115\tСуд А\tПерша\n1115\tСуд Б\tПерша\n")
+        with mock.patch.object(spisok_poshuk.subprocess, "run", return_value=vyvid):
+            self.assertEqual([spisok_poshuk.nazva_za_kodom(k) for k in ("115", "0115", "1115", "15")], ["Суд А", "Суд А", "Суд Б", None])
+        with mock.patch.object(spisok_poshuk.subprocess, "run", side_effect=OSError):
+            self.assertIsNone(spisok_poshuk.nazva_za_kodom("115"))
 
     def test_dati(self):
         rows = self.zapusk("--court", "дарницький", "--from", "01.11.2026", "--to", "2026-11-30")

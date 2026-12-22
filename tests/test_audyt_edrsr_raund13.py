@@ -273,6 +273,16 @@ class Poshuk79(R3b.ProtokolyBaza):
         self.assertNotIn("зібрано до protokoly_indeks.py 1.7", self.mezhi)
 
 
+class Poriadok84(unittest.TestCase):
+    def test_filtr_do_vidsivu(self):
+        """№ 84: фільтр запиту — до відсіву застарілих версій (інакше відсів іде по всіх рядках усіх файлів)."""
+        import inspect
+        import protokoly_poshuk as P
+        kod = inspect.getsource(P.poshuk_indeks)
+        self.assertLess(kod.index("' WHERE ' + ' AND '.join(w)"), kod.index("ANTI JOIN"))
+        self.assertEqual(kod.count("' WHERE ' + ' AND '.join(w)"), 1)
+
+
 class Prohalyna34(unittest.TestCase):
     def test_prohalyna_arkhivu(self):
         """№ 2, 3, 34: спільний період існує лише там, де є знімок з обома записами; прогалина архіву хибного перетину не дає."""

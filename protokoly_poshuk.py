@@ -4,6 +4,8 @@
 Версія 2.7.1 (22.12.2026): опис покажчика (meta.json) зі значеннями не того типу — зупинка «опис
 покажчика непридатний», а не traceback; файл запасного покажчика без запису суми перевіряється повністю — обрізаний gzip
 завантажується знову.
+Версія 2.7.2 (22.12.2026; аудит ЄДРСР, № 84): застарілі версії відсіваються після фільтра запиту — результат той самий, пам'яті
+потрібно менше (перелік справ різних судів її вичерпував).
 Автор: В'ячеслав Плескач. Версія 2.7.0 (22.12.2026; аудит ЄДРСР, № 79): протокол — це суд + doc_dbid + doc_id (кілька судів
 мають спільну базу з однаковими номерами документів); роки покажчика, зібрані до protokoly_indeks.py 1.7, — у межах перевірки.
 --case-file — номери справ із файла. Версія 2.6.0 (21.12.2026): --judge порівнює ОСОБУ, а не рядок: будь-який запис ПІБ («Вовк С. В.»,
@@ -90,7 +92,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.7.1'
+VERSIIA = '2.7.2'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -697,12 +699,16 @@ def poshuk_indeks(a):
         if not z_dc and (a.dfrom or a.dto):
             MEZHI.ne('файл учасників покажчика (збірка до 1.5) не має дати створення документа: протоколи з порожніми '
                      'датами розподілу й внесення фільтром за датою не охоплено')
-        dzherelo = f"read_parquet({sql_lst(fs)}, union_by_name=true)"
+        # 2.7.2 (№ 84): спершу фільтр запиту, потім відсів застарілих версій. Рядок застарілий за власним ключем і днем публікації
+        # (таблиці конфліктів), а не за тим, чи є у вибірці новіша версія, тож порядок дій результату не змінює, а відсів серед усіх
+        # рядків усіх файлів (до 2.7.2) для переліку справ різних судів вичерпував пам'ять.
+        dzherelo = (f"(SELECT *, {dx} AS date_any FROM read_parquet({sql_lst(fs)}, union_by_name=true)"
+                    + (' WHERE ' + ' AND '.join(w).replace(dexpr, dx) if w else '') + ')')
         if any((meta['roky'][str(y)].get('mizhrichni') or {}).get('konfliktiv') for y in roky):
             # 2.4.0 (№ 47): протокол, повторно опублікований у пізнішому році з іншим вмістом, є в покажчиках обох років —
-            # лишається пізніша версія (за днем публікації), до фільтрів запиту
+            # лишається пізніша версія (за днем публікації)
             # 2.5.0 (рецензія R4, № 57, патч аудитора): старий номер справи чи суд можуть відсіяти нову версію ще на етапі
-            # вибору файлів — застарілі ключі відкидаються за таблицями конфліктів усіх охоплених років до фільтрів запиту.
+            # вибору файлів — застарілі ключі відкидаються за таблицями конфліктів усіх охоплених років.
             for y in roky:
                 count = (meta['roky'][str(y)].get('mizhrichni') or {}).get('konfliktiv')
                 if not count:
@@ -717,8 +723,7 @@ def poshuk_indeks(a):
                             f"ON p.court_code IS NOT DISTINCT FROM c.court_code AND p.doc_dbid=c.doc_dbid AND p.doc_id=c.doc_id AND p.day_file<c.latest)")
             dzherelo = (f"(SELECT * FROM {dzherelo} QUALIFY row_number() OVER (PARTITION BY court_code, doc_dbid, doc_id "
                         f"ORDER BY day_file DESC) = 1)")
-        res = con.execute(f"SELECT *, {dx} AS date_any FROM {dzherelo}"
-                          + (' WHERE ' + ' AND '.join(w).replace(dexpr, dx) if w else '')
+        res = con.execute(f"SELECT * FROM {dzherelo}"
                           + (' ORDER BY date_any, doc_create_date' if z_dc else ' ORDER BY date_any'))
         cols = [c[0] for c in res.description]
         rows = res.fetchall()
