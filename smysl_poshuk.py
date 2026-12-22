@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.2.3 (22.12.2026; додаток аудитора до протоколу завершення аудиту практики): perevirky.json,
+Автор: В'ячеслав Плескач. Версія 1.2.4 (22.12.2026; самоперевірка після аудиту практики): meta.json не того
+типу (рядок, число, список; fajly чи його запис — не словник) — для SDI_POSHUK_DIR зупинка з назвою теки, для релізу — робота
+з попереднім комплектом і попередження (раніше — AttributeError чи TypeError); порожній чи обрізаний похідний кеш (pokhidne/)
+збирається знову (раніше кожен запуск падав, доки кеш не вилучать вручну). Версія 1.2.3 (22.12.2026; додаток аудитора до протоколу завершення аудиту практики): perevirky.json,
 що містить не словник, — як відсутній (SHA-256 обчислюється знову); такий самий aktyvnyi.json без мережі — відмова, а не
 AttributeError. Версія 1.2.2 (21.12.2026; P19 на NAS, пакет раунду 5 аудиту практики): --porivniaty — бал на
 межі відбору (mezha_K.*.bal_K) порівнюється з тим самим допуском TOCHNIST, що й решта балів (раніше — точно, тож інший процесор
@@ -72,7 +75,7 @@ import tempfile
 import argparse, fcntl, gzip, hashlib, json, os, pickle, platform, re, shutil, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.2.3'
+VERSIIA = '1.2.4'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 # Модель запиту — фіксована ревізія (аудит № 9: раніше файли бралися з main без перевірки). SHA-256 — LFS-oid
 # huggingface.co для ревізії; Constant_7_attr__value — не LFS, сума пораховано після завантаження з тієї ж ревізії.
@@ -189,6 +192,25 @@ def locked(path, fill):
     return path
 
 
+def pokhidnyi(path, fill, chytaty):
+    """Похідний файл чи теку path створити (locked) і прочитати. Не читається (порожній чи обрізаний після втрати живлення) —
+    один раз зібрати знову з перевірених файлів релізу; до 1.2.4 кожен запуск падав, доки кеш не вилучали вручну."""
+    locked(path, fill)
+    try:
+        return chytaty(path)
+    except Exception as e:  # noqa: BLE001 — вид помилки залежить від місця обриву
+        log(f'УВАГА: похідний кеш {os.path.basename(path)} не читається ({type(e).__name__}) — збираю знову.')
+    with Blokuvannia(path + '.lock'):
+        try:
+            return chytaty(path)      # інший процес уже зібрав
+        except Exception:  # noqa: BLE001
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            elif os.path.exists(path):
+                os.remove(path)
+    return chytaty(locked(path, fill))
+
+
 def sha(p):
     h = hashlib.sha256()
     with open(p, 'rb') as f:
@@ -242,10 +264,14 @@ def tsilyi(p, ochikuvanyi):
 def perevir_meta(meta):
     """→ {файл: sha256} для всіх файлів комплекту; KomplektNeAktyvovano, якщо meta.json не має SHA-256 файла
     (раніше перевірку тоді пропускали — аудит № 32)."""
-    fajly = (meta or {}).get('fajly') or {}
+    if not isinstance(meta, dict):
+        raise KomplektNeAktyvovano('meta.json релізу містить не словник')
+    fajly = meta.get('fajly') or {}
+    if not isinstance(fajly, dict):
+        raise KomplektNeAktyvovano('у meta.json релізу «fajly» — не словник')
     brak = [n for n in OBOVIAZKOVI if n not in fajly]
     bez = [n for n, v in fajly.items()
-           if not re.fullmatch(r'[0-9a-f]{64}', str((v or {}).get('sha256', '')))]
+           if not (isinstance(v, dict) and re.fullmatch(r'[0-9a-f]{64}', str(v.get('sha256', ''))))]
     if brak or bez:
         raise KomplektNeAktyvovano('у meta.json релізу ' + '; '.join(
             ([f'немає файлів: {", ".join(brak)}'] if brak else []) + ([f'немає SHA-256: {", ".join(bez)}'] if bez else [])))
@@ -325,7 +351,8 @@ def indeks():
                     if n not in assets:
                         raise KomplektNeAktyvovano(f'у релізі {teg} немає файла {n}')
                     t = time.time()
-                    log(f'Завантажую {n} ({meta["fajly"][n].get("bait", 0) / 1e6:.0f} МБ)…')
+                    bait = meta['fajly'][n].get('bait')
+                    log(f'Завантажую {n}' + (f' ({bait / 1e6:.0f} МБ)' if isinstance(bait, (int, float)) else '') + '…')
                     try:
                         gh_aktyv(assets[n], p)
                     except RuntimeError as e:
@@ -557,37 +584,35 @@ class Indeks:
                 os.fstat(lock.fileno()), os.stat(os.path.join(kd, ZAMOK))):
             raise KomplektNeAktyvovano('Похідний кеш змінився під час відкриття. Повторіть пошук.')
         pk = os.path.join(kd, 'fragmenty.pkl')         # розібрані метадані, довжини, дублікати — швидше за JSON
-        if not os.path.exists(pk):
-            def fill(tmp):
-                with gzip.open(os.path.join(d, 'fragmenty.jsonl.gz'), 'rt', encoding='utf-8') as fi:
-                    fr = [json.loads(l) for l in fi]
-                L = np.array([len(f['tekst'].split()) for f in fr], dtype=np.int32)
-                canon, seen = np.empty(len(fr), dtype=np.int64), {}
-                for i, f in enumerate(fr):
-                    canon[i] = seen.setdefault(f['tekst'], i)
-                with open(tmp, 'wb') as fo:
-                    pickle.dump((fr, L, canon), fo, protocol=pickle.HIGHEST_PROTOCOL)
-            locked(pk, fill)
+
+        def zibraty_pk(tmp):
+            with gzip.open(os.path.join(d, 'fragmenty.jsonl.gz'), 'rt', encoding='utf-8') as fi:
+                fr = [json.loads(l) for l in fi]
+            L = np.array([len(f['tekst'].split()) for f in fr], dtype=np.int32)
+            canon, seen = np.empty(len(fr), dtype=np.int64), {}
+            for i, f in enumerate(fr):
+                canon[i] = seen.setdefault(f['tekst'], i)
+            with open(tmp, 'wb') as fo:
+                pickle.dump((fr, L, canon), fo, protocol=pickle.HIGHEST_PROTOCOL)
             pysaty_json({'fragmenty.jsonl.gz': sumy['fragmenty.jsonl.gz'], 'bm25_stem.tar.gz': sumy['bm25_stem.tar.gz']},
                         os.path.join(kd, 'dzherela.json'))
-        with open(pk, 'rb') as fi:
-            self.F, self.L, self.canon = pickle.load(fi)
+
+        def chytaty_pk(p):
+            with open(p, 'rb') as fi:
+                return pickle.load(fi)
+        self.F, self.L, self.canon = pokhidnyi(pk, zibraty_pk, chytaty_pk)
         self.V = np.load(os.path.join(d, 'vektory_bge_m3.npy'), mmap_mode='r')
         if self.V.shape[0] != len(self.F):
             sys.exit('Кількість векторів не збігається з кількістю фрагментів — пошкоджений комплект, видаліть ' + d)
         bm = os.path.join(kd, 'bm25_stem')
-        if not os.path.isdir(bm):
-            def fill(tmp):
-                x = tmp + '.x'
-                os.makedirs(x)
+
+        def rozpakuvaty_bm(tmp):
+            with tempfile.TemporaryDirectory(dir=kd) as x:
                 with tarfile.open(os.path.join(d, 'bm25_stem.tar.gz')) as tf:
                     tf.extractall(x, filter='data')
-                os.replace(os.path.join(x, 'bm25_stem'), bm)
-                os.rmdir(x)
-                open(tmp, 'w').close()
-            locked(bm + '.gotovo', fill)
+                os.replace(os.path.join(x, 'bm25_stem'), tmp)
         bm25s = need('bm25s')
-        self.bm = bm25s.BM25.load(bm, mmap=True)
+        self.bm = pokhidnyi(bm, rozpakuvaty_bm, lambda p: bm25s.BM25.load(p, mmap=True))
         self.tekst_akty = None
 
     def maska(self, a):

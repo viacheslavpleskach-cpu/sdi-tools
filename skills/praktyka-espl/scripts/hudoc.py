@@ -44,15 +44,18 @@ summary» будь-де в назві (і перед «[Ukrainian Translation]»
 0.10.0 (indeks/hudoc.sqlite, meta.json, lokalni.json, ~/.cache/hudoc/slovnyky.json) — не читаються (стан не
 підтверджено: індекс завантажується знову, ≈62 МБ) і видаляються після першого перемикання. indeks --stan показує
 покоління.
+0.10.6 (22.12.2026) — самоперевірка після аудиту: meta.json випуску не того типу — попередній комплект, а не помилка; після
+невдалої активації нового випуску кожен запуск попереджає про старий індекс (раніше 6 год — мовчки); файли кешу порожні,
+обрізані чи пошкоджені одночасним записом — як відсутні; фраза пошуку з OR береться в дужки (без них HUDOC губив збіги); «знайдено N» з --limit — «≥N», якщо відповідних більше (README).
 0.10.5 (22.12.2026) — lokalni.json (патч аудитора) і meta.json, що містять не словник, — як відсутні (README).
 0.10.4 (22.12.2026) — порожній чи обрізаний покажчик indeks/active (втрата живлення) — як відсутній: раніше без мережі
 кожна команда падала з ValueError (README).
 """
-import contextvars, tempfile
+import contextlib, contextvars, tempfile, zlib
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.10.5"
+VERSIA = "0.10.6"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -145,6 +148,8 @@ def _storinky(zq, polia, sort, limit, baza, filtr=None, stan=None):
         start += len(porcia)
         vse += porcia if filtr is None else [r for r in porcia if filtr(r)]
         if filtr is not None and limit is not None and len(vse) >= limit:
+            if stan is not None:
+                stan["skorocheno"] = len(vse) > limit      # на переглянутих сторінках прийнятих записів більше за limit
             vse = vse[:limit]
             break
         if not porcia or start >= vsogo:
@@ -318,7 +323,7 @@ def zbir_chastyn(zq, polia, sort, baza, limit=None, filtr=None, obrobka=None, li
         if len(chastyny) > 1 and (i % 10 == 0 or i == len(chastyny)):
             log(f"  частина {i}/{len(chastyny)}, унікальних записів {len(bachyv)}")
         if limit is not None and not obrobka and len(vse) >= limit:
-            zupyneno = i < len(chastyny)
+            zupyneno = i < len(chastyny) or len(vse) > limit
             vse = vse[:limit]
             break
     perepovn = [c["opys"] for c in chastyny if c.get("perepovnennia")]
@@ -357,7 +362,9 @@ def rezultaty(zq, polia, sort="kpdate Descending", limit=None, baza=ECHR, filtr=
         rows = _storinky(zq, polia, sort, limit, baza, filtr=filtr, stan=stan)
         vsogo, perehl = stan.get("vsogo") or 0, stan.get("perehlianuto", 0)
         if len(rows) >= limit or perehl >= vsogo:
-            z = {"hudoc": vsogo, "perehlianuto": perehl, "zupyneno": perehl < vsogo, "povne": perehl >= vsogo}
+            # обрізана до limit сторінка — теж зупинений перегляд: до 0.10.6 видача «знайдено N» дорівнювала самому --limit
+            z = {"hudoc": vsogo, "perehlianuto": perehl, "zupyneno": perehl < vsogo or bool(stan.get("skorocheno")),
+                 "povne": perehl >= vsogo}
     if z is None:
         rows, z = zbir_chastyn(zq, polia, sort, baza, limit=limit, filtr=filtr)
         if not z["zupyneno"] and not z["povne"]:
@@ -547,11 +554,23 @@ def _fcntl_ie():
         return False
 
 
+def perevir_meta(m):
+    """→ m, якщо meta.json випуску має очікувану будову; інакше ValueError. До 0.10.6 рядок, число чи список замість словника
+    (або всередині «fajly») давали AttributeError замість роботи з попереднім цілим комплектом."""
+    if not isinstance(m, dict) or not m:
+        raise ValueError("meta.json випуску — порожній або не словник")
+    f = m.get("fajly", {})
+    if not isinstance(f, dict) or not all(isinstance(x, dict) for x in f.values()):
+        raise ValueError("у meta.json випуску «fajly» — не словник словників")
+    if not isinstance(m.get("zibrano", ""), str) or not isinstance(m.get("rozmir_gz", 0), (int, float)):
+        raise ValueError("у meta.json випуску дата збирання чи розмір — не того типу")
+    return m
+
+
 def indeks_meta():
     try:
         with open(os.path.join(indeks_teka(), "meta.json"), encoding="utf-8") as f:
-            meta = json.load(f)
-        return meta if isinstance(meta, dict) else None
+            return perevir_meta(json.load(f))
     except (FileNotFoundError, ValueError):
         return None
 
@@ -619,12 +638,25 @@ def indeks_db():
     return f
 
 
+def atomarno(shliakh, pysaty):
+    """Файл кешу: pysaty(тимчасовий шлях), потім заміна. Назва тимчасового файла — своя в кожного процесу; обрив запису
+    не лишає частини файла під справжньою назвою."""
+    tmp = f"{shliakh}.{os.getpid()}.tmp"
+    try:
+        pysaty(tmp)
+        os.replace(tmp, shliakh)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def zavantazhyty(url, shliakh):
-    tmp = shliakh + ".tmp"
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=600) as r, open(tmp, "wb") as f:
-        shutil.copyfileobj(r, f, 1 << 20)
-    os.replace(tmp, shliakh)
+
+    def pysaty(tmp):
+        with urllib.request.urlopen(req, timeout=600) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+    atomarno(shliakh, pysaty)
 
 
 def sha_vypusku(viddal, nazva):
@@ -735,7 +767,7 @@ def onovyty_indeks(prymusovo=False, tykho=False):
     try:
         req = urllib.request.Request(f"{RELIZ}/meta.json", headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=60) as r:
-            viddal = json.loads(r.read().decode("utf-8"))
+            viddal = perevir_meta(json.loads(r.read().decode("utf-8")))
     except Exception as e:
         if not tykho:
             log(f"Реліз індексу недоступний ({e}); працюю {'з локальним індексом' if indeks_db() else 'з HUDOC напряму'}.")
@@ -751,6 +783,8 @@ def onovyty_indeks(prymusovo=False, tykho=False):
         open(perevirka, "w").close()
         prybraty_pokolinnia()
     except KomplektNeAktyvovano as e:
+        with contextlib.suppress(OSError):      # інакше наступні 6 год старий індекс читався б без попередження
+            os.remove(perevirka)
         db = indeks_db()
         if db:
             log(f"УВАГА: новий випуск індексу від {viddal.get('zibrano', '?')} не активовано ({e}); працюю з попереднім "
@@ -784,8 +818,13 @@ def slovnyky(onovyty=False):
     os.makedirs(base, exist_ok=True)
     name = os.path.join(base, "slovnyky-api.json")
     if not onovyty and os.path.isfile(name) and time.time() - os.path.getmtime(name) < 30 * 86400:
-        with open(name, encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(name, encoding="utf-8") as f:
+                rez = json.load(f)
+            if isinstance(rez, dict) and rez:
+                return rez
+        except ValueError:      # порожній чи обрізаний після втрати живлення — зібрати знову
+            pass
     rez = zibraty_slovnyky()
     with tempfile.NamedTemporaryFile(dir=base, mode="w", encoding="utf-8", delete=False) as f:
         json.dump(rez, f, ensure_ascii=False)
@@ -986,7 +1025,8 @@ def zapyty_hudoc(f, a):
     kinets = []
     for t in (getattr(a, "tekst", None) or []):
         t = t.strip()
-        kinets.append(t if (t.startswith("(") or " OR " in t or " AND " in t) else f'"{t}"')
+        # вираз з OR / AND — завжди в дужках: без них HUDOC застосовував OR не до фрази, а до всього запиту (0.10.6)
+        kinets.append(f"({t})" if (t.startswith("(") or " OR " in t or " AND " in t) else f'"{t}"')
     if getattr(a, "zapyt", None):
         kinets.append(f"({a.zapyt})")
     if not f["tez"]:
@@ -1117,6 +1157,7 @@ def vybirka(a, sl, dzherelo="auto"):
                 bachyv.add(r.get("itemid")); rows.append(r)
     rows.sort(key=lambda r: r.get("kpdate") or "", reverse=True)
     if lim:
+        zupyneno = zupyneno or len(rows) > lim
         rows = rows[:lim]
     # з --limit перегляд міг зупинитися: точна кількість після фільтра тоді невідома
     a._vsogo = (f"≥{len(rows)} (перегляд зупинено на --limit; HUDOC за запитом — {vsogo})" if zupyneno else len(rows))
@@ -1354,7 +1395,8 @@ def cmd_meta(a):
     if f.get("derzhava") and f.get("por"):
         z = zvedennia_porushen(rows, f, sl)
         d, st = "/".join(sorted(f["derzhava"])), "/".join(f["por"])
-        log(f"Порушення ст. {st} — держава {d} (за висновками в метаданих HUDOC, резолютивні частини НЕ звірено): "
+        lyshe = f"лише серед показаних {len(rows)}: " if vsogo != len(rows) else ""      # 0.10.6: з --limit — не вся вибірка
+        log(f"Порушення ст. {st} — держава {d} (за висновками в метаданих HUDOC, резолютивні частини НЕ звірено): {lyshe}"
             f"{len(z['tak'])}" + (f"; у справах із кількома відповідачами порушення приписано іншій державі — "
                                   f"{len(z['insha'])} ({', '.join(z['insha'])}): у вибірці за участю {d} лишаються, "
                                   f"у лічбу порушень {d} не входять" if z["insha"] else "")
@@ -1605,26 +1647,39 @@ ROZBIR_VERSIA = 7  # змінюється, коли змінюється rozibra
 def tekst(itemid, baza="ECHR"):
     d = os.path.join(KESH, "teksty"); os.makedirs(d, exist_ok=True)
     fj = os.path.join(d, f"{itemid}.json"); fh = os.path.join(d, f"{itemid}.html.gz")
-    if os.path.exists(fj):
-        dani = json.load(open(fj, encoding="utf-8"))
-        if isinstance(dani, dict) and dani.get("v") == ROZBIR_VERSIA and dani.get("punkty"):
+    # порожній, обрізаний чи не того типу файл кешу (обрив запису, втрата живлення) — як відсутній (0.10.6)
+    try:
+        with open(fj, encoding="utf-8") as f:
+            dani = json.load(f)
+        if isinstance(dani, dict) and dani.get("v") == ROZBIR_VERSIA and isinstance(dani.get("punkty"), list) and dani["punkty"]:
             return dani["punkty"]
+    except (FileNotFoundError, ValueError):
+        pass
     h = ""
-    if os.path.exists(fh):
-        h = gzip.open(fh, "rt", encoding="utf-8").read()
+    try:
+        with gzip.open(fh, "rt", encoding="utf-8") as f:
+            h = f.read()
+    except FileNotFoundError:
+        pass
+    except (OSError, EOFError, ValueError, zlib.error):
+        log(f"Файл кешу {itemid}.html.gz пошкоджено — беру текст із HUDOC знову.")
     if not h.strip():   # порожній кеш (розбір чи HTML) перевіряється заново, а не повертається мовчки (№ 21)
         h = zapyt(f"{ECHR}/app/conversion/docx/html/body?library={baza}&id={itemid}", tekst=True) or ""
         if h.strip():
-            tmp = fh + ".tmp"
-            with gzip.open(tmp, "wt", encoding="utf-8") as fo:
-                fo.write(h)
-            os.replace(tmp, fh)
+            def pysaty_h(tmp):
+                with gzip.open(tmp, "wt", encoding="utf-8") as fo:
+                    fo.write(h)
+            atomarno(fh, pysaty_h)
     punkty = rozibraty(h) if h.strip() else []
     if not punkty:
         log(f"УВАГА: HUDOC не віддає текст {itemid} (порожня відповідь конвертера чи порожній розбір) — перевірити "
             f"вручну: https://hudoc.echr.coe.int/eng?i={itemid}")
         return punkty   # порожній розбір не кешується: наступний виклик перевірить HUDOC знову
-    json.dump({"v": ROZBIR_VERSIA, "punkty": punkty}, open(fj, "w", encoding="utf-8"), ensure_ascii=False)
+
+    def pysaty_j(tmp):
+        with open(tmp, "w", encoding="utf-8") as fo:
+            json.dump({"v": ROZBIR_VERSIA, "punkty": punkty}, fo, ensure_ascii=False)
+    atomarno(fj, pysaty_j)
     return punkty
 
 
@@ -2227,7 +2282,11 @@ def cmd_report(a):
                 dani = zapyt(f"{ECHR}/app/conversion/docx/pdf?library=ECHR&id={r['itemid']}&filename={r['itemid']}.pdf", bajty=True)
                 if not dani or not dani.startswith(b"%PDF"):
                     bez.append(r["itemid"]); continue
-                open(f, "wb").write(dani)
+
+                def pysaty_p(tmp, dani=dani):
+                    with open(tmp, "wb") as fo:
+                        fo.write(dani)
+                atomarno(f, pysaty_p)
             try:
                 rd = PdfReader(f)
             except Exception:
@@ -2315,12 +2374,12 @@ def pozytsii_dani(onovyty=False):
         f = lok
     else:
         f = os.path.join(KESH, "pozytsii.csv")
-        if onovyty or not os.path.exists(f) or time.time() - os.path.getmtime(f) > 86400:
+        if onovyty or not os.path.exists(f) or not os.path.getsize(f) or time.time() - os.path.getmtime(f) > 86400:
             try:
                 os.makedirs(KESH, exist_ok=True)
                 zavantazhyty(POZYTSII_URL, f)
             except Exception as e:
-                if not os.path.exists(f):
+                if not os.path.exists(f) or not os.path.getsize(f):
                     raise SystemExit(f"Картки позицій недоступні: {e}")
                 log(f"Картки не оновлено ({e}); працюю з кешем від {time.strftime('%d.%m.%Y', time.localtime(os.path.getmtime(f)))}")
     with open(f, encoding="utf-8") as fi:

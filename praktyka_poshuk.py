@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.6.1 (22.12.2026; рецензія раунду 5 аудиту практики, Н23 — патч аудитора): якщо номер пункту
+Автор: В'ячеслав Плескач. Версія 1.6.2 (22.12.2026; самоперевірка після аудиту практики): файл
+акта завантажується й перетворюється в окремій тимчасовій теці процесу (раніше два одночасні процеси писали в один файл, і
+один міг узяти в кеш лише частину тексту). Версія 1.6.1 (22.12.2026; рецензія раунду 5 аудиту практики, Н23 — патч аудитора): якщо номер пункту
 неоднозначний, застереження мають і всі абзаци його продовження (раніше «п. 10 (продовження)» друкувався без нього, коли
 знайдено лише такий абзац). Версія 1.6.0 (21.12.2026; рецензія раунду 4 аудиту практики, Н2 і Н20 — пошукова частина): межа run
 іншого формату між літерами чи цифрами, яку convert() вирішує за словником документа, зберігається в кеші .vpvs3.txt
@@ -52,7 +54,7 @@ https://drive.google.com/drive/folders/1u3pg4mfNgqvmp7h_WagnwXUeZWomCBzG («Рі
 прочитано не всі акти після фільтрів, висновок «практики немає» робити не можна — лише «у переглянутих не знайдено».
 Номер пункту — лише кандидат: перед цитуванням звірити з текстом акта; «п. —» означає лише «номер не розпізнано».
 """
-import argparse, collections, csv, datetime as dt, html, os, re, subprocess, sys, zipfile
+import argparse, collections, csv, datetime as dt, html, os, re, subprocess, sys, tempfile, zipfile
 import concurrent.futures as cf
 import itertools
 
@@ -305,8 +307,20 @@ def text_of(row):
     s = kesh(t)
     if s is not None:
         return unpack(row, s)
+    # 1.6.2: завантаження й конвертація — у власній тимчасовій теці; зі спільним файлом інший процес, що завантажував той самий
+    # акт, міг обрізати його посеред читання, і частина тексту видавалася за повний (збіг губився без попередження)
+    with tempfile.TemporaryDirectory(prefix='_zavantazhennia_', dir=CACHE) as teka:
+        s = zavantazhyty_tekst(row, teka)
+    if not s:
+        return ''
+    zapysaty_atomarno(t, s)
+    return unpack(row, s)
+
+
+def zavantazhyty_tekst(row, teka):
+    """Файл акта з Диска → текст у теці teka (внутрішній формат) або '' (тоді причина — у NEDOSTUPNI)."""
     ext = os.path.splitext(row['title'])[1].lower()
-    f = os.path.join(CACHE, row['id'] + '.zavantazhennia' + ext)
+    f = os.path.join(teka, row['id'] + ext)
     k = subprocess.run(['curl', '-sS', '-f', '-L', '-m', '120', '-o', f, '-w', '%{http_code}',
                         f"https://drive.usercontent.google.com/download?id={row['id']}&export=download&confirm=t"],
                        capture_output=True, text=True)
@@ -334,7 +348,7 @@ def text_of(row):
         if k.returncode:
             NEDOSTUPNI[row['id']] = f'pdftotext: код {k.returncode}'
     else:
-        out = os.path.join(CACHE, '_soffice_' + row['id'])
+        out = os.path.join(teka, 'txt')
         k = subprocess.run(['soffice', '--headless', '--convert-to', 'txt:Text (encoded):UTF8', '--outdir', out, f],
                            capture_output=True)
         p = os.path.join(out, os.path.splitext(os.path.basename(f))[0] + '.txt')
@@ -344,8 +358,7 @@ def text_of(row):
     if not s.strip():
         NEDOSTUPNI.setdefault(row['id'], 'порожній текст після конвертації')
         return ''
-    zapysaty_atomarno(t, s)
-    return unpack(row, s)
+    return s
 
 
 # --- номери пунктів (№ 3) ---

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
+Версія 2.7.1 (22.12.2026): опис покажчика (meta.json) зі значеннями не того типу — зупинка «опис
+покажчика непридатний», а не traceback; файл запасного покажчика без запису суми перевіряється повністю — обрізаний gzip
+завантажується знову.
 Автор: В'ячеслав Плескач. Версія 2.7.0 (22.12.2026; аудит ЄДРСР, № 79): протокол — це суд + doc_dbid + doc_id (кілька судів
 мають спільну базу з однаковими номерами документів); роки покажчика, зібрані до protokoly_indeks.py 1.7, — у межах перевірки.
 --case-file — номери справ із файла. Версія 2.6.0 (21.12.2026): --judge порівнює ОСОБУ, а не рядок: будь-який запис ПІБ («Вовк С. В.»,
@@ -87,7 +90,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.7.0'
+VERSIIA = '2.7.1'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -117,7 +120,15 @@ def fetch(fid, path):
     """Файл запасного покажчика з Диска. 2.2.0: формат перевіряється (повністю — після завантаження), заміна — після
     перевірки; Диск версії не повідомляє — кеш завжди «версія невідома» (покажчик заморожено)."""
     prychyna_nev = 'Диск не повідомляє версії файла; запасний покажчик заморожено (16.11.2023–08.02.2026)'
-    stan, _, prob = kp.stan_keshu(path, 'gzip', None)
+    stan, info, prob = kp.stan_keshu(path, 'gzip', None)
+    if stan == kp.NEVIDOMA and not (info or {}).get('sha256'):   # 2.7.1: запису з сумою немає — файл міг обрізатися: перевірити весь
+        prob = kp.perevir_format(path, 'gzip', povno=True)
+        if prob:
+            stan = 'пошкоджений'
+        else:
+            kp._zapysaty_versiiu(path, {'versiia': None, 'dzherelo': f'Диск {fid}', 'sha256': kp.sha256(path),
+                                        'rozmir': os.path.getsize(path), 'zavantazheno': None, 'vyd': 'gzip',
+                                        'skrypt': f'protokoly_poshuk.py {VERSIIA} (перевірено наявний файл)'})
     if stan not in ('немає', 'пошкоджений'):
         MEZHI.fail(path, kp.NEVIDOMA, f'Диск {fid}', None, prychyna_nev)
         return path
@@ -125,7 +136,8 @@ def fetch(fid, path):
     with open(path + '.lock', 'w') as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)        # інший процес уже завантажує цей файл — чекаємо на нього
         try:
-            if kp.perevir_format(path, 'gzip', povno=False) is None:   # завантажив процес, на який чекали
+            if kp.stan_keshu(path, 'gzip', None)[0] not in ('немає', 'пошкоджений') and \
+                    kp.perevir_format(path, 'gzip', povno=stan == 'пошкоджений') is None:   # завантажив процес, на який чекали
                 MEZHI.fail(path, kp.NEVIDOMA, f'Диск {fid}', None, prychyna_nev)
                 return path
             if stan == 'пошкоджений':
@@ -512,6 +524,15 @@ def ix_meta(a):
     brak = [k for k in ('roky', 'den_pershyi', 'den_ostannii') if k not in (m if isinstance(m, dict) else {})]
     if brak or not isinstance(m.get('roky'), dict):
         raise RuntimeError(f'опис покажчика непридатний: немає {", ".join(brak) or "переліку років"}')
+    # 2.7.1: значення не того типу — та сама причина (до 2.7.1 — AttributeError чи KeyError під час пошуку)
+    zli = [k for k in ('den_pershyi', 'den_ostannii') if not re.fullmatch(r'\d{8}', str(m[k])) or not isinstance(m[k], str)]
+    for y, r in m['roky'].items():
+        if not (re.fullmatch(r'\d{4}', y) and isinstance(r, dict) and r.get('tag') and isinstance(r['tag'], str)
+                and re.fullmatch(r'\d+', str(r.get('kliuch_versiia') or 1))
+                and all(isinstance(r.get(x) or {}, dict) for x in ('mizhrichni', 'konflikty_versii'))):
+            zli.append(f'рік {y}')
+    if zli or not m['roky']:
+        raise RuntimeError(f'опис покажчика непридатний: {", ".join(zli) or "перелік років порожній"}')
     return m
 
 
