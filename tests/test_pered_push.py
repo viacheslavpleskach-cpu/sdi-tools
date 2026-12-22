@@ -3,6 +3,7 @@
 Автор: В'ячеслав Плескач. 19.12.2026. Без мережі: «GitHub» — локальний голий репозиторій.
 """
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -251,6 +252,22 @@ class PeredPush(unittest.TestCase):
         r = self.pp(self.a)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("власний попередній push", r.stdout)
+
+    def test_testy_bez_zahalnykh_nalashtuvan_git(self):
+        # 1.8: тест, що комітить без власного автора, має впасти вже тут, хоч у загальних налаштуваннях автор є
+        shablon = ("import subprocess, tempfile, unittest\n\n\nclass T(unittest.TestCase):\n    def test_komit(self):\n"
+                   "        with tempfile.TemporaryDirectory() as t:\n            subprocess.run(['git', 'init', '-q', t], check=True)\n{0}"
+                   "            r = subprocess.run(['git', '-C', t, 'commit', '-q', '--allow-empty', '-m', 'x'])\n"
+                   "            self.assertEqual(r.returncode, 0)\n")
+        z_avtorom = "".join(f"            subprocess.run(['git', '-C', t, 'config', '{k}', 'x'], check=True)\n" for k in ("user.name", "user.email"))
+        cfg = self.tmp / "zahalni"
+        cfg.write_text("[user]\n\tname = X\n\temail = x@x\n", encoding="utf-8")
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": str(cfg)}
+        (self.a / "tests").mkdir()
+        for dodatok, kod in (("", 1), (z_avtorom, 0)):
+            self.zmina(self.a, {"tests/test_t.py": shablon.format(dodatok)}, "тест")
+            r = subprocess.run([sys.executable, "-I", "skil/pered_push.py", "--testy"], cwd=self.a, capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, kod, r.stdout + r.stderr)
 
     def test_chuzhyi_avtor(self):
         self.avtor(self.a, "Claude", "noreply@anthropic.com")
