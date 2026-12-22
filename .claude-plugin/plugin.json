@@ -1,7 +1,7 @@
 {
   "name": "sdi-tools",
   "displayName": "sdi-tools: скіли проєкту СДІ зі скриптами",
-  "version": "1.94.1",
+  "version": "1.94.2",
   "description": "Сім скілів проєкту СДІ зі скриптами: sdi-tools (скрипти, шаблони DOCX і довідкові CSV репозиторію sdi-tools), npa-redaktsii (тексти НПА України та їхні редакції на дату), praktyka-vs-lpd (практика Верховного Суду з бази lpd.court.gov.ua), praktyka-espl (практика ЄСПЛ з HUDOC і HUDOC-EXEC), praktyka-codices (практика конституційних судів з CODICES), praktyka-cjeu (практика Суду ЄС і Загального суду з CELLAR і IUROPA) і sdi-backup (резервна копія проєкту і відновлення з неї).",
   "author": {
     "name": "В'ячеслав Плескач"
