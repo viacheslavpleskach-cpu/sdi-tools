@@ -2,6 +2,11 @@
 """Проєкт рішення Дисциплінарної палати ВРП на основі висновку дисциплінарного інспектора
 за результатами підготовки дисциплінарної справи до розгляду, а також проєкт ухвали про відкриття
 дисциплінарної справи на основі висновку за результатами попередньої перевірки (kind "vidkryttia").
+Версія 1.10 (22.12.2026; реєстр пропозицій, № 299): "palata": 1 | 2 | 3 у data.json (типово 3) — бланк, номер «/Nдп/»,
+  назва розділу III, «Керуючись…», оскарження й підписи називають цю палату (раніше — завжди Третю). Для Першої і
+  Другої палати склад («composition») обов'язковий: типовий склад є лише в Третьої. «extract» показує палати, що
+  відкривали справу чи згадані в номерах ухвал висновку; «build» попереджає, якщо справу відкрила інша палата або
+  власний текст data.json називає іншу. «template» приймає рішення будь-якої палати.
 Версія 1.9 (14.12.2026): ухвала про відкриття — підказка «Ствердні висновки» ловить також «суперечить», «не відповідає»,
   «свідчать», «мали … негативні наслідки», «створили», «поставили під сумнів», «завдали шкоди», «відбувалося»,
   «супроводжувалося», «порушує» тощо, але не після «може / можуть / могло / могли» (уже модальне); у підказці — усі
@@ -44,6 +49,7 @@
 
 Формат data.json — у скілі. Коротко:
   {"kind": "prytiahnennia" | "vidmova" | "vidkryttia", "date": "…", "title": "…", "intro": "…",
+   "palata": 1 | 2 | 3 (типово 3),
    "pidsumok": "Розглянувши висновок … (лише vidkryttia)", "zakl": N | null (необов'язково),
    "operative": ["…", "…"], "composition": {"chair": "…", "members": ["…"]},
    "keruiuchys": "…" (необов'язково), "edits": [{"p": 12, "old": "…", "new": "…"},
@@ -84,6 +90,47 @@ TEMPLATES = {'prytiahnennia': 'Шаблон_рішення_ДП.docx', 'vidmova'
 APPEALS = {'vidkryttia': 'Ухвала оскарженню не підлягає.'}
 PEREVIRKA = ('Перевірка та дослідження наведених обставин будуть здійснюватися дисциплінарним інспектором '
              'під час підготовки дисциплінарної справи до розгляду.')
+# 1.10: сталі й шаблони названо за Третьою палатою; для іншої порядковий прикметник перед «Дисциплінарн… палат…» замінюється
+PALATY = {1: 'перш', 2: 'друг', 3: 'трет'}
+PAL_ZAKIN = {1: {'а': 'а', 'ої': 'ої', 'ій': 'ій', 'у': 'у', 'ою': 'ою'},
+             3: {'а': 'я', 'ої': 'ьої', 'ій': 'ій', 'у': 'ю', 'ою': 'ьою'}}
+PAL_ZAKIN[2] = PAL_ZAKIN[1]
+PAL_VIDM = {'а': 'а', 'я': 'а', 'ої': 'ої', 'ьої': 'ої', 'ій': 'ій', 'у': 'у', 'ю': 'у', 'ою': 'ою', 'ьою': 'ою'}
+PAL_RX = re.compile(r'\b(перш|друг|трет)(а|я|ьої|ої|ій|ьою|ою|у|ю)(\s+дисциплінарн\w+\s+палат)', re.I)
+PAL_NOMER = re.compile(r'№\s*(?:_+|\d[\d-]*)\s*/\s*([123])\s*дп\s*/')
+
+
+def nazva_palaty(text, n):
+    """Назва палати в тексті скрипта чи шаблону → палата n, у тому самому відмінку й регістрі."""
+    def zam(m):
+        slovo = PALATY[n] + PAL_ZAKIN[n][PAL_VIDM[m.group(2).lower()]]
+        bulo = m.group(1) + m.group(2)
+        if bulo.isupper():
+            slovo = slovo.upper()
+        elif bulo[0].isupper():
+            slovo = slovo[0].upper() + slovo[1:]
+        return slovo + m.group(3)
+    return PAL_RX.sub(zam, text)
+
+
+def palaty_v_teksti(text):
+    """Номери палат, названих у тексті словами."""
+    return {n for m in PAL_RX.finditer(text) for n, k in PALATY.items() if k == m.group(1).lower()}
+
+
+def palata_vidkryttia(T):
+    """(палати, що відкрили справу, — за номером ухвали чи назвою; палати, згадані в номерах «№ …/Nдп/…») — за текстом висновку."""
+    vidkryly, zghadani = set(), set()
+    for t in T:
+        t = t.replace('\xa0', ' ').replace('\u2011', '-')
+        for rech in re.split(r'(?<=[.;])\s+(?=[А-ЯҐЄІЇ])', t):
+            nomery = {int(x) for x in PAL_NOMER.findall(rech)}
+            zghadani |= nomery
+            if re.search(r'відкри(?:ла|то|ття)\s+(?:\w+\s+)?дисциплінарн\w+\s+справ', rech):
+                vidkryly |= nomery | palaty_v_teksti(rech)
+    return vidkryly, zghadani
+
+
 # самопосилання «Висновок» → назва документа палати
 AUTO = {'rishennia': [('цього Висновку', 'цього рішення'), ('цьому Висновку', 'цьому рішенні'),
                       ('до Висновку', 'до рішення'), ('цей Висновок', 'це рішення')],
@@ -703,6 +750,10 @@ def cmd_extract(a):
     vid = loc['tip'] == 'poperednia'
     out.append('- тип висновку: ' + ('попередня перевірка → проєкт УХВАЛИ про відкриття (kind "vidkryttia")' if vid
                                     else 'підготовка справи до розгляду → проєкт РІШЕННЯ'))
+    vidkryly, zghadani = palata_vidkryttia([T[i] for i in range(loc['proc'] or 0, len(P))])
+    pal_txt = lambda x: ', '.join(map(str, sorted(x))) or '—'
+    out.append(f'- палати: справу відкрила — {pal_txt(vidkryly)}; у номерах ухвал і рішень — {pal_txt(zghadani)} '
+               '(у data.json — "palata", типово 3)')
     for k in ('proc', 'ocinka', 'propose', 'zakl', 'last', 'dodatky', 'sig'):
         out.append(f'- {k}: {"p" + str(loc[k]) if loc[k] is not None else "—"}')
     if vid:
@@ -872,7 +923,16 @@ def validate(data):
             del data[k]
         if k in data and not isinstance(data[k], str):
             bad.append(f'поле "{k}" має бути рядком')
+    if data.get('palata') is None:
+        data.pop('palata', None)
+    pal = data.get('palata', 3)
+    if isinstance(pal, str) and pal.strip().isdigit():
+        pal = data['palata'] = int(pal.strip())
+    if pal not in (1, 2, 3) or isinstance(pal, bool):
+        bad.append(f'"palata" має бути 1, 2 або 3 (номер Дисциплінарної палати): {pal!r}')
     comp = data.get('composition')
+    if pal in (1, 2) and not comp:
+        bad.append(f'для палати {pal} потрібне поле "composition": типовий склад є лише в Третьої Дисциплінарної палати')
     if comp and not (isinstance(comp, dict) and isinstance(comp.get('chair'), str) and isinstance(comp.get('members'), list)
                      and all(isinstance(m, str) for m in comp['members'])):
         bad.append('"composition": {"chair": "Ім’я ПРІЗВИЩЕ", "members": ["…", "…"]}')
@@ -910,6 +970,7 @@ def cmd_build(a):
         sys.exit(f'Невідомий kind: {kind} (prytiahnennia / vidmova / vidkryttia)')
     validate(data)
     vid = kind == 'vidkryttia'
+    pal = data.get('palata', 3)
     template = a.template or os.path.join(HERE, TEMPLATES[kind])
     pkg = Pkg(a.inp)
     for p in pkg.paras():
@@ -928,6 +989,14 @@ def cmd_build(a):
     if vid and not str(data.get('pidsumok', '')).startswith('Розглянувши висновок'):
         sys.exit('Для kind "vidkryttia" потрібне поле "pidsumok", що починається з «Розглянувши висновок…»')
     body_range = range(loc['proc'], loc['last'] + 1)
+    vidkryly, _ = palata_vidkryttia([T[i] for i in body_range])
+    if not vid and vidkryly and pal not in vidkryly:                     # 1.10
+        report.append(f'УВАГА: за висновком справу відкрила палата {", ".join(map(str, sorted(vidkryly)))}, а проєкт '
+                      f'складено для палати {pal} — перевірити "palata"')
+    for k in ('title', 'intro', 'number', 'appeal', 'keruiuchys', 'pidsumok'):
+        inshi = (palaty_v_teksti(data.get(k, '')) | {int(x) for x in PAL_NOMER.findall(data.get(k, ''))}) - {pal}
+        if inshi:
+            report.append(f'УВАГА: поле "{k}" називає палату {", ".join(map(str, sorted(inshi)))}, а проєкт — палати {pal}')
     if vid:
         report.append(strok_st46(T, loc['proc']))
 
@@ -976,7 +1045,7 @@ def cmd_build(a):
             errors.append(f'edit {json.dumps(e, ensure_ascii=False)[:160]}: {ex}')
 
     # 3. Пропозиція інспектора → «Керуючись…» (у режимі правок)
-    ker = data.get('keruiuchys') or KERUIUCHYS[kind]
+    ker = data.get('keruiuchys') or nazva_palaty(KERUIUCHYS[kind], pal)
     if vid:
         # ухвала про відкриття: підсумковий абзац висновку («… наявні ознаки … Пропоную відкрити…») і відомості
         # про призначення вилучаються; наприкінці — «Розглянувши висновок…», «Перевірка…», «Керуючись…»
@@ -1040,7 +1109,7 @@ def cmd_build(a):
 
     # 4. Заголовок розділу III — напряму
     if loc['ocinka'] is not None:
-        set_para_text(P[loc['ocinka']], HEADING_III)
+        set_para_text(P[loc['ocinka']], nazva_palaty(HEADING_III, pal))
         hp = P[loc['ocinka']].find(w('pPr'))               # 1.8: без нумерації — перший рядок від поля (виступ)
         hind = hp.find(w('ind')) if hp is not None else None
         if (hind is not None and hp.find(w('numPr')) is None and hind.get(w('left')) not in (None, '0')
@@ -1051,6 +1120,12 @@ def cmd_build(a):
 
     # 5. Кінець (напряму): від «Додатки:» / підпису інспектора до першого додатка або розриву розділу
     head_t, tail_t, media, title_pg = load_template(template)
+    for el in head_t + tail_t:                                                  # 1.10: бланк і підписи — цієї палати
+        for p in ([el] if el.tag == w('p') else el.iter(w('p'))):
+            for t in p.iter(w('t')):
+                t.text = nazva_palaty(t.text or '', pal)
+            if palaty_v_teksti(ptext(p)) - {pal}:
+                errors.append(f'шаблон: назву палати не змінено — «{ptext(p).strip()[:60]}» (розірвано форматуванням)')
     sect = pkg.body.find(w('sectPr'))
     if title_pg and sect is not None and sect.find(w('titlePg')) is None:      # перша сторінка без номера, як у шаблоні
         tp = etree.Element(w('titlePg'))
@@ -1101,7 +1176,7 @@ def cmd_build(a):
             if len(comp['members']) < 2:
                 del new_tail[-2:]
         else:
-            fill(el, {'APPEAL': data.get('appeal', APPEALS.get(kind, APPEAL)), 'CHAIR': comp['chair'],
+            fill(el, {'APPEAL': data.get('appeal', nazva_palaty(APPEALS.get(kind, APPEAL), pal)), 'CHAIR': comp['chair'],
                       'MEMBER1': comp['members'][0] if comp['members'] else ''})
             new_tail.append(el)
     style_ids = set(re.findall(r'w:styleId="([^"]+)"', pkg.files.get('word/styles.xml', b'').decode('utf8')))
@@ -1134,7 +1209,7 @@ def cmd_build(a):
     for el in head:
         _y = datetime.date.today().year
         fill(el, {'DATE': data.get('date', f'___ ________ {_y} року'),
-                  'NUMBER': data.get('number', f'№ _______/3дп/15-{_y % 100:02d}'),
+                  'NUMBER': data.get('number', f'№ _______/{pal}дп/15-{_y % 100:02d}'),
                   'TITLE': data['title'], 'INTRO': data['intro']})
         for blip in el.iter('{http://schemas.openxmlformats.org/drawingml/2006/main}blip'):
             old = blip.get('{%s}embed' % R_NS)
@@ -1150,7 +1225,7 @@ def cmd_build(a):
     # звіт
     print(f'Збережено: {a.out}')
     print(f'- технічних виправлень (напряму): {nfix}')
-    print(f'- вид документа: {"ухвала про відкриття дисциплінарної справи" if vid else "рішення"}; шаблон: {os.path.basename(template)}')
+    print(f'- вид документа: {"ухвала про відкриття дисциплінарної справи" if vid else "рішення"}; шаблон: {os.path.basename(template)}; палата: {pal}')
     print(f'- автоматичних замін «Висновок → {"ухвала" if vid else "рішення"}» (правками): {nauto}')
     for x in auto_uc:
         print('  ' + x)
@@ -1237,7 +1312,7 @@ def cmd_template(a):
                 set_para_text(p, '{{NUMBER}}')
             elif t.startswith('Про '):
                 set_para_text(p, '{{TITLE}}')
-            elif t.startswith('Третя Дисциплінарна палата'):
+            elif re.match(r'(Перша|Друга|Третя) Дисциплінарна палата', t):
                 set_para_text(p, '{{INTRO}}')
     # кінець: прототипи
     out_tail, sig_seen, state = [], 0, 'before'
@@ -1247,9 +1322,9 @@ def cmd_template(a):
         t = ptext(el).strip() if el.tag == w('p') else ''
         if state == 'before' and t.startswith(('притягнути', 'відмовити', 'Притягнути', 'відкрити', '1.')):
             set_para_text(el, '{{OPERATIVE}}'); out_tail.append(el); state = 'operative'
-        elif state == 'operative' and not t.startswith(('Рішення Третьої', 'Ухвала ')):
+        elif state == 'operative' and not re.match(r'(Рішення (Першої|Другої|Третьої)|Ухвала )', t):
             continue                                              # інші пункти резолютивної частини
-        elif t.startswith(('Рішення Третьої', 'Ухвала ')):
+        elif re.match(r'(Рішення (Першої|Другої|Третьої)|Ухвала )', t):
             lead_tab = ptext(el).startswith('\t')
             set_para_text(el, '{{APPEAL}}'); out_tail.append(el); state = 'after'
             if lead_tab:                                          # «\tУхвала оскарженню не підлягає.»

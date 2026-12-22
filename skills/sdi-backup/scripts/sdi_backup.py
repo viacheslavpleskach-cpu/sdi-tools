@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.1.0 (20.12.2026): `github` складає перелік репозиторіїв і без list_repos — зі звіту NAS
+Автор: В'ячеслав Плескач. Версія 1.1.1 (22.12.2026): документи проєкту з крапками в назві (у /mnt/project «14-19.12.2026.md» →
+«14-19_12_2026.md») знаходяться в `zibraty` і `perevirka`; скіл Anthropic «google-workspace» і будь-який скіл, дослівно
+однаковий з /mnt/skills, не вважається скілом користувача (стара копія зі знімка прибирається).
+1.1.0 (20.12.2026): `github` складає перелік репозиторіїв і без list_repos — зі звіту NAS
 (nas/stan.json — дзеркало бачить усі репозиторії власників) і, якщо інших джерел немає, з попереднього знімка.
 1.0.2 (15.12.2026): SHA256SUMS і ZMINY — лише розділи знімка (без ruchne/ і nas/). Лише стандартна бібліотека Python, git і gh.
 
@@ -45,7 +48,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSIIA = "1.1.0"
+VERSIIA = "1.1.1"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -58,7 +61,7 @@ ZAVDANNIA_ZAIVI = {"next_run_at", "last_run", "last_fired_at", "updated_at_run",
                    "creator", "extra_marketplaces", "enabled_plugins", "browser_site_grants"}
 # Скіли Anthropic у кеші synced — не копіюються (відновлюються самі); копіюються лише скіли користувача.
 SKILY_ANTHROPIC = {"android-widget-builder", "artifact-emulator", "built-in-browser", "chrome-browser", "computer-use",
-                   "deep-research", "docs", "docx", "import-memory", "iphone-widget-builder", "morning", "pdf", "pptx",
+                   "deep-research", "docs", "docx", "google-workspace", "import-memory", "iphone-widget-builder", "morning", "pdf", "pptx",
                    "skill-creator", "video-making", "xlsx", "file-reading", "pdf-reading", "frontend-design",
                    "product-self-knowledge", "dataviz"}
 # Плагіни, що відновлюються з власних репозиторіїв: зберігається лише версія і джерело, не файли.
@@ -121,7 +124,7 @@ OPYS = """Проміжна тека (staging), яку складає Claude пе
 proekt.json            {"nazva": "СДІ", "dokumenty": ["claude/…md", …]}  — з Projects project_info
 instruktsiia.md        повний текст інструкції проєкту (поле instructions project_info) — дослівно
 dokumenty/             тексти документів проєкту з тими самими назвами, що в "dokumenty" (claude/… → dokumenty/claude/…);
-                       можна не створювати, якщо є --dokumenty /mnt/project (файли claude_<назва>.md)
+                       можна не створювати, якщо є --dokumenty /mnt/project (файли claude_<назва>.md; крапки в назві — «_»)
 korystuvach.md         налаштування користувача (userPreferences) — необов'язково; якщо немає, береться з попереднього знімка
 pamiat_perelik.json    [{"path": "/projects/…/areas/x.md", "size": 1234, "updated": "2026-12-14"}, …]  — memory_list
 pamiat/<path>          вміст файлів пам'яті (лише ті, що назвала команда plan; решта — з попереднього знімка)
@@ -427,6 +430,36 @@ def synced_teka(bazova):
     return pidteky[0] if len(pidteky) == 1 else (b if (b / "manifest.json").exists() or any(b.glob("*/SKILL.md")) else None)
 
 
+def ye_anthropic(teka, vbudovani="/mnt/skills"):
+    """Скіл Anthropic: названий у SKILY_ANTHROPIC або SKILL.md дослівно той самий, що у вбудованого з такою самою назвою.
+    Лише збігу назви з вбудованим не досить: власник може мати свій скіл з такою назвою, і він має потрапити в копію."""
+    if teka.name in SKILY_ANTHROPIC:
+        return True
+    svii = teka / "SKILL.md"
+    return svii.exists() and any(p.read_bytes() == svii.read_bytes()
+                                 for p in pathlib.Path(vbudovani).glob(f"*/{teka.name}/SKILL.md"))
+
+
+def skily_korystuvacha(s):
+    return sorted(p.name for p in s.iterdir()
+                  if p.is_dir() and not p.name.startswith(".") and (p / "SKILL.md").exists() and not ye_anthropic(p))
+
+
+def fail_dokumenta(teka, nazva, usi=()):
+    """Файл документа проєкту в теці на зразок /mnt/project: «/» → «_»; середовище замінює на «_» і крапки в назві (крім
+    розширення). Якщо та сама замінена назва відповідає ще одному документу з `usi`, файл не береться: чий він — невідомо."""
+    def z_krapkamy(n):
+        osnova, krapka, rozsh = n.replace("/", "_").rpartition(".")
+        return osnova.replace(".", "_") + krapka + rozsh
+    tochna = pathlib.Path(teka) / nazva.replace("/", "_")
+    if tochna.exists():
+        return tochna
+    zaminena = pathlib.Path(teka) / z_krapkamy(nazva)
+    if zaminena.exists() and not any(d != nazva and z_krapkamy(d) == zaminena.name for d in usi):
+        return zaminena
+    return None
+
+
 def fail_index(korin):
     rez = {}
     for p in sorted(korin.rglob("*")):
@@ -462,10 +495,9 @@ def zibraty_proekt(znimok, staging, dokumenty_teka, nedostupno):
     novi = {}
     for nazva in perelik:
         rel = bezpechnyi_shliakh(nazva)
-        kandydaty = [staging / "dokumenty" / rel]
-        if dokumenty_teka:
-            kandydaty.append(pathlib.Path(dokumenty_teka) / nazva.replace("/", "_"))
-        dzh = next((k for k in kandydaty if k.exists()), None)
+        dzh = staging / "dokumenty" / rel
+        if not dzh.exists():
+            dzh = fail_dokumenta(dokumenty_teka, nazva, perelik) if dokumenty_teka else None
         if dzh is None:
             stara = dok_teka / rel
             if stara.exists():
@@ -515,10 +547,12 @@ def zibraty_skily(znimok, staging, skily_baza, plahiny_baza, nedostupno):
         nedostupno.append("кеш скілів (~/.claude/skills/synced) не знайдено — скіли користувача з попереднього знімка")
     else:
         kor = teka / "korystuvacha"
-        nazvy = sorted(p.name for p in s.iterdir() if p.is_dir() and p.name not in SKILY_ANTHROPIC and (p / "SKILL.md").exists())
+        nazvy = skily_korystuvacha(s)
         if kor.exists():
-            for stara in kor.iterdir():
-                if stara.is_dir() and stara.name not in nazvy:
+            for stara in sorted(kor.iterdir()):
+                if stara.is_dir() and ye_anthropic(stara):
+                    shutil.rmtree(stara)
+                elif stara.is_dir() and stara.name not in nazvy:
                     nedostupno.append(f"скіл {stara.name}: є в попередньому знімку, але немає в кеші сесії — копію лишено (перевірити, чи скіл видалено свідомо)")
         for n in nazvy:
             kopiuvaty_teku(s / n, kor / n)
@@ -885,9 +919,9 @@ def cmd_perevirka(a):
                     zminy_.append("інструкція проєкту відрізняється від знімка")
                 if a.dokumenty:
                     for d in sorted(zhyvi & buly):
-                        zhyvyi = pathlib.Path(a.dokumenty) / d.replace("/", "_")
+                        zhyvyi = fail_dokumenta(a.dokumenty, d, zhyvi)
                         staryi = znimok / "proekt" / "dokumenty" / bezpechnyi_shliakh(d)
-                        if zhyvyi.exists() and staryi.exists():
+                        if zhyvyi and staryi.exists():
                             rizn = len(zhyvyi.read_bytes()) - len(staryi.read_bytes())
                             if zhyvyi.read_bytes() != staryi.read_bytes():
                                 zminy_.append(f"документ змінено: {d} ({rizn:+d} байт)" + ("  ← став набагато меншим" if rizn < -0.3 * len(staryi.read_bytes()) else ""))
@@ -921,8 +955,8 @@ def cmd_perevirka(a):
             if a.skily:
                 s = synced_teka(a.skily)
                 if s:
-                    buly = {p.name for p in (znimok / "skily" / "korystuvacha").iterdir() if p.is_dir()} if (znimok / "skily" / "korystuvacha").exists() else set()
-                    zhyvi = {p.name for p in s.iterdir() if p.is_dir() and not p.name.startswith('.') and p.name not in SKILY_ANTHROPIC and (p / 'SKILL.md').exists()}
+                    buly = {p.name for p in (znimok / "skily" / "korystuvacha").iterdir() if p.is_dir() and not ye_anthropic(p)} if (znimok / "skily" / "korystuvacha").exists() else set()
+                    zhyvi = set(skily_korystuvacha(s))
                     vtraty += [f"скіл користувача зник з claude.ai: {n} (відновлення: python3 -I sdi_backup.py skil {n} …)" for n in sorted(buly - zhyvi)]
                     info += [f"новий скіл: {n}" for n in sorted(zhyvi - buly)]
                     for n in sorted(buly & zhyvi):

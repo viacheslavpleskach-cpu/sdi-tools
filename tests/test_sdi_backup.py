@@ -91,6 +91,42 @@ class TestZnimok(Seredovyshche):
             h, _, f = riadok.partition("  ")
             self.assertEqual(sb.sha256(z / f), h, f)
 
+    def test_krapky_v_nazvi(self):
+        """№ 291: у /mnt/project «14-19.12.2026.md» зветься «14-19_12_2026.md»."""
+        d = json.loads((self.st / "proekt.json").read_text(encoding="utf-8"))
+        d["dokumenty"].append("claude/Архів_14-19.12.2026.md")
+        zapysaty(self.st / "proekt.json", json.dumps(d, ensure_ascii=False))
+        zapysaty(self.docs / "claude_Архів_14-19_12_2026.md", "архів\n")
+        self.zibraty()
+        kopiia = self.znimok / "proekt" / "dokumenty" / "claude" / "Архів_14-19.12.2026.md"
+        self.assertEqual(kopiia.read_text(encoding="utf-8"), "архів\n")
+        zapysaty(self.docs / "claude_Архів_14-19_12_2026.md", "архів змінено\n")
+        _, vyvid = tykho(None, "perevirka", "--znimok", str(self.znimok), "--staging", str(self.st), "--dokumenty", str(self.docs),
+                         "--skily", str(self.skily.parent))
+        self.assertIn("документ змінено: claude/Архів_14-19.12.2026.md", vyvid)
+
+    def test_krapky_neodnoznachno(self):
+        zapysaty(self.docs / "claude_a_1.md", "x")
+        self.assertIsNone(sb.fail_dokumenta(self.docs, "claude/a.1.md", ["claude/a.1.md", "claude/a_1.md"]))
+        self.assertIsNotNone(sb.fail_dokumenta(self.docs, "claude/a_1.md", ["claude/a.1.md", "claude/a_1.md"]))
+
+    def test_google_workspace_ne_svii(self):
+        """Стара копія скіла Anthropic зі знімка прибирається й не вважається втратою."""
+        zapysaty(self.skily / "google-workspace" / "SKILL.md", "anthropic\n")
+        stara = self.znimok / "skily" / "korystuvacha" / "google-workspace"
+        zapysaty(stara / "SKILL.md", "anthropic\n")
+        self.zibraty()
+        self.assertFalse(stara.exists())
+        self.assertTrue((self.znimok / "skily" / "korystuvacha" / "vysnovok").exists())
+
+    def test_vbudovanyi_lyshe_za_vmistom(self):
+        vb = pathlib.Path(self.tmp.name) / "mnt_skills"
+        zapysaty(vb / "examples" / "paint" / "SKILL.md", "anthropic\n")
+        zapysaty(self.skily / "paint" / "SKILL.md", "власний\n")
+        self.assertFalse(sb.ye_anthropic(self.skily / "paint", vb))
+        zapysaty(self.skily / "paint" / "SKILL.md", "anthropic\n")
+        self.assertTrue(sb.ye_anthropic(self.skily / "paint", vb))
+
     def test_plan_i_inkrement(self):
         self.zibraty()
         # друга сесія: змінився лише один файл пам'яті й одне завдання; вивантажено лише їх

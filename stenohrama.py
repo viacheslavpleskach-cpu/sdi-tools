@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Стенограми аудіо- та відеозаписів судових засідань із таймкодами та учасниками. Автор: В'ячеслав Плескач.
 
+Версія 1.4 (22.12.2026; реєстр пропозицій, № 299): fetch не зберігає сторінку входу Google під назвою запису, за
+незавантаженого файла — код 1; тести — tests/test_stenohrama.py.
 Версія 1.3 (16.11.2026): --no-prompt для transcribe / fix (вікна, де модель повторює підказку замість мовлення),
 fix --only <номери відрізків> — перерозпізнати лише вибрані відрізки з spans.json. Перевірено на справі
 № 757/58906/24-к (три записи: 0,7, 4 і 23 хв).
@@ -86,19 +88,30 @@ def drive_id(s):
 
 
 def cmd_fetch(a):
+    """Код 1 — хоча б один файл не завантажено; сторінка входу Google файлом запису не стає (22.12.2026, № 299)."""
     os.makedirs(a.out, exist_ok=True)
+    vady = 0
     for x in a.ids:
         fid = drive_id(x)
         tmp = os.path.join(a.out, fid + ".part")
         url = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
         r = subprocess.run(["curl", "-sS", "-L", "-D", "-", "-o", tmp, url], capture_output=True, text=True)
+        if r.returncode or not os.path.exists(tmp):
+            print(f"! {fid}: не завантажено — {r.stderr.strip()[-200:]}", file=sys.stderr)
+            vady += 1
+            continue
         name = re.findall(r'filename="([^"]+)"', r.stdout)
         dest = os.path.join(a.out, name[-1] if name else fid)
-        os.replace(tmp, dest)
-        head = open(dest, "rb").read(4000).lower()
+        with open(tmp, "rb") as f:
+            head = f.read(4000).lower()
         if b"accounts.google.com" in head or b"<title>google drive" in head:
-            print(f"! {fid}: замість файлу отримано HTML — файл не відкритий за посиланням", file=sys.stderr)
+            print(f"! {fid}: замість файлу отримано сторінку Google — файл не відкритий за посиланням; не збережено", file=sys.stderr)
+            os.remove(tmp)
+            vady += 1
+            continue
+        os.replace(tmp, dest)
         print(dest, os.path.getsize(dest))
+    return 1 if vady else 0
 
 
 # ---------- protokol ----------
@@ -351,7 +364,7 @@ def cmd_draft(a):
         print(out)
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     f = sp.add_parser("fetch"); f.add_argument("ids", nargs="+"); f.add_argument("--out", default="media")
@@ -378,10 +391,10 @@ def main():
     d.add_argument("--out"); d.add_argument("--lag", type=float, default=3.0, help="запізнення позначок секретаря, с")
     d.add_argument("--min-lp", dest="min_lp", type=float, default=-0.6, help="поріг avg_logprob для позначки [?]")
     d.add_argument("--merge", type=float, default=0, help="зливати поспіль репліки однієї особи в рядок до N секунд (напр. 30)")
-    a = ap.parse_args()
-    {"fetch": cmd_fetch, "protokol": cmd_protokol, "transcribe": cmd_transcribe, "import": cmd_import,
-     "fix": cmd_fix, "merge": cmd_merge, "draft": cmd_draft}[a.cmd](a)
+    a = ap.parse_args(argv)
+    return {"fetch": cmd_fetch, "protokol": cmd_protokol, "transcribe": cmd_transcribe, "import": cmd_import,
+     "fix": cmd_fix, "merge": cmd_merge, "draft": cmd_draft}[a.cmd](a) or 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

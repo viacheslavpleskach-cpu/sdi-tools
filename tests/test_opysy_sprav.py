@@ -58,6 +58,95 @@ class TestOcr(unittest.TestCase):
         self.assertIn('Іваненко', rozpodil)
 
 
+class TestOcrFaily(unittest.TestCase):
+    """№ 291: сторінка входу Google замість PDF давала «ok» і порожній ocr.txt. Мережа, pdftoppm і tesseract — підставні."""
+    PDF, HTML = b'%PDF-1.4 zrazok', b'<!doctype html><html><title>Google Drive</title>' + b'x' * 3000
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.W = self.tmp.name
+        self.vmist, self.tekst, self.vyklyky = {}, 'Текст сторінки протоколу судового засідання у справі', []
+        self.run_, op.subprocess.run = op.subprocess.run, self.pidstavnyi
+
+    def tearDown(self):
+        op.subprocess.run = self.run_
+        self.tmp.cleanup()
+
+    def pidstavnyi(self, cmd, **_):
+        kod, vyvid = 0, ''
+        self.vyklyky.append(cmd[0])
+        if cmd[0] == 'curl':
+            fid = cmd[-1].split('id=')[1].split('&')[0]
+            with open(cmd[cmd.index('-o') + 1], 'wb') as f:
+                f.write(self.vmist[fid])
+        elif cmd[0] == 'pdftoppm':
+            for n in (1, 2):
+                open(f'{cmd[-1]}-{n}.png', 'w').close()
+        else:
+            vyvid = self.tekst
+        return op.subprocess.CompletedProcess(cmd, kod, vyvid, '')
+
+    def ocr(self, faily):
+        os.makedirs(os.path.join(self.W, 'all'), exist_ok=True)
+        with open(os.path.join(self.W, 'all', 'map.json'), 'w', encoding='utf-8') as f:
+            op.json.dump({'rows': [[1, '1/2/24']], 'files': {'1/2/24': faily}}, f)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            kod = op.main(['ocr', self.W])
+        with contextlib.suppress(FileNotFoundError):
+            with open(os.path.join(self.W, 'all', 'cases', '1_2_24', 'ocr.txt'), encoding='utf-8') as f:
+                return kod, buf.getvalue(), f.read()
+        return kod, buf.getvalue(), ''
+
+    def test_storinka_vkhodu_ne_pdf(self):
+        self.vmist['a'] = self.HTML
+        kod, vyvid, _ = self.ocr([['m.pdf', 'a', 1]])
+        self.assertEqual(kod, 1)
+        self.assertIn('вебсторінка', vyvid)
+        self.assertFalse(os.path.exists(os.path.join(self.W, 'all', 'cases', '1_2_24', 'DONE')))
+        self.vmist['a'] = self.PDF  # доступ відкрито — та сама команда доробляє
+        kod, vyvid, tekst = self.ocr([['m.pdf', 'a', 1]])
+        self.assertEqual((kod, tekst.count('=====')), (0, 4))
+
+    def test_porozhnii_done_z_10(self):
+        d = os.path.join(self.W, 'all', 'cases', '1_2_24')
+        os.makedirs(d)
+        for n, v in (('DONE', b'ok'), ('ocr.txt', b''), ('m.pdf', self.HTML)):
+            with open(os.path.join(d, n), 'wb') as f:
+                f.write(v)
+        self.vmist['a'] = self.PDF
+        kod, vyvid, tekst = self.ocr([['m.pdf', 'a', 1]])
+        self.assertEqual(kod, 0)
+        self.assertIn('протоколу', tekst)
+
+    def test_prodovzhennia_i_skip(self):
+        self.vmist['a'] = self.PDF
+        self.ocr([['m.pdf', 'a', 1]])
+        d = os.path.join(self.W, 'all', 'cases', '1_2_24')
+        os.remove(os.path.join(d, 'DONE'))
+        self.vyklyky.clear()
+        kod, _, tekst = self.ocr([['m.pdf', 'a', 1]])
+        self.assertEqual((kod, self.vyklyky, tekst.count('=====')), (0, [], 4))
+        self.assertIn('skip', self.ocr([['m.pdf', 'a', 1]])[1])
+
+    def test_malo_tekstu(self):
+        self.vmist['a'], self.tekst = self.PDF, ' '
+        for _ in range(2):  # попередження не зникає під час повторного запуску
+            kod, vyvid, _t = self.ocr([['m.pdf', 'a', 1]])
+            self.assertEqual(kod, 0)
+            self.assertIn('тексту мало', vyvid)
+
+    def test_odnakovi_nazvy(self):
+        self.vmist.update(a=self.PDF, b=self.PDF + b' 2')
+        self.assertEqual(self.ocr([['m.pdf', 'a', 1], ['m.pdf', 'b', 1]])[2].count('====='), 8)
+        self.assertEqual(self.vyklyky.count('curl'), 2)  # у 1.0 другий файл не завантажувався — читався перший двічі
+
+    def test_bez_failiv(self):
+        kod, vyvid, _ = self.ocr([])
+        self.assertEqual(kod, 0)
+        self.assertIn('немає файлів справи', vyvid)
+
+
 class TestRishennia(unittest.TestCase):
     R = ('Справа № 184/2274/24 · 17.12.2024 · рішення\nВСТАНОВИВ: позов…\nУХВАЛИВ: стягнути. '
          'Рішення може бути оскаржене.\nСправа № 184/2275/24 · 18.12.2024 · рішення\nІнший текст')

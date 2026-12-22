@@ -16,7 +16,7 @@
 opys/ (NN_<справа>.txt, рядки H|N|D|Q з {{fn:<doc_id>}}).
 
 Команди (запуск з іншої теки: python3 -I /home/claude/sdi-tools/opysy_sprav.py <команда> …):
-  ocr W [--potoky 2]                      завантаження матеріалів з Диска за all/map.json і OCR (довго — у фоні)
+  ocr W [--potoky 2]                      завантаження матеріалів з Диска за all/map.json і OCR; порціями: timeout 560 …, повторювати
   facts W <справа>                        ключові сторінки OCR: розподіл, ДДР, оголошення, заяви, висновок ООП, ВПО
   brief W <справа> [--dovzhyna 1500]      документи ЄДРСР у справі: встановлювальна й резолютивна частини
   rr W <справа> [шаблон …] [--mezha RE]   повний текст рішення з rish/r.txt: ВСТАНОВИВ, фрагменти, резолютивна частина
@@ -26,12 +26,17 @@ opys/ (NN_<справа>.txt, рядки H|N|D|Q з {{fn:<doc_id>}}).
   znakhidky <вхід.txt> <вихід.docx>       «<Прізвище> – перелік додаткових знахідок.docx» (рядки T|H|P|R)
   lint W                                  vrp_lint.py по opys/*.txt → W/work/lint/hits.txt (файл:рядок|збіг|фрагмент)
   fixlint W [--bez-kopii]                 безпечні механічні правки в opys/*.txt поза «…» (копія теки — у work/)
+
+Версія 1.2 (22.12.2026; реєстр пропозицій, № 291): `ocr` не приймає сторінку входу Google за PDF
+(раніше — «ok» і порожній ocr.txt), називає непрочитані файли й справи з малою кількістю тексту, за помилок — код 1;
+перерваний запуск продовжується з наступної сторінки, тож його виконують порціями (`timeout 560 …`).
 """
 import argparse
 import concurrent.futures as cf
 import copy
 import csv
 import glob
+import hashlib
 import json
 import os
 import re
@@ -43,7 +48,7 @@ import time
 TEKA = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEKA)  # під python3 -I тека скрипта не в sys.path
 import zaholovky_akta as za  # noqa: E402  (аудит ЄДРСР, № 68: спільні заголовки частин акта)
-VERSIIA = "1.1"
+VERSIIA = "1.2"
 AVTOR = "В'ячеслав Плескач"
 MEZHA = r'Справа № \S+ · \d\d\.\d\d\.\d{4} ·'
 
@@ -53,21 +58,82 @@ def kliuch(sprava):
 
 
 # ---------------------------------------------------------------- ocr
+PIDPYSY = {'.pdf': (b'%PDF-', 1024), '.zip': (b'PK', 2), '.7z': (b"7z\xbc\xaf'\x1c", 6)}
+MALO_TEKSTU = 40  # знаків на сторінку в середньому: менше — імовірно, скан не розпізнано
+
+
+def vada_failu(shliakh):
+    """'' — вміст відповідає розширенню; інакше причина. Файл, не відкритий за посиланням, Диск віддає сторінкою входу
+    (HTML, HTTP 200): без цієї перевірки вона ставала «PDF» без сторінок, а справа — «ok» з порожнім ocr.txt."""
+    with open(shliakh, 'rb') as f:
+        pochatok = f.read(4096)
+    pidpys, mezha = PIDPYSY.get(os.path.splitext(shliakh)[1].lower(), (b'', 0))
+    if pidpys in pochatok[:mezha] or not pidpys:
+        return ''
+    if b'<html' in pochatok.lower() or b'<!doctype' in pochatok.lower():
+        return 'замість файлу — вебсторінка (не відкритий за посиланням або ліміт завантажень Диска)'
+    return 'вміст не відповідає розширенню'
+
+
+def storinky_pdf(pdf, img):
+    """Сторінки PDF зображеннями; перерваний рендер починається спочатку, завершений — не повторюється."""
+    if not os.path.exists(os.path.join(img, 'RENDER')):
+        shutil.rmtree(img, ignore_errors=True)
+        os.makedirs(img)
+        r = subprocess.run(['pdftoppm', '-r', '150', '-gray', '-png', pdf, os.path.join(img, 'p')],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            open(os.path.join(img, 'RENDER'), 'w').close()
+    return sorted(glob.glob(os.path.join(img, 'p-*.png')), key=lambda x: int(x.rsplit('-', 1)[1][:-4]))
+
+
+def tekst_storinky(pg):
+    """Текст сторінки; готовий зберігається поруч, тож перерваний запуск продовжується з наступної сторінки."""
+    if os.path.exists(pg + '.txt'):
+        with open(pg + '.txt', encoding='utf-8') as f:
+            return f.read()
+    r = subprocess.run(['tesseract', pg, '-', '-l', 'ukr', '--psm', '3'], capture_output=True, text=True)
+    if r.returncode:
+        return None
+    with open(pg + '.tmp', 'w', encoding='utf-8') as f:
+        f.write(r.stdout)
+    os.replace(pg + '.tmp', pg + '.txt')
+    return r.stdout
+
+
 def ocr_spravy(W, sprava, fails):
+    """(стан, опис): 'ok' | 'skip' | 'uvaha' — OCR є, але перевірити; 'nemaie' — у map.json немає файлів; 'pomylka'."""
     from bezpechne_rozpakuvannia import rozpakuvaty, PomylkaArkhivu
     d = os.path.join(W, 'all', 'cases', kliuch(sprava))
     os.makedirs(d, exist_ok=True)
-    if os.path.exists(os.path.join(d, 'DONE')):
-        return 'skip'
-    pdfs = []
+    gotovo, ocr_txt = os.path.join(d, 'DONE'), os.path.join(d, 'ocr.txt')
+    if os.path.exists(gotovo) and os.path.exists(ocr_txt) and os.path.getsize(ocr_txt):
+        with open(gotovo, encoding='utf-8') as f:
+            poperedno = f.read()
+        return ('uvaha', poperedno[7:]) if poperedno.startswith('uvaha: ') else ('skip', '')
+    if not fails:
+        return 'nemaie', 'у map.json немає файлів справи'
+    pdfs, vady, zauvahy, nazvy = [], [], [], {}
     for nazva, i, _rozmir in fails:
-        out = os.path.join(d, os.path.basename(nazva))
-        if not os.path.exists(out) or os.path.getsize(out) < 1000:
-            r = subprocess.run(['curl', '-sS', '-L', '--max-time', '900', '-o', out,
+        baza = os.path.basename(nazva)
+        if nazvy.setdefault(baza, i) != i:  # інший файл з тією самою назвою: раніше він мовчки губився
+            baza = f'{i[:8]}_{baza}'
+        out = os.path.join(d, baza)
+        if os.path.exists(out) and vada_failu(out):
+            os.remove(out)
+        if not os.path.exists(out) or not os.path.getsize(out):
+            r = subprocess.run(['curl', '-sS', '-L', '--fail', '--max-time', '900', '-o', out + '.part',
                                 f'https://drive.usercontent.google.com/download?id={i}&export=download&confirm=t'],
                                capture_output=True, text=True)
-            if r.returncode:
-                return 'curl fail ' + r.stderr[-200:]
+            if r.returncode or not os.path.exists(out + '.part'):
+                vady.append(f'{nazva}: не завантажено — {r.stderr.strip()[-200:]}')
+                continue
+            os.replace(out + '.part', out)
+        vada = vada_failu(out)
+        if vada:
+            os.remove(out)
+            vady.append(f'{nazva}: {vada}')
+            continue
         if out.lower().endswith(('.zip', '.7z')):
             ex = os.path.join(d, 'arkhiv_' + os.path.splitext(os.path.basename(out))[0])
             if not os.path.isdir(ex):
@@ -75,34 +141,62 @@ def ocr_spravy(W, sprava, fails):
                     rozpakuvaty(out, ex, maks_obsiah=5 * 2 ** 30, maks_failiv=20_000)
                 except PomylkaArkhivu as e:
                     shutil.rmtree(ex, ignore_errors=True)
-                    return f'архів {nazva}: {e}'
-            pdfs += sorted(glob.glob(os.path.join(ex, '**', '*.pdf'), recursive=True)
-                           + glob.glob(os.path.join(ex, '**', '*.PDF'), recursive=True))
+                    vady.append(f'архів {nazva}: {e}')
+                    continue
+            u_arkhivi = sorted(p for p in glob.glob(os.path.join(ex, '**', '*'), recursive=True) if p.lower().endswith('.pdf'))
+            if not u_arkhivi:
+                zauvahy.append(f'архів {nazva}: PDF немає — прочитати вміст окремо')
+            pdfs += u_arkhivi
         elif out.lower().endswith('.pdf'):
             pdfs.append(out)
-    with open(os.path.join(d, 'ocr.txt'), 'w', encoding='utf-8') as txt:
-        for pi, p in enumerate(pdfs):
-            img = os.path.join(d, f'img{pi}')
-            os.makedirs(img, exist_ok=True)
-            subprocess.run(['pdftoppm', '-r', '150', '-gray', '-png', p, os.path.join(img, 'p')], check=False)
-            storinky = sorted(glob.glob(os.path.join(img, 'p-*.png')), key=lambda x: int(x.rsplit('-', 1)[1][:-4]))
-            for pg in storinky:
-                r = subprocess.run(['tesseract', pg, '-', '-l', 'ukr', '--psm', '3'], capture_output=True, text=True)
-                n = int(pg.rsplit('-', 1)[1][:-4])
-                txt.write(f'\n===== {os.path.basename(p)} стор. {n} =====\n{r.stdout}')
-                txt.flush()
-    with open(os.path.join(d, 'DONE'), 'w') as f:
-        f.write('ok')
-    return 'ok'
+        else:
+            zauvahy.append(f'{nazva}: не PDF і не архів — прочитати окремо')
+    storinok, znakiv, chastyny = 0, 0, []
+    for p in pdfs:
+        img = os.path.join(d, 'img_' + hashlib.sha256(os.path.relpath(p, d).encode()).hexdigest()[:12])
+        storinky = storinky_pdf(p, img)
+        if not storinky or not os.path.exists(os.path.join(img, 'RENDER')):
+            vady.append(f'{os.path.basename(p)}: сторінки не прочитано (пошкоджений або захищений PDF)')
+        for pg in storinky:
+            n = int(pg.rsplit('-', 1)[1][:-4])
+            t = tekst_storinky(pg)
+            if t is None:
+                vady.append(f'{os.path.basename(p)} стор. {n}: tesseract не спрацював')
+                continue
+            storinok += 1
+            znakiv += len(t.strip())
+            chastyny.append(f'\n===== {os.path.basename(p)} стор. {n} =====\n{t}')
+    with open(ocr_txt, 'w', encoding='utf-8') as txt:
+        txt.write(''.join(chastyny))
+    if vady:
+        return 'pomylka', f'розпізнано сторінок: {storinok}; ' + '; '.join(vady + zauvahy)
+    if not storinok:
+        zauvahy.insert(0, 'жодної сторінки не розпізнано')
+    elif znakiv < MALO_TEKSTU * storinok:
+        zauvahy.insert(0, f'сторінок {storinok}, тексту мало (≈{znakiv // storinok} зн. на сторінку) — переглянути зображення')
+    uvaha = '; '.join(zauvahy)
+    with open(gotovo, 'w', encoding='utf-8') as f:
+        f.write('uvaha: ' + uvaha if uvaha else 'ok')
+    return ('uvaha', uvaha) if uvaha else ('ok', f'сторінок {storinok}')
 
 
 def cmd_ocr(a):
-    m = json.load(open(os.path.join(a.W, 'all', 'map.json'), encoding='utf-8'))
+    """Код 1 — є справи з помилками: їхній OCR неповний, висновків «немає в матеріалах» за ним не робити."""
+    with open(os.path.join(a.W, 'all', 'map.json'), encoding='utf-8') as f:
+        m = json.load(f)
     os.environ['OMP_THREAD_LIMIT'] = '1'
     spravy = [c for _, c in m['rows']]
+    stany = {}
     with cf.ThreadPoolExecutor(a.potoky) as ex:
-        for sprava, stan in zip(spravy, ex.map(lambda c: ocr_spravy(a.W, c, m['files'].get(c, [])), spravy)):
-            print(sprava, stan, flush=True)
+        for sprava, (stan, opys) in zip(spravy, ex.map(lambda c: ocr_spravy(a.W, c, m['files'].get(c, [])), spravy)):
+            stany.setdefault(stan, []).append(sprava)
+            print(sprava, stan + (': ' + opys if opys else ''), flush=True)
+    print('Разом: ' + ', '.join(f'{k} — {len(v)}' for k, v in stany.items()))
+    if stany.get('pomylka'):
+        print('OCR НЕПОВНИЙ: ' + ', '.join(stany['pomylka']) + '. Відкрити файли за посиланням або завантажити конектором '
+              'Диска в all/cases/<справа>/ під тією самою назвою і повторити команду.')
+        return 1
+    return 0
 
 
 # ---------------------------------------------------------------- facts
@@ -641,8 +735,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if getattr(a, 'dovzhyna_poz', None):
         a.dovzhyna = a.dovzhyna_poz
-    a.f(a)
+    return a.f(a) or 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

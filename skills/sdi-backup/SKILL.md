@@ -5,7 +5,7 @@ description: "Резервна копія проєкту СДІ і віднов�
 
 # Резервна копія проєкту «СДІ» (sdi-backup)
 
-Версія плагіна sdi-tools: 1.89.0 (22.12.2026).
+Версія плагіна sdi-tools: 1.90.0 (22.12.2026).
 
 Автор: В'ячеслав Плескач. Скрипти — `scripts/sdi_backup.py` (знімок, маніфест GitHub, bundle, перевірка, відновлення скіла й завдання), `scripts/nas_dzerkalo.py` (дзеркало на NAS), `scripts/nas_zvit.py` (щоденний звіт NAS у sdi-backup) і `scripts/dzerkalo_tsykl.sh` (їхній щоденний цикл у контейнері NAS), лише стандартна бібліотека Python, git і gh. Теку скіла названо в рядку «Base directory for this skill» — підставляй її замість `<тека скіла>`. Запуск — з `/home/claude`, через `python3 -I`, окремими командами. Формат проміжної теки — `python3 -I <тека скіла>/scripts/sdi_backup.py opys`.
 
@@ -30,6 +30,7 @@ description: "Резервна копія проєкту СДІ і віднов�
 ### Крок 1. Попередній знімок
 ```bash
 cd /home/claude && git clone --depth 1 https://github.com/viacheslavpleskach-cpu/sdi-backup /home/claude/sdi-backup
+cd /home/claude/sdi-backup && git config user.name "В'ячеслав Плескач" && git config user.email "viacheslavpleskach-cpu@users.noreply.github.com" && cd /home/claude
 S=/home/claude/stage; rm -rf $S; mkdir -p $S/pamiat $S/zavdannia_prompty $S/dokumenty
 B="<тека скіла>/scripts/sdi_backup.py"
 ```
@@ -37,11 +38,11 @@ B="<тека скіла>/scripts/sdi_backup.py"
 
 ### Крок 2. Проміжна тека (інструменти Claude → файли)
 Пиши файли інструментом Write. Вміст — дослівно з виводу інструментів, нічого не скорочуючи.
-1. **Проєкт.** `Projects project_info` → `$S/proekt.json`: `{"nazva", "instruktsiia" (поле instructions повністю), "dokumenty" (шляхи docs)}`. Тексти документів — з `/mnt/project` (`--dokumenty /mnt/project`); якщо теки немає — `project_read` кожного в `$S/dokumenty/<шлях>`.
+1. **Проєкт.** `Projects project_info` → `$S/proekt.json`: `{"nazva", "dokumenty" (шляхи docs)}`; поле `instructions` дослівно й повністю → `$S/instruktsiia.md` (без екранування). Тексти документів — з `/mnt/project` (`--dokumenty /mnt/project`; крапки в назві, які середовище замінює на «_», скрипт враховує з 1.1.1); якщо теки немає — `project_read` кожного в `$S/dokumenty/<шлях>`.
 2. **Налаштування користувача** (блок userPreferences, якщо він є в контексті сесії) → `$S/korystuvach.md`. Якщо блоку немає — файл не створювати (лишиться попередній).
 3. **Пам'ять.** `memory_list` (усі сторінки, без прев'ю) → `$S/pamiat_perelik.json`: `[{"path", "size", "updated"}]`.
 4. **Завдання.** `list_triggers` (усі сторінки, `include_completed` не ставити) → `$S/zavdannia.json`: кожен об'єкт як є, але без `derived_state.prompt`, з полем `"prompt_file": "zavdannia_prompty/<id>.txt"`.
-5. **План:** `python3 -I $B plan --znimok /home/claude/sdi-backup --pamiat-perelik $S/pamiat_perelik.json --zavdannia-perelik $S/zavdannia.json` — які файли пам'яті й промти завдань змінилися. Лише для них: `memory_read` (кілька шляхів одним викликом) → `$S/pamiat/<path без першого />`; промт з `list_triggers` → `$S/zavdannia_prompty/<id>.txt`. Решту скрипт візьме з попереднього знімка.
+5. **План:** `python3 -I $B plan --znimok /home/claude/sdi-backup --pamiat-perelik $S/pamiat_perelik.json --zavdannia-perelik $S/zavdannia.json` — які файли пам'яті й промти завдань змінилися. Лише для них: `memory_read` (кілька шляхів одним викликом) → `$S/pamiat/<path без першого />`; промт з `list_triggers` → `$S/zavdannia_prompty/<id>.txt`. Решту скрипт візьме з попереднього знімка. Багато записів — одним файлом-дампом із блоками «=== <шлях або id> ===»: `python3 -I $B rozibraty <дамп> --kudy $S/pamiat` (промти — `--kudy $S/zavdannia_prompty --sufiks .txt`).
 6. **Переліки:** ListSkills → `$S/skily_perelik.json`, ListPlugins → `$S/plahiny_perelik.json`, ListConnectors → `$S/konektory.json`, `list_repos` (limit 200) → `$S/repozytorii.json`. Якщо `list_repos` у сесії немає (так у запланованому завданні) — `repozytorii.json` не створювати і рядка в `nedostupno.txt` не писати: перелік складе `github` зі звіту NAS (крок 3).
 7. Чого не вдалося отримати (інструмента немає в сесії, помилка) — рядком у `$S/nedostupno.txt`. Не обходити.
 
@@ -51,15 +52,18 @@ B="<тека скіла>/scripts/sdi_backup.py"
 ```bash
 python3 -I $B github --out /home/claude/gh_manifest --repozytorii $S/repozytorii.json --nas-stan /home/claude/sdi-backup/nas/stan.json --poperednii /home/claude/sdi-backup
 python3 -I $B zibraty --znimok /home/claude/sdi-backup --staging $S --dokumenty /mnt/project --github /home/claude/gh_manifest
+python3 -I $B perevirka --znimok /home/claude/sdi-backup --staging $S --dokumenty /mnt/project --github /home/claude/gh_manifest
 ```
+`perevirka` одразу після `zibraty` має показати 0 втрат; інакше помилка в самому знімку — не комітити, назвати у звіті.
 `github` (sdi_backup.py 1.1.0+) бере перелік з `list_repos` (якщо файл є) і зі звіту NAS `nas/stan.json` — дзеркало щодня отримує через API власників усі репозиторії, зокрема не підключені до сесії; якщо обох немає — перелік попереднього знімка (рядок «увага»). Результат — `github/repozytorii.json` знімка з полем `dzherela`. Репозиторій, який є в NAS, але не підключений до сесії, дає «немає доступу» — його треба підключити до завдання (перестворенням завдання в чаті проєкту). `github` з кодом 1 — частина репозиторіїв без доступу до API: `zibraty` лишає для них маніфест попереднього знімка (рядок «неповно»), у звіті — їх перелік. Результат `zibraty`: кількості, `ZMINY.md` (що змінилося), рядки «неповно».
 
 ### Крок 4. Коміт, zip, Диск
 ```bash
-cd /home/claude/sdi-backup && git add -A && git -c user.name="В'ячеслав Плескач" -c user.email="viacheslavpleskach-cpu@users.noreply.github.com" commit -q -m "Знімок РРРР-ММ-ДД: <рядок з ZMINY.md>" && git push origin main
+cd /home/claude/sdi-backup && git add -A && git commit -q -m "Знімок РРРР-ММ-ДД: <рядок з ZMINY.md>" && git push origin main
 python3 -I $B zip --znimok /home/claude/sdi-backup --out /home/claude/SDI_znimok_РРРР-ММ-ДД.zip
 ```
 Перевірка перед комітом: `git diff --cached --stat` — лише теки знімка (`proekt pamiat skily zavdannia github konektory infrastruktura`) і службові файли; `git diff --cached --diff-filter=D --name-only` — видалення лише там, де щось справді зникло (назвати у звіті). Якщо «Зникло» в ZMINY.md більше 10 файлів — не комітити, а з'ясувати (найімовірніше, неповна проміжна тека).
+Push відхилено, бо гілка зрушила (NAS щодня комітить `nas/`), — `git pull --rebase origin main` (для неглибокого клону спершу `git fetch --unshallow`) і один повтор; без force-push.
 Zip — у теку Диска «СДІ — резервні копії» (`create_file`, `disableConversionToGoogleType: true`, файл-посилання `sha256:<хеш>:<шлях>`); лишити 8 найновіших `SDI_znimok_*.zip`, старші — `trash_file` (лише ті, що створив конектор).
 
 ### Крок 5. Bundle
@@ -79,7 +83,7 @@ python3 -I $B perevirka --znimok /home/claude/sdi-backup --staging $S --dokument
 - завдання: `python3 -I $B zavdannia <id або назва> --znimok /home/claude/sdi-backup` → параметри `create_trigger` (спершу `add_repo` потрібних репозиторіїв; після — оновити реєстр завдань);
 - документ проєкту: `project_write` з `local_path` файлу знімка;
 - пам'ять: `memory_write` (if_version `new`) лише для файлів, яких немає;
-- репозиторій: bundle з релізу `bundli-…` або дзеркало NAS → новий порожній репозиторій → `git push --all/--tags`. Примусовий push у наявний — лише з окремого дозволу власника.
+- репозиторій: дзеркало NAS `/Volume1/backup/github/` або, якщо в ньому вже повторено руйнівну зміну, bundle з `_bundli/РРРР-ММ/` (спершу `git bundle verify`) → новий порожній репозиторій → `git push --all/--tags`. Примусовий push у наявний — лише з окремого дозволу власника.
 Відновлювати лише те, що `perevirka` назвала втраченим; усе, що «змінено після знімка», не чіпати.
 
 ## Дзеркало на NAS
