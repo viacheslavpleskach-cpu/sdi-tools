@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.2.2 (21.12.2026; P19 на NAS, пакет раунду 5 аудиту практики): --porivniaty — бал на
+Автор: В'ячеслав Плескач. Версія 1.2.3 (22.12.2026; додаток аудитора до протоколу завершення аудиту практики): perevirky.json,
+що містить не словник, — як відсутній (SHA-256 обчислюється знову); такий самий aktyvnyi.json без мережі — відмова, а не
+AttributeError. Версія 1.2.2 (21.12.2026; P19 на NAS, пакет раунду 5 аудиту практики): --porivniaty — бал на
 межі відбору (mezha_K.*.bal_K) порівнюється з тим самим допуском TOCHNIST, що й решта балів (раніше — точно, тож інший процесор
 чи версія onnxruntime давали хибну розбіжність 0,00000012). Версія 1.2.1 (21.12.2026; рецензія раунду 4 аудиту практики, Н15): похідні дані
 (pokhidne/<SHA>) тримаються спільним замком під час читання і прибираються лише під виключним замком — зокрема для
@@ -70,7 +72,7 @@ import tempfile
 import argparse, fcntl, gzip, hashlib, json, os, pickle, platform, re, shutil, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.2.2'
+VERSIIA = '1.2.3'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 # Модель запиту — фіксована ревізія (аудит № 9: раніше файли бралися з main без перевірки). SHA-256 — LFS-oid
 # huggingface.co для ревізії; Constant_7_attr__value — не LFS, сума пораховано після завантаження з тієї ж ревізії.
@@ -207,7 +209,8 @@ def _stan_shliakh():
 
 def _stan():
     try:
-        return cytaty_json(_stan_shliakh())
+        state = cytaty_json(_stan_shliakh())
+        return state if isinstance(state, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -499,7 +502,7 @@ def _poperednii(prychyna, pomylka):
         if komplekt_tsilyi(d, a['meta']):
             log(f'УВАГА: {prychyna}; працюю з попереднім комплектом {a["teg"]}.')
             return d, a['meta']
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     sys.exit(pomylka)
 

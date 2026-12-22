@@ -1586,6 +1586,26 @@ class AudytRaund5HudocKesh(_R4):
                 self.assertEqual(sorted(p.name for p in gen.iterdir()),
                                  [".zamok", "hudoc.sqlite", "lokalni.json", "meta.json", "slovnyky.json"])
 
+    def test_sluzhbovyi_json_ne_slovnyk(self):
+        """Додаток аудитора до протоколу завершення (test_cache.py): lokalni.json і meta.json не зі словником — як відсутні."""
+        v1 = self.vypusk("v1")
+        for nazva in ("lokalni.json", "meta.json"):
+            for vmist in ("[]", "null", '"text"', "3", "true", "{", ""):
+                with self.subTest(nazva=nazva, vmist=vmist):
+                    self.onovyty(v1, prymusovo=True)
+                    sha = hudoc.indeks_meta()["sha256_gz"]
+                    with open(os.path.join(hudoc.indeks_teka(), nazva), "w", encoding="utf-8") as f:
+                        f.write(vmist)
+                    if nazva == "meta.json":
+                        self.assertIsNone(hudoc.indeks_meta())
+                    else:
+                        self.assertEqual(hudoc.lok_stan(), {})
+                        self.assertFalse(hudoc.lok_tsilyi("hudoc.sqlite", sha))
+                    r, _ = self.onovyty(None, prymusovo=True)
+                    self.assertTrue(r is None or "зупинка" in r, r)
+                    self.assertTrue(self.onovyty(v1, prymusovo=True)[0])
+                    self.assertEqual(self.mitky(), ("v1",) * 3)
+
     def test_lok_tsilyi_kozhna_umova(self):
         self.onovyty(self.vypusk("v1"))
         from unittest.mock import patch
@@ -1811,6 +1831,35 @@ class AudytRaund4Smysl(_R4):
                 d, _, log = kontrol._smysl_vyklyk(self.m, g, self.t / "k")
                 self.assertIn(os.path.abspath(d), self.m._zamky, log)
                 self._kinets_procesu()
+
+    def test_sluzhbovyi_json_ne_slovnyk(self):
+        """Додаток аудитора до протоколу завершення (test_cache.py): perevirky.json не зі словником — SHA-256 обчислюється знову,
+        пошкодженому файлу не довіряють; aktyvnyi.json — без мережі зупинка, з мережею комплект відновлюється."""
+        import hashlib, json
+        from unittest.mock import patch
+        f, st = self.t / "f", self.t / "k" / "perevirky.json"
+        st.parent.mkdir()
+        kontrol._smysl_reliz(self.m, self.t / "r", teg="indeks-1")
+        for vmist in ("[]", "null", '"text"', "3", "true", "{", ""):
+            with self.subTest(vmist=vmist):
+                f.write_bytes(b"dobryi")
+                h = hashlib.sha256(b"dobryi").hexdigest()
+                with patch.object(self.m, "CACHE", str(st.parent)):
+                    st.write_text(vmist)
+                    self.assertTrue(self.m.tsilyi(str(f), h))
+                    self.assertEqual(json.loads(st.read_text())[str(f)]["sha256"], h)
+                    st.write_text(vmist)
+                    f.write_bytes(b"zlyi")
+                    self.assertFalse(self.m.tsilyi(str(f), h))
+                (self.t / "k" / "aktyvnyi.json").write_text(vmist)
+                g = kontrol._GhRelizy({"indeks-1": str(self.t / "r")}, "indeks-1")
+                spravzhnii, g.gh = g.gh, lambda *a: (_ for _ in ()).throw(RuntimeError("немає мережі"))
+                d, _, log = self._aktyvuvaty(g)
+                self.assertIsNone(d)
+                self.assertIn("SystemExit", log)
+                g.gh = spravzhnii
+                d, meta, log = self._aktyvuvaty(g)
+                self.assertTrue(d and kontrol._sha_teky(d, meta), log)
 
     def test_porivniaty_pola_i_typy(self):
         """--porivniaty: зникле поле, інший тип, інша кількість, нечисловий бал чи файл без даних — розбіжність."""

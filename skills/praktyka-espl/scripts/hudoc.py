@@ -44,6 +44,7 @@ summary» будь-де в назві (і перед «[Ukrainian Translation]»
 0.10.0 (indeks/hudoc.sqlite, meta.json, lokalni.json, ~/.cache/hudoc/slovnyky.json) — не читаються (стан не
 підтверджено: індекс завантажується знову, ≈62 МБ) і видаляються після першого перемикання. indeks --stan показує
 покоління.
+0.10.5 (22.12.2026) — lokalni.json (патч аудитора) і meta.json, що містять не словник, — як відсутні (README).
 0.10.4 (22.12.2026) — порожній чи обрізаний покажчик indeks/active (втрата живлення) — як відсутній: раніше без мережі
 кожна команда падала з ValueError (README).
 """
@@ -51,7 +52,7 @@ import contextvars, tempfile
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.10.4"
+VERSIA = "0.10.5"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -549,7 +550,8 @@ def _fcntl_ie():
 def indeks_meta():
     try:
         with open(os.path.join(indeks_teka(), "meta.json"), encoding="utf-8") as f:
-            return json.load(f)
+            meta = json.load(f)
+        return meta if isinstance(meta, dict) else None
     except (FileNotFoundError, ValueError):
         return None
 
@@ -570,7 +572,8 @@ def vidbytok(p):
 def lok_stan():
     try:
         with open(os.path.join(indeks_teka(), "lokalni.json"), encoding="utf-8") as f:
-            return json.load(f)
+            state = json.load(f)
+        return state if isinstance(state, dict) else {}
     except (FileNotFoundError, ValueError):
         return {}
 
