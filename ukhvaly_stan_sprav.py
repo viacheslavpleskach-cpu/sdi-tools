@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Аналіз руху справ судді за всіма документами ЄДРСР (рішення + ухвали).
 
-Автор: В'ячеслав Плескач. Версія 1.9.0 (22.12.2026; аудит ЄДРСР, № 67–68): 1) № 67 — вид акта за головною дією речення
+Автор: В'ячеслав Плескач. Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 70–73; патч аудитора r4.patch і доповнення): 1) № 70 —
+закриття виконавчого провадження чи розгляду допоміжної заяви, дія щодо одного з відповідачів, скасування іншого акта, відмова
+прийняти відмову від позову — лише сумнів; застереження «у разі …», «якщо …» і роз'яснення — не дія. 2) № 71 — цитати в ухвалах
+про описку, роз'яснення, скасування не враховуються; незакриті лапки — сумнів. 3) № 72 — сумнівні акти перевіряються і в змішаних
+комбінаціях; якщо від них залежить і стан «без відкриття», — «не встановлено». 4) № 73 — відкрито провадження одного виду, а
+кінцеві акти — лише в іншому («2/…» і «2-о/…») — «не встановлено».
+Версія 1.9.0 (22.12.2026; аудит ЄДРСР, № 67–68): 1) № 67 — вид акта за головною дією речення
 резолютивної частини та її предметом (позов, провадження, справа), а не за словами поруч: «Цивільну справу за позовом … передати
 на розгляд до …», «Позовну заяву … повернути» розпізнаються за будь-якої довжини переліку сторін; зустрічний позов, частина
 вимог і допоміжні заяви — не кінцеві. Коли форма документа, зміст чи предмет дії суперечливі, uhv пише інший можливий вид
@@ -179,6 +185,36 @@ _INSHYI_DIIA = re.compile(r"^\W*(?:\d+\W+)?(?:повернути|залишит�
                           r"(?:заяв|скарг|клопотан|подан)", re.I)
 
 
+# № 70: слова кінцевої дії є, але основного розгляду вони не закінчують (або це не встановлено) — лише інший можливий вид
+_NE_OSNOVNE = re.compile(
+    r"\b(?:закрити\s+виконавче\s+провадження|виконавче\s+провадження.{0,120}?\bзакрити"
+    r"|закрити\s+провадження\s+(?:з|із)\s+розгляду\s+(?:заяви|клопотання)\s+про\s+відвід"
+    r"|(?:не|чи)\s+закрити\s+провадження|провадження.{0,100}?\bне\s+закрити)\b"                                       # патч аудитора
+    r"|\b[ув]\s+прийнятті\s+(?:відмови\s+від|заяв\w*\s+про\s+(?:збільшен|зменшен|змін|відмов|уточнен))"
+    r"|провадження\s+(?:за|з|із|по)\s+(?:розгляду\s+)?(?:(?:заяв|клопотан|поданн)\w*\s.{0,120}?(?:перегляд|забезпеч|експертиз|відвід|відвод"
+    r"|нововиявлен|судов\w+\s+витрат)|нововиявлен)"
+    r"|провадження\b.{0,200}?\bщодо\s+(?:відповідач|позивач)|\bпродовжити\b"
+    r"|позов\w*(?:\s+заяв\w*)?\s+треть\w+\s+ос[оі]б"
+    r"|\bскасувати\s+(?:ухвал|рішен|постанов)\w*"
+    r"|(?:закрити|повернути|передати)\s+неможливо", re.I | re.S)
+# застереження на майбутнє («у разі неусунення недоліків … повернути») — не дія цього акта
+_UMOVA = re.compile(r"\W*\b(?:а\s+)?(?:[ув]\s+(?:іншому\s+)?разі|якщо)\b.*$", re.I | re.S)
+_VYPRAVLENNIA = re.compile(r"\b(?:виправити|виправлення)\s+опис|роз.яснити\s+(?:резолютивн|ухвал|рішен|постанов|судов)"
+                           r"|\bскасувати\s+(?:ухвал|рішен|постанов)", re.I)
+_LAPKY = re.compile(r'«[^«»]*»|„[^„“”]*[“”]|“[^“”]*”|"[^"]*"')
+
+
+def bez_tsytat(rez):
+    """№ 71: (текст без цитат, чи лишилися незакриті лапки). В ухвалі про виправлення описки, роз'яснення чи скасування іншого акта
+    цитується чужий текст, і дія в ньому — не дія цього акта. Вкладені лапки знімаються зсередини назовні."""
+    for _ in range(5):
+        nove = _LAPKY.sub(' ', rez)
+        if nove == rez:
+            break
+        rez = nove
+    return rez, bool(re.search(r'[«„“"]', rez))
+
+
 def rechennia(t):
     """Речення резолютивної частини; крапка після скорочення («м.», «вул.», «О.») чи номера пункту речення не закінчує."""
     out, p = [], 0
@@ -219,18 +255,29 @@ def kintseva_diia(s):
     return None
 
 
-def kintsevi_dii(rez):
+def kintsevi_dii(rez, sumnivna_tsytata=False):
     """[(вид, чи це предмет справи, речення)]. Предмет — позов, провадження, справа; інакше (заява, скарга, клопотання) — лише
-    можливо кінцева. Зустрічний позов, частина вимог і допоміжні заяви (забезпечення, відвід, витрати …) не враховуються."""
+    можливо кінцева. Зустрічний позов, частина вимог і допоміжні заяви (забезпечення, відвід, витрати …) не враховуються.
+    sumnivna_tsytata — межі цитати не встановлено: кінцеві дії лише можливі (№ 71)."""
     out = []
     for s in rechennia(rez):
+        if re.match(r"\W*(?:\d+\W+)?роз.яснити\b", s, re.I):       # роз'яснення — не дія щодо справи
+            continue
+        s = _UMOVA.sub('', s)
+        if _CHASTKOVO.search(s) and not _APEL_SKARHA.search(s):
+            continue
+        if _NE_OSNOVNE.search(s) or sumnivna_tsytata or (re.search(r'\bвиправити\b', s, re.I) and re.search(r'викла|замість|читати', s, re.I)):
+            d = kintseva_diia(s)
+            if d:
+                out.append((d.rstrip('?'), False, s))
+            continue
         if _APEL_SKARHA.search(s):
             out.append(('LEAVE' if 'без розгляду' in s.lower() and 'повернути' not in s.lower() else 'RETURN', True, s))
             continue
         if _SLUZHB.search(s):
             break
         d = kintseva_diia(s)
-        if not d or _CHASTKOVO.search(s):
+        if not d:
             continue
         inshyi = _INSHYI.search(s) or _INSHYI_DIIA.search(s)
         if _HOLOVNYI.search(s) or (not inshyi and (d == 'CLOSE' or _DIIA_HOLOVNA.search(s))):
@@ -290,8 +337,18 @@ def vyd_akta(forma, t, nomer=''):
     cases перевіряє, чи залежить від цього стан справи."""
     forma = (forma or '').strip().lower()
     rez, zah = rezoliutyvna(t)
-    baza = kind(resol(t))
-    dii = kintsevi_dii(rez)
+    tsytata = False
+    if _VYPRAVLENNIA.search(rez):                 # № 71: цитований текст іншого акта не є новою дією
+        rez, tsytata = bez_tsytat(rez)
+        korotka = rez[:1500]
+    else:
+        korotka = resol(t)
+    baza = kind(korotka)
+    if baza in KINTSEVI:                          # слова кінцевої дії — лише в застереженні «у разі …», «якщо …»
+        bez_umovy = '. '.join(filter(None, (_UMOVA.sub('', x) for x in rechennia(korotka))))
+        if kind(bez_umovy) not in KINTSEVI:
+            korotka, baza = bez_umovy, kind(bez_umovy)
+    dii = kintsevi_dii(rez, tsytata)
     holovni = [d for d, h, _ in dii if h]
     if forma in ('вирок', 'судовий наказ'):
         return 'DECISION', '', ''
@@ -304,7 +361,7 @@ def vyd_akta(forma, t, nomer=''):
         return holovni[-1], '', ''
     if baza in KINTSEVI:
         # слова кінцевої дії є, але стосуються частини вимог, зустрічного позову чи допоміжної заяви
-        return kind(resol(t), bez_kintsevykh=True), baza, f'{baza} — за окремими словами, за реченням не підтверджено'
+        return kind(korotka, bez_kintsevykh=True), baza, f'{baza} — за окремими словами, за реченням не підтверджено'
     if dii:
         return baza, dii[-1][0], f'{dii[-1][0]} щодо заяви, скарги чи клопотання — чи це предмет справи, не встановлено'
     if any(_APEL_PO_SUTI.search(x) for x in rechennia(rez)):          # ухвала апеляційного суду за наслідками перегляду
@@ -653,7 +710,8 @@ def sumnivni_vydy(g, start, final):
 
 
 def zalezhni_vydy(g, start, final, postk):
-    """Сумнівні акти, від виду яких залежить базовий стан: поодинці, а якщо поодинці не залежить — усі разом."""
+    """№ 67, 72: сумнівні акти, від виду яких залежить базовий стан, — [(doc_id, пояснення)], зокрема коли стан змінює лише
+    змішана комбінація (частина актів — іншого виду, частина — ні). Повноту вибору перевіряє tests/perebir_vydiv.py."""
     sumn, baza = sumnivni_vydy(g, start, final), bazovyi_stan(g, start, final, postk)
 
     def zminiuie(nabir):
@@ -662,8 +720,54 @@ def zalezhni_vydy(g, start, final, postk):
             g2.loc[i, 'kind'] = inshyi
         return bazovyi_stan(g2, start, final, postk) != baza
 
-    res = [x for x in sumn if zminiuie([x])] or (sumn if len(sumn) > 1 and zminiuie(sumn) else [])
+    if not sumn:
+        return []
+    # За фіксованих дат заміна активного акта на нейтральний, а нейтрального
+    # на кінцевий не може зруйнувати завершеність. Для протилежного стану
+    # досить однієї крайньої комбінації. На рядок беремо щонайбільше одну заміну.
+    def rank(k):
+        return 2 if k in final else 1 if k in postk else 0
+
+    direction = -1 if baza == 'завершена' else 1
+    best = {}
+    opening = {}
+    for x in sumn:
+        i, k, _ = x
+        old = g.at[i, 'kind']
+        if direction * (rank(k) - rank(best[i][1] if i in best else old)) > 0:
+            best[i] = x
+        if (old in start) != (k in start):
+            opening[i] = x
+    res = list(best.values())
+    if not res or not zminiuie(res):
+        # Коли завершеність незмінна, лишається наявність відкриття.
+        res = [x for x in opening.values() if (x[1] in start) == (baza == 'без відкриття')]
+        if baza == 'завершена' or not res or not zminiuie(res):
+            return []
+    if len(res) > 1:
+        res = [(i, k, 'у комбінації актів — ' + str(note)) for i, k, note in res]
     return [(g.loc[i, 'doc_id'], prym) for i, _, prym in res]
+
+
+def kintsevyi_v_inshomu(g, start, final):
+    """№ 73: пояснення, якщо жоден кінцевий акт після відкриття не належить до того виду провадження, яке відкрито (відкрито «2/…», а
+    рішення — у «2-о/…»), інакше ''. Порівнюються індекси, а не номери: номер провадження змінюється щороку. Невідомий номер
+    хоча б одного з цих актів — не розбіжність."""
+    if 'nomer_provadzhennia' not in g:
+        return ''
+
+    def indeksy(v):
+        return {a[0] for a in rozbir_provadzhennia(' '.join(x for x in str(v or '').split() if not x.startswith('~') and x != 'nan'))}
+
+    vidkr = g[g.kind.isin(start)]
+    if vidkr.empty:
+        return ''
+    kin = g[g.kind.isin(final) & (g.d >= vidkr.d.min())]
+    svoi, inshi = set().union(*vidkr.nomer_provadzhennia.map(indeksy)), [indeksy(v) for v in kin.nomer_provadzhennia]
+    if not svoi or not inshi or not all(inshi) or any(x & svoi for x in inshi):
+        return ''
+    return (f"відкрито провадження «{', '.join(sorted(svoi))}», а кінцеві акти — у «{', '.join(sorted(set().union(*inshi)))}»: "
+            + ', '.join(kin.doc_id))
 
 
 def run_cases(argv):
@@ -851,8 +955,11 @@ def run_cases(argv):
         if unread:
             issues.append('вид акта не встановлено: ' + ', '.join(unread))
         # № 67. Вид акта суперечливий — перевіряємо, чи залежить від цього стан справи
-        if stan in ('завершена', 'незавершена'):
+        if stan in ('завершена', 'незавершена', 'без відкриття'):
             issues += [f'стан залежить від виду акта {i}: {prym}' for i, prym in zalezhni_vydy(g, START, FINAL, POSTK)]
+        inshe = kintsevyi_v_inshomu(g, START, FINAL) if stan == 'завершена' else ''
+        if inshe:
+            issues.append(inshe)
         # № 66. Наступний акт не встановлює поновлення первісного розгляду.
         decisions = g.loc[g.kind.eq('DECISION'), 'd']
         later = g[g.d > decisions.max()] if not decisions.empty else g.iloc[:0]

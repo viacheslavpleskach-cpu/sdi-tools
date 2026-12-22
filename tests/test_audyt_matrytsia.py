@@ -24,8 +24,8 @@ class Sklad(unittest.TestCase):
         with open(M.SKLAD, encoding="utf-8") as f:
             self.s = json.load(f)
 
-    def test_32_znakhidky(self):          # з 21.12.2026 — № 1–66, з 22.12.2026 — № 1–69
-        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 70)])
+    def test_32_znakhidky(self):          # з 21.12.2026 — № 1–66, з 22.12.2026 — № 1–73
+        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 74)])
         self.assertEqual(self.s["znakhidky"]["60"]["baza"], "r4integrated")
         self.assertEqual(self.s["znakhidky"]["61"]["baza"], "r4kontrol")
         for n in range(62, 65):
@@ -34,6 +34,8 @@ class Sklad(unittest.TestCase):
             self.assertEqual(self.s["znakhidky"][str(n)]["baza"], "r4coverage")
         for n in range(67, 70):
             self.assertEqual(self.s["znakhidky"][str(n)]["baza"], "r4vydy")
+        for n in range(70, 74):
+            self.assertEqual(self.s["znakhidky"][str(n)]["baza"], "r4predmet")
         for n in range(33, 50):
             self.assertEqual(self.s["znakhidky"][str(n)].get("baza"), "r3", n)
         for n in range(50, 60):
