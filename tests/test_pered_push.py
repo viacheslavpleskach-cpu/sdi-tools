@@ -186,6 +186,39 @@ class PeredPush(unittest.TestCase):
             self.assertEqual(norm(f'{konst} = "0.8.1"\n'), norm(f'{konst} = "0.9.0"\n'), konst)
         self.assertNotEqual(norm('X = "0.8.1"\n'), norm('X = "0.9.0"\n'))
 
+    def test_konstanta_i_zaholovok(self):
+        # 1.7 (реєстр пропозицій, № 262): заголовок 1.0.1, а константа лишилася 1.0.0 — код 1; після виправлення — код 0
+        self.zmina(self.a, {"s.py": self.SKRYPT}, "скрипт")
+        self.assertEqual(self.pp(self.a).returncode, 0)
+        g(self.a, "push", "-q", "origin", "HEAD:main")
+        novyi = self.SKRYPT.replace("Версія 1.0.0 (19.12.2026).", "Версія 1.0.1 (20.12.2026). Версія 1.0.0 (19.12.2026).")
+        self.zmina(self.a, {"s.py": novyi}, "друга")
+        r = self.pp(self.a)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("s.py: у заголовку — версія 1.0.1, а VERSION = 1.0.0", r.stdout)
+        (self.a / "s.py").write_text(novyi.replace("VERSION = '1.0.0'", "VERSION = '1.0.1'"), encoding="utf-8")
+        g(self.a, "commit", "-q", "-a", "--amend", "--no-edit")
+        self.assertEqual(self.pp(self.a).returncode, 0)
+
+    def test_versiia_skryptu_pomylka(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pp_262", self.a / "skil" / "pered_push.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        f = m.versiia_skryptu_pomylka
+        s = lambda zah, konst: f'"""{zah}"""\nVERSIIA = "{konst}"\n'
+        stare = s("Версія 1.9 (01.12.2026)", "1.9")
+        for zah, konst, ye in (("Версія 1.10 (02.12.2026). Версія 1.9 (01.12.2026)", "1.9", True),      # 1.10 > 1.9
+                               ("Версія 1.10 (02.12.2026). Версія 1.9 (01.12.2026)", "1.10", False),
+                               ("Версія 1.10 (02.12.2026). Версія 1.9 (01.12.2026)", "1.10.0", True),   # інший запис у заголовку
+                               ("Версія 1.9 (01.12.2026)", "1.10", True),                               # заголовок не доповнено
+                               ("1.10 (02.12.2026): зміна. Версія 1.9 (01.12.2026)", "1.10", False),    # запис без слова «Версія»
+                               ("потрібна Версія 3.11 Python. Версія 1.9 (01.12.2026)", "1.9", False)):  # чужа версія без дати
+            with self.subTest(zah=zah, konst=konst):
+                self.assertEqual(bool(f(stare, s(zah, konst))), ye)
+        self.assertEqual(f(None, "x = 1\n"), "")                                # немає константи
+        self.assertEqual(f(s("Опис", "1.0"), s("Опис", "1.1")), "")             # заголовок номерів не веде
+
     def test_druhyi_push_toho_zh_chatu(self):
         # 1.1: другий коміт того самого чату змінює ті самі рядки, що й його попередній push, — не «чужі зміни»
         self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "перший")

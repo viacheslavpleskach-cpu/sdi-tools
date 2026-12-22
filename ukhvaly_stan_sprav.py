@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Аналіз руху справ судді за всіма документами ЄДРСР (рішення + ухвали).
 
-Автор: В'ячеслав Плескач. Версія 1.11.0 (22.12.2026; аудит ЄДРСР, № 74–78, 80; самоперевірка на нових зрізах): 1) № 74 — акти
+Автор: В'ячеслав Плескач. Версія 1.12.0 (22.12.2026; рішення власника після аудиту ЄДРСР): повернення чи
+залишення без розгляду скарги, клопотання або заяви у справі без ухвали про відкриття, де є лише провадження «1-кс» або лише «2-о»,
+більше не дає сумніву, чи це предмет справи (zaiava_predmet). «1-кс» — «без відкриття», як і тоді, коли скаргу вирішено по суті;
+«2-о» — кінцева дія, «завершена». Інший вид провадження в актах чи протоколах справи, непрочитаний номер або ухвала про відкриття —
+сумнів лишається. Перевірено на 632 ухвалах 24 судів. Таблиці видів 1.11.0 придатні.
+Версія 1.11.0 (22.12.2026; аудит ЄДРСР, № 74–78, 80; самоперевірка на нових зрізах): 1) № 74 — акти
 судді після закриття, залишення без розгляду, передачі чи повернення без нового відкриття — «не встановлено» (раніше — «незавершена»
 чи «без відкриття»). 2) № 75 — форма «Постанова» без дії по суті (відкладення, привід, банкрутні процедури) — не рішення, а
 сумнівний вид (раніше справа ставала «завершеною»). 3) № 76 — «передати для розгляду доПрикладного суду», відмова у видачі
@@ -811,6 +816,34 @@ def zalezhni_vydy(g, start, final, postk):
     return [(g.loc[i, 'doc_id'], prym) for i, _, prym in res]
 
 
+# 1.12.0: провадження, де повернена чи залишена без розгляду заява — завжди предмет самої справи. Для «6», «4-с», «1-в» це не
+# доведено, а для «2-во», «2-сз», «2-с», «2-п», «2-др» хибно: поряд є основна справа.
+_ZAIAVA_PREDMET = {'1кс', '2о'}
+_PRO_ZAIAVU = 'щодо заяви, скарги чи клопотання'
+
+
+def zaiava_predmet(g, start, protokoly=()):
+    """1.12.0: (таблиця актів, індекс) — якщо в справі немає ухвали про відкриття і єдиний вид провадження — «1-кс» чи «2-о», сумнів
+    «чи це предмет справи» знято: для «2-о» інший можливий вид стає основним, для «1-кс» — відкидається. Інакше (g, '').
+    protokoly — номери проваджень із протоколів цієї справи; номер, прочитаний без позначки «провадження №», не доказ."""
+    if 'vyd_inshyi' not in g or 'nomer_provadzhennia' not in g or g.kind.isin(start).any():
+        return g, ''
+    sumnivni = (g.vyd_inshyi.fillna('') != '') & g.vyd_prymitka.fillna('').str.contains(_PRO_ZAIAVU, regex=False)
+    if not sumnivni.any():
+        return g, ''
+    akty = [{a[0] for a in rozbir_provadzhennia(' '.join(x for x in str(v or '').split() if not x.startswith('~')))}
+            for v in g.nomer_provadzhennia.fillna('')]
+    prot = [{a[0] for a in rozbir_provadzhennia(v)} for v in protokoly if str(v or '').strip()]
+    vydy = set().union(*akty, *prot)
+    if not all(akty) or not all(prot) or len(vydy) != 1 or not vydy <= _ZAIAVA_PREDMET:
+        return g, ''
+    g, ind = g.copy(), vydy.pop()
+    if ind == '2о':
+        g.loc[sumnivni, 'kind'] = g.loc[sumnivni, 'vyd_inshyi']
+    g.loc[sumnivni, 'vyd_inshyi'] = ''
+    return g, ind
+
+
 def kintsevyi_v_inshomu(g, start, final):
     """№ 73: пояснення, якщо жоден кінцевий акт після відкриття не належить до того виду провадження, яке відкрито (відкрито «2/…», а
     рішення — у «2-о/…»), інакше ''. Порівнюються індекси, а не номери: номер провадження змінюється щороку. Невідомий номер
@@ -929,6 +962,9 @@ def run_cases(argv):
               f'включено (перші: {", ".join(poza[:5])}). Якщо вони мають бути в переліку, доповніть таблицю видів.', file=sys.stderr)
     rows, na_zvirku, nepovni = [], [], []
     for c, g in k.sort_values(['d', 'doc_id']).groupby('cause_num'):
+        g, predmet = zaiava_predmet(g, START, [x.get('proc_number') for d, x in (prot or {}).get(kliuch_spravy(c), [])
+                                               if (pd.isna(d) or d <= END) and ('court_code' not in g or kod_sudu(x.get('court_code'))
+                                                                                in {'', *map(kod_sudu, g['court_code'].fillna(''))})])
         st = g[g.kind.isin(START)]
         start = st.d.min() if len(st) else pd.NaT
         fin = g[g.kind.isin(FINAL)]
@@ -1018,7 +1054,7 @@ def run_cases(argv):
                 na_zvirku.append(r)
         left = pidtv is not None
         if finished:
-            stan, pidstava = 'завершена', f'підсумковий акт {last_fin.date()}'
+            stan, pidstava = 'завершена', f'підсумковий акт {last_fin.date()}' + (' (заява — предмет провадження «2-о»)' if predmet else '')
         elif left:
             stan = 'передана'
             pidstava = f'протокол {pidtv[0].date()} ({pidtv[2] or "розподіл"}; доповідач {pidtv[1]})'
@@ -1031,7 +1067,8 @@ def run_cases(argv):
         elif pd.notna(start):
             stan, pidstava = 'незавершена', f'відкрито {start.date()}, підсумкового акта до {END.date()} немає'
         else:
-            stan, pidstava = 'без відкриття', 'ухвали про відкриття чи прийняття у вибірці немає'
+            stan, pidstava = 'без відкриття', 'ухвали про відкриття чи прийняття у вибірці немає' + (
+                '; повернута чи залишена без розгляду скарга або клопотання — предмет провадження «1-кс»' if predmet else '')
         # № 65. Контроль має пріоритет і над передачею, і над завершенням.
         actual = set(g.doc_id)
         expected = svoi_akty.get(c, set()) if svoi_akty is not None else set()
