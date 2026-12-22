@@ -494,7 +494,9 @@ class Kesh(Baza):
 class Fail(Baza):
     def test_spravy_z_faila(self):
         f = os.path.join(self.t, "s")
-        for vmist, ochik in (("case_number\tx\n1/1/24\ta\n\tb\n1/1/24\tc\n", ["1/1/24"]), ("\ufeffx,cause_num\na,2/2/25\n", ["2/2/25"]), ("case\n3/3/26\n", ["3/3/26"]), ("4/4/26\n 5/5/26 \n", ["4/4/26", "5/5/26"])):
+        for vmist, ochik in (("case_number\tx\n1/1/24\ta\n\tb\n1/1/24\tc\n", ["1/1/24"]), ("\ufeffx,cause_num\na,2/2/25\n", ["2/2/25"]), ("case\n3/3/26\n", ["3/3/26"]), ("4/4/26\n 5/5/26 \n", ["4/4/26", "5/5/26"]),
+                             # 2.7.4: кілька номерів у рядку й лапки
+                             ("4/4/26-к 5/5/26\n", ["4/4/26-к", "5/5/26"]), ("4/4/26-к;5/5/26\n", ["4/4/26-к", "5/5/26"]), ('"4/4/26"\n«5/5/26»\n', ["4/4/26", "5/5/26"]), ("4/4/26 -к\n", ["4/4/26 -к"])):
             with open(f, "w", encoding="utf-8") as h:
                 h.write(vmist)
             self.assertEqual(P.spravy_z_faila(f), ochik, vmist)

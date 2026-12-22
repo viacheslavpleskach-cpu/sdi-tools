@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
+Версія 2.7.4 (22.12.2026): --case-file — номери в одному рядку через пробіл чи «;» і номери в лапках знаходяться (раніше —
+0 протоколів: рядок читався як один номер).
 Версія 2.7.3 (22.12.2026; штучні вади, mutatsii.py): --storona — апостроф будь-який («Дем'яненко» знаходить і «Дем’яненко»,
 «Дем`яненко», «Дем"яненко», «Демьяненко»; раніше за 2026 рік — 1 041 протокол з 1 378 без попередження), лапки навколо слова не
 враховуються, запит без жодного слова — помилка (раніше — усі протоколи); запасний покажчик Диска: --case з переліком справ різних
@@ -97,7 +99,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.7.3'
+VERSIIA = '2.7.4'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -818,6 +820,9 @@ def poshuk_indeks(a):
         print(f'… показано 200 з {len(rows)}; повний результат — з параметром --out файл.tsv')
 
 
+NOMER_SPRAVY = re.compile(r'(?<![\d/])\d+/\d+/\d{2}(?!\d)')
+
+
 def spravy_z_faila(shliakh):
     """2.7.0: номери справ із файла (TSV/CSV з колонкою case_number, cause_num чи case або по номеру в рядку) — без повторів."""
     import csv
@@ -832,7 +837,10 @@ def spravy_z_faila(shliakh):
         sys.exit(f'{shliakh}: немає колонки case_number, cause_num чи case')
     else:
         nomery = r
-    nomery = list(dict.fromkeys(x.strip() for x in nomery if x.strip()))
+    # 2.7.4: лапки — не частина номера; кілька повних номерів у рядку через пробіл чи «;» — кожен окремо
+    nomery = [x.strip(' \t"«»“”„') for x in nomery]
+    nomery = [y.strip('"«»“”„') for x in nomery for y in (re.split(r'[\s;]+', x) if len(NOMER_SPRAVY.findall(x)) > 1 else [x])]
+    nomery = list(dict.fromkeys(x for x in nomery if x))
     if not nomery:
         sys.exit(f'{shliakh}: номерів справ не знайдено')
     if any(',' in x or '%' in x for x in nomery):
