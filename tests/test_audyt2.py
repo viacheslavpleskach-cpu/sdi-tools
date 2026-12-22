@@ -144,7 +144,7 @@ class Vypravlennia2(unittest.TestCase):
         self.assertFalse(U.bulo_zbihaietsia(U.znach_khesh({"x": 1}), {"x": 2}))
 
     def test_chynnyi_reiestr_pohodzhenyi_chy_nazvanyi(self):
-        # перший випуск (22.12.2026): власник погодив шість старих адрес і 11-386сап18; решта — названа як не погоджена
+        # перший випуск (22.12.2026): власник погодив шість старих адрес, 11-386сап18 і 800/623/16; непогоджених рядків немає
         per, zm, prop = U.vypravlennia()
         self.assertEqual({i: (v["dia"], v["do"]) for i, v in per.items()}, {
             "3дп:2426/3дп/15-18": ("perenapravyty", "ВРП:2426/0/15-18"),
@@ -154,9 +154,10 @@ class Vypravlennia2(unittest.TestCase):
             "ВП ВС:11-201сап23:2024-07-04": ("obiednaty", "ВП ВС:990SCGC/3/23:2024-07-04"),
             "ВП ВС:11-71сап24:2024-06-13": ("obiednaty", "ВП ВС:990SCGC/6/24:2024-06-13")})
         self.assertEqual({(z["id"], z["pole"]) for z in zm},
-                         {("ВП ВС:9901/251/19:2020-07-08", "dv"), ("ВП ВС:11-386сап18:2018-10-18", "vrp")})
+                         {("ВП ВС:9901/251/19:2020-07-08", "dv"), ("ВП ВС:11-386сап18:2018-10-18", "vrp"),
+                          ("ВП ВС:800/623/16:2019-12-12", "dv")})
         self.assertNotIn("1дп:1132/1дп/15-17", [i for i, _, _ in prop])   # раунд 3: вид — за назвою акта, без рядка реєстру
-        self.assertEqual([i for i, _, _ in prop], ["ВП ВС:800/623/16:2019-12-12"])
+        self.assertEqual(prop, [])
 
 
 class PostanovaVPVS(unittest.TestCase):
