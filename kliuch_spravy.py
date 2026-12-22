@@ -19,10 +19,14 @@ protokoly_indeks.py, protokoly_portal.py, spisok_poshuk.py, ukhvaly_stan_sprav.p
 1.2.0 (21.12.2026; після № 61): misce_prizvyshcha, prizvyshche — де прізвище в ПІБ. У протоколах ДСА 2026 р. порядок різний:
 «Ім'я По батькові Прізвище» (≈73 %), «Прізвище І.Б.», «Прізвище Ім'я По батькові», «І.Б. Прізвище», «Ім'я ПРІЗВИЩЕ» (4 суди).
 Одна функція для ukhvaly_stan_sprav.py, protokoly_poshuk.py і stroky_porivniannia.py; зразки — tests/zrazky_protokoliv.json.
+
+1.3.0 (22.12.2026; реєстр пропозицій № 334): nomery_z_tekstu — номери справ із файла для --case-file; та сама функція, що в edrsr.py.
 """
+import csv
+import io
 import re
 
-VERSIIA = '1.2.0'
+VERSIIA = '1.3.0'
 KLIUCH_VERSIIA = 2
 PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u2060\ufeff'
 _PROBILY_RE = re.compile('[' + re.escape(PROBILY) + ']+')
@@ -147,3 +151,40 @@ def prizvyshche(s):
     if i is None:
         return ''
     return '-'.join(x[:1] + x[1:].lower() for x in slova[i].split('-')) if slova[i].isupper() else slova[i]
+
+
+KOLONKY_SPRAVY = ('case_number', 'cause_num', 'номер справи', '№ справи', 'nomer_spravy', 'sprava', 'справа', 'case')
+
+
+def nomery_z_tekstu(tekst):
+    """Номери справ із тексту файла → (номери без повторів, заголовки таблиці без колонки з номерами справ або None).
+    Файл — таблиця TSV/CSV з колонкою номера справи (KOLONKY_SPRAVY; регістр байдужий) чи без неї (тоді перша колонка), або
+    перелік: по номеру в рядку чи кілька через кому, «;», табуляцію, пробіл. Лапки й «справа №» — не частина номера.
+    Та сама функція, рядок у рядок, — в edrsr.py (edrsr-tool) і kliuch_spravy.py (sdi-tools); рівність перевіряє
+    tests/test_fail_sprav.py у sdi-tools. Змінювати в обох."""
+    rjadky = [r for r in tekst.splitlines() if r.strip()]
+    if not rjadky:
+        return [], None
+    persh, bez_kolonky = rjadky[0], None
+    rozd = '\t' if '\t' in persh else ';' if ';' in persh else ',' if ',' in persh and not re.search(r'\d\s*/\s*\d', persh) else None
+    if rozd:
+        csv.field_size_limit(1 << 30)
+        lapky = csv.QUOTE_NONE if tekst.count('"') % 2 else csv.QUOTE_MINIMAL      # непарна лапка — просто знак, а не початок поля
+        tabl = [r for r in csv.reader(io.StringIO(tekst, newline=''), delimiter=rozd, quoting=lapky) if any(c.strip() for c in r)]
+        shapka = [h.strip().lower() for h in tabl[0]]
+        kol = next((shapka.index(h) for h in KOLONKY_SPRAVY if h in shapka), None)
+        persha = [c for c in tabl[0] if c.strip()]
+        if kol is None and len(persha) > 1 and all(re.search(r'\d\s*[/-]', c) and '/' in c for c in persha):
+            vals = [c for r in tabl for c in r]                     # перелік номерів, а не таблиця
+        else:
+            dani = tabl[1:] if kol is not None or not re.search(r'\d', ' '.join(tabl[0])) else tabl
+            vals = [r[kol or 0] for r in dani if len(r) > (kol or 0)]
+            bez_kolonky = None if kol is not None else [h.strip() for h in tabl[0]]
+    else:
+        vals = [v for r in rjadky for v in re.split('[,;]', r)]
+    nomery = []
+    for v in vals:
+        v = re.sub(r'^[\s"«“„]*(?:справ[аиу]\b)?\s*№?\s*', '', v, flags=re.I)
+        kilka = len(re.findall(r'(?<![\d/])\d+/\d+/\d{2}(?!\d)', v)) > 1            # «757/1/24-к 757/2/24» — два номери
+        nomery += [x.strip('"«»“”„()') for x in re.split(r'[\s,;№]+', v)] if kilka else [v.strip(' \t"«»“”„')]
+    return list(dict.fromkeys(x for x in nomery if re.search(r'\d', x))), bez_kolonky

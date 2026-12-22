@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
+Версія 2.7.5 (22.12.2026; реєстр пропозицій № 334): --case-file — розбір файла спільний з edrsr.py (kliuch_spravy.nomery_z_tekstu):
+перелік через кому, колонки «номер справи», sprava, регістр заголовка, «справа № …»; таблиця без колонки номера — зупинка, як і раніше.
 Версія 2.7.4 (22.12.2026): --case-file — номери в одному рядку через пробіл чи «;» і номери в лапках знаходяться (раніше —
 0 протоколів: рядок читався як один номер).
 Версія 2.7.3 (22.12.2026; штучні вади, mutatsii.py): --storona — апостроф будь-який («Дем'яненко» знаходить і «Дем’яненко»,
@@ -99,7 +101,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.7.4'
+VERSIIA = '2.7.5'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -820,27 +822,13 @@ def poshuk_indeks(a):
         print(f'… показано 200 з {len(rows)}; повний результат — з параметром --out файл.tsv')
 
 
-NOMER_SPRAVY = re.compile(r'(?<![\d/])\d+/\d+/\d{2}(?!\d)')
-
-
 def spravy_z_faila(shliakh):
-    """2.7.0: номери справ із файла (TSV/CSV з колонкою case_number, cause_num чи case або по номеру в рядку) — без повторів."""
-    import csv
+    """2.7.0: номери справ із файла (2.7.5: розбір — kliuch_spravy.nomery_z_tekstu, спільний з edrsr.py). Таблиця без колонки з
+    номером справи — зупинка: перша колонка тут не вгадується."""
     with open(shliakh, encoding='utf-8-sig', newline='') as f:
-        r = f.read().splitlines()
-    rozd = '\t' if r and '\t' in r[0] else ','
-    hol = next(csv.reader(r[:1], delimiter=rozd), [])
-    kol = next((k for k in ('case_number', 'cause_num', 'case') if k in hol), None)
-    if kol:
-        nomery = [x.get(kol) or '' for x in csv.DictReader(r, delimiter=rozd)]
-    elif rozd == '\t' or len(hol) > 1:
-        sys.exit(f'{shliakh}: немає колонки case_number, cause_num чи case')
-    else:
-        nomery = r
-    # 2.7.4: лапки — не частина номера; кілька повних номерів у рядку через пробіл чи «;» — кожен окремо
-    nomery = [x.strip(' \t"«»“”„') for x in nomery]
-    nomery = [y.strip('"«»“”„') for x in nomery for y in (re.split(r'[\s;]+', x) if len(NOMER_SPRAVY.findall(x)) > 1 else [x])]
-    nomery = list(dict.fromkeys(x for x in nomery if x))
+        nomery, bez_kolonky = ks.nomery_z_tekstu(f.read())
+    if bez_kolonky:
+        sys.exit(f'{shliakh}: немає колонки з номером справи (case_number, cause_num, case, «номер справи»); колонки: ' + ', '.join(bez_kolonky[:8]))
     if not nomery:
         sys.exit(f'{shliakh}: номерів справ не знайдено')
     if any(',' in x or '%' in x for x in nomery):
@@ -851,7 +839,7 @@ def spravy_z_faila(shliakh):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--case', help='номер(и) справи через кому або шаблон із %%')
-    ap.add_argument('--case-file', help='TSV/CSV з колонкою case_number, cause_num чи case або перелік по номеру в рядку (додається до --case)')
+    ap.add_argument('--case-file', help='TSV/CSV з колонкою case_number, cause_num, case чи «номер справи» або перелік номерів (додається до --case)')
     ap.add_argument('--court'); ap.add_argument('--judge'); ap.add_argument('--type')
     ap.add_argument('--storona', help='учасник справи: прізвище й ім\'я (усі слова мають бути в полі учасників)')
     ap.add_argument('--from', dest='dfrom'); ap.add_argument('--to', dest='dto')
