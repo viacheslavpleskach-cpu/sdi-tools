@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""vysnovok_lint.py — перевірка оформлення висновку ВРП і механічні автоправки. Версія 1.1 (01.12.2026): fix вирівнює підзаголовки ліворуч. 1.0 (28.11.2026).
+"""vysnovok_lint.py — перевірка оформлення висновку ВРП і механічні автоправки. Версія 1.2 (22.12.2026).
+
+Версія 1.2 (22.12.2026; реєстр пропозицій, № 311): --typ skarga — висновок на скаргу на рішення палати і файл рекомендацій до розділу IV; прогалини, дати
+й «наступні запити» перевіряються і у вкладених переліках (раніше переліки пропускалися).
+1.1 (01.12.2026): fix вирівнює підзаголовки ліворуч. 1.0 (28.11.2026).
 
 Автор: В'ячеслав Плескач. Доповнює vrp_lint.py (мова, звід редагування): тут — оформлення за постійними
 правилами інспектора (скіл «vysnovok-poperednia-perevirka», «Постійне оформлення»; правила від 24.10, 26.11.2026)
 і кілька механічних текстових замін.
 
-  python3 -I vysnovok_lint.py check <висновок.docx> [--typ poperednia|vidkryttia|po-suti] [--json звіт.json]
+  python3 -I vysnovok_lint.py check <висновок.docx> [--typ poperednia|vidkryttia|po-suti|skarga] [--json звіт.json]
   python3 -I vysnovok_lint.py fix   <висновок.docx> <вихід.docx> [--typ …]
 
 --typ: poperednia (за замовчуванням; основний текст 13 пт), vidkryttia (висновок з пропозицією відкрити справу:
-кегль 14, дати словами, норми повністю), po-suti (висновок по суті: кегль 14). --vidkryttia = --typ vidkryttia.
+кегль 14, дати словами, норми повністю), po-suti (висновок по суті: кегль 14),
+skarga (висновок на скаргу на рішення палати або рекомендації до розділу IV з build_vysnovok_skarga.py: кегль 14, дати словами,
+норми повністю, підзаголовки двох рівнів, позначки [[…]], дослівні повтори речень між пунктами). --vidkryttia = --typ vidkryttia.
 
 check — звіт без змін у файлі.
 fix   — 1) оформлення напряму (без режиму правок): назви розділів І–ІІІ великими літерами, поля 3 / 1 / 2 / 2 см,
@@ -17,7 +23,7 @@ fix   — 1) оформлення напряму (без режиму право
            вирівнювання підзаголовків ліворуч (з 1.1);
         2) механічні текстові заміни в режимі правок (автор «Лінтер СДІ»; через pravky_tools.py, який має лежати поруч):
            «наступні запити» → «такі запити»; прямий апостроф → ’; « - » між словами → « – »; подвійні пробіли;
-           з --vidkryttia (висновок з пропозицією відкрити справу) — дати «14.07.2026 [року]» → «14 липня 2026 року»
+           з --typ vidkryttia чи skarga — дати «14.07.2026 [року]» → «14 липня 2026 року»
            поза таблицею й цитатами.
         Решта (відступи пунктів і цитат, шрифт і нумерація підзаголовків, скорочення «ч. 1 ст. 45» у висновку про відкриття) — у звіті:
         відмінок і контекст вирішує людина.
@@ -30,7 +36,7 @@ from docx.shared import Cm
 from docx.enum.text import WD_COLOR_INDEX, WD_ALIGN_PARAGRAPH
 
 MON = ['січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня', 'вересня', 'жовтня', 'листопада', 'грудня']
-TITLE_RX = re.compile(r'^(І{1,3}|IV|V)\.\s+\S')
+TITLE_RX = re.compile(r'^(І{1,3}|[ІI]V|V)\.\s+\S')
 SUBHEADS = ('Загальні принципи', 'Застосування загальних принципів у цій справі')
 MINOR_HEADS = ('Зміст скарги', 'Зміст дисциплінарної скарги', 'Зміст дисциплінарних скарг', 'Позиція судді', 'Позиція суддів', 'Пояснення судді')
 GAP_RX = re.compile(r'\[ПОТРЕБУЄ ДОЗАПОВНЕННЯ[^\]]*\]')
@@ -59,9 +65,10 @@ def eff(p, attr):
     return v
 
 
-def body_paras(d):
-    """Основний текст — від назви розділу «І. …» до кінця (шапка й таблиця першої сторінки не перевіряються)."""
-    out, on = [], False
+def body_paras(d, typ=''):
+    """Основний текст — від назви розділу «І. …» до кінця (шапка й таблиця першої сторінки не перевіряються).
+    Файл рекомендацій до розділу IV (typ skarga) назв розділів не має — тоді весь текст."""
+    out, on = [], typ == 'skarga' and not any(TITLE_RX.match(p.text.strip()) for p in d.paragraphs)
     for el in d.element.body.iterchildren():
         if not el.tag.endswith('}p'):
             continue
@@ -90,12 +97,42 @@ def num_id(p):
     return ('style', 0)
 
 
+SIGN_RX = re.compile(r'(Дисциплінарний інспектор|Вищої ради правосуддя\s)')
+
+
+def subhead_level(p):
+    """Підзаголовок висновку на скаргу: 1 — жирний курсив з підкресленням, 2 — курсив з підкресленням, 0 — не підзаголовок."""
+    runs = [r for r in p.runs if r.text.strip()]
+    if not runs or is_numbered(p) or not all(r.italic and r.underline for r in runs):
+        return 0
+    return 1 if all(r.bold for r in runs) else 2
+
+
+def povtory(ps):
+    """Речення від 80 знаків, що дослівно трапляються у двох пунктах (цитати в лапках і назви актів не враховуються)."""
+    seen, out = {}, []
+    for i, p in enumerate(ps, 1):
+        if subhead_level(p):
+            continue
+        t = re.sub(r'\s+', ' ', p.text.replace('\xa0', ' ')).strip()
+        for s in re.split(r'(?<=[.;!?])\s+(?=[А-ЯІЇЄҐ«])', t):
+            s = s.strip(' .;')
+            if len(s) < 80 or s.startswith('«'):
+                continue
+            if s in seen and seen[s] != i:
+                out.append((i, seen[s], s))
+            seen.setdefault(s, i)
+    return out
+
+
 def check(path, vidk=False, typ='poperednia'):
-    vidk = vidk or typ == 'vidkryttia'
+    skarga = typ == 'skarga'
+    vidk = vidk or typ in ('vidkryttia', 'skarga')
+    hto = 'у висновку на скаргу' if skarga else 'у висновку про відкриття'
     size_want = 13 if typ == 'poperednia' and not vidk else 14
     d = docx.Document(path)
     from collections import Counter
-    main_num = Counter(num_id(p) for p in body_paras(d) if is_numbered(p) and p.text.strip()).most_common(1)
+    main_num = Counter(num_id(p) for p in body_paras(d, typ) if is_numbered(p) and p.text.strip()).most_common(1)
     main_num = main_num[0][0] if main_num else None
     F = []
     def add(kind, where, msg, fix=False): F.append(dict(вид=kind, де=where, що=msg, автоправка=fix))
@@ -106,8 +143,11 @@ def check(path, vidk=False, typ='poperednia'):
     if bad: add('поля', 'документ', f'поля {bad}, потрібно 3 / 1 / 2 / 2 см', True)
     if (d.core_properties.author or '') != AUTHOR:
         add('властивості', 'документ', f'автор «{d.core_properties.author}», потрібно «{AUTHOR}»', True)
-    ps = body_paras(d)
+    ps = body_paras(d, typ)
     prev_quote = None
+    if skarga:
+        for i, j, s_ in povtory(ps):
+            add('повтор', f'абз. {i}', f'речення дослівно повторює абз. {j}: «{s_[:90]}…»')
     for i, p in enumerate(ps, 1):
         t = p.text.strip()
         if not t:
@@ -115,16 +155,29 @@ def check(path, vidk=False, typ='poperednia'):
         where = f'абз. {i}: «{t[:50]}»'
         # шрифт 14
         sizes = {round((r.font.size or p.style.font.size).pt) for r in p.runs if r.text.strip() and (r.font.size or p.style.font.size)}
-        if sizes and sizes != {size_want} and not TITLE_RX.match(t) and not re.match(r'(Дисциплінарний інспектор|Вищої ради правосуддя\s)', t):
+        if sizes and sizes != {size_want} and not TITLE_RX.match(t) and not SIGN_RX.match(t):
             add('шрифт', where, f'кегль {sorted(sizes)}, потрібно {size_want}')
         names = {(r.font.name or p.style.font.name) for r in p.runs if r.text.strip()} - {None}
         if names and names != {'Times New Roman'}:
             add('шрифт', where, f'шрифт {sorted(names)}')
         # назви розділів
-        if TITLE_RX.match(t) and len(t) < 120 and not is_numbered(p):
+        if TITLE_RX.match(t) and len(t) < (300 if skarga else 120) and not is_numbered(p):
             if t != t.upper():
                 add('назва розділу', where, 'назва розділу — великими літерами', True)
             continue
+        if skarga:                                   # вирівнювання підзаголовків — за шириною, як у висновках інспектора
+            if '[[' in p.text or ']]' in p.text:
+                add('позначка', where, 'службові дужки [[ ]] лишилися в тексті')
+            if SIGN_RX.match(t):
+                continue
+            if subhead_level(p):
+                if t.endswith('.') and not re.search(r'[А-ЯІЇЄҐ]\.$', t):      # «… судді Зразка З.З.» — крапка ініціалів
+                    add('підзаголовок', where, 'підзаголовок без крапки')
+                if re.match(r'\d+\.\s', t): add('підзаголовок', where, 'підзаголовок не нумерується')
+                continue
+            if t.startswith(('Щодо ', 'Оцінка інших доводів', 'Висновки')) and len(t) < 250 and not t.endswith(('.', ':')) and not is_numbered(p):
+                add('підзаголовок', where, 'підзаголовок — курсив із підкресленням (перший рівень — ще й напівжирний)')
+                continue
         # підзаголовки
         if t in SUBHEADS or (t.startswith('Щодо ') and len(t) < 150 and not t.endswith('.') and not is_numbered(p)):
             runs = [r for r in p.runs if r.text.strip()]
@@ -137,7 +190,18 @@ def check(path, vidk=False, typ='poperednia'):
             continue
         if t in MINOR_HEADS:
             continue
-        # пункти (основна нумерація; вкладені переліки «1)», «–» не перевіряються)
+        # прогалини й текст — у всіх абзацах, зокрема у вкладених переліках (до 1.2 переліки пропускалися)
+        for m in GAP_RX.finditer(p.text):
+            hl = any(r.font.highlight_color == WD_COLOR_INDEX.YELLOW for r in p.runs if m.group(0)[:15] in r.text or r.text in m.group(0))
+            if not hl: add('прогалина', where, f'«{m.group(0)[:40]}» без жовтого маркера', True)
+        # текст
+        if 'наступні запити' in t: add('формула', where, '«наступні запити» → «такі запити»', True)
+        if vidk and not is_quote(p):
+            for m in DATE_RX.finditer(p.text):
+                add('дата', where, f'«{m.group(0)}» — {hto} дата словами', True)
+            for m in SHORT_RX.finditer(p.text):
+                add('скорочення', where, f'«{m.group(0)}» — {hto} норми повністю («частина перша статті …»)')
+        # пункти (основна нумерація; вкладені переліки «1)», «–» — без перевірки відступів)
         if is_numbered(p) and num_id(p) != main_num:
             prev_quote = None
             continue
@@ -157,17 +221,6 @@ def check(path, vidk=False, typ='poperednia'):
             prev_quote = p
         else:
             prev_quote = None
-        # прогалини
-        for m in GAP_RX.finditer(p.text):
-            hl = any(r.font.highlight_color == WD_COLOR_INDEX.YELLOW for r in p.runs if m.group(0)[:15] in r.text or r.text in m.group(0))
-            if not hl: add('прогалина', where, f'«{m.group(0)[:40]}» без жовтого маркера', True)
-        # текст
-        if 'наступні запити' in t: add('формула', where, '«наступні запити» → «такі запити»', True)
-        if vidk and not is_quote(p):
-            for m in DATE_RX.finditer(p.text):
-                add('дата', where, f'«{m.group(0)}» — у висновку про відкриття дата словами', True)
-            for m in SHORT_RX.finditer(p.text):
-                add('скорочення', where, f'«{m.group(0)}» — у висновку про відкриття норми повністю («частина перша статті …»)')
     return F
 
 
@@ -178,7 +231,7 @@ def date_words(m):
 
 
 def fix(path, out, vidk=False, typ='poperednia'):
-    vidk = vidk or typ == 'vidkryttia'
+    vidk = vidk or typ in ('vidkryttia', 'skarga')
     here = os.path.dirname(os.path.abspath(__file__))
     d = docx.Document(path)
     s = d.sections[0]
@@ -186,12 +239,12 @@ def fix(path, out, vidk=False, typ='poperednia'):
         sec.left_margin, sec.right_margin, sec.top_margin, sec.bottom_margin = Cm(3), Cm(1), Cm(2), Cm(2)
     d.core_properties.author = AUTHOR
     direct = 0
-    for p in body_paras(d):
+    for p in body_paras(d, typ):
         t = p.text.strip()
-        if TITLE_RX.match(t) and len(t) < 120 and not is_numbered(p) and t != t.upper():
+        if TITLE_RX.match(t) and len(t) < (300 if typ == 'skarga' else 120) and not is_numbered(p) and t != t.upper():
             for r in p.runs: r.text = r.text.upper()
             direct += 1
-        if (t in SUBHEADS or t in MINOR_HEADS or (t.startswith('Щодо ') and len(t) < 150 and not t.endswith('.'))) \
+        if typ != 'skarga' and (t in SUBHEADS or t in MINOR_HEADS or (t.startswith('Щодо ') and len(t) < 150 and not t.endswith('.'))) \
                 and not is_numbered(p) and p.alignment != WD_ALIGN_PARAGRAPH.LEFT:
             p.alignment = WD_ALIGN_PARAGRAPH.LEFT
             direct += 1
@@ -209,11 +262,11 @@ def fix(path, out, vidk=False, typ='poperednia'):
         if m: idx[int(m.group(1))] = m.group(2)
     E = []
     quotes = set()
-    body_texts = [p.text for p in body_paras(d2) if is_quote(p)]
+    body_texts = [p.text for p in body_paras(d2, typ) if is_quote(p)]
     for k, txt in idx.items():
         plain = re.sub(r'[{}]', '', txt)
         if any(plain.strip() and plain.strip()[:60] == q.strip()[:60] for q in body_texts): quotes.add(k)
-    body_set = {re.sub(r'\s+', ' ', p.text).strip()[:80] for p in body_paras(d2) if p.text.strip()}
+    body_set = {re.sub(r'\s+', ' ', p.text).strip()[:80] for p in body_paras(d2, typ) if p.text.strip()}
     for k, txt in idx.items():
         plain = txt.replace('{', '').replace('}', '')
         if re.sub(r'\s+', ' ', plain).strip()[:80] not in body_set:
@@ -252,7 +305,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('cmd', choices=['check', 'fix']); ap.add_argument('docx'); ap.add_argument('out', nargs='?')
     ap.add_argument('--vidkryttia', action='store_true'); ap.add_argument('--json')
-    ap.add_argument('--typ', choices=['poperednia', 'vidkryttia', 'po-suti'], default='poperednia')
+    ap.add_argument('--typ', choices=['poperednia', 'vidkryttia', 'po-suti', 'skarga'], default='poperednia')
     a = ap.parse_args()
     F = check(a.docx, a.vidkryttia, a.typ)
     if a.cmd == 'fix':

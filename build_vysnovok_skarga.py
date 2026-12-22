@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Збирає DOCX висновку на скаргу на рішення Дисциплінарної палати ВРП і файлу рекомендацій до розділу IV.
 
+Версія 1.3 (22.12.2026; реєстр пропозицій, № 311): нерозривних пробілів скрипт більше не ставить (рішення інспектора від
+21.10.2026: лише проти невдалого розриву рядка) — після збирання linebreak_nbsp.py; автор у властивостях — «В'ячеслав
+Плескач» з прямим апострофом, як в інших скриптах (з ’ його позначав помилкою vysnovok_lint.py); «[ПОТРЕБУЄ ДОЗАПОВНЕННЯ…]»
+виділяється жовтим, як і [[…]], зокрема в назві й усередині [[…]]; check рахує обидві позначки й називає рядок незакритої;
+без --date «місто Київ» лишається в рядку дати.
 Версія 1.2 (06.12.2026): шаблон DOCX розпаковується через bezpechne_rozpakuvannia.py (зовнішній аудит, № 22).
 Версія 1.1 (20.11.2026): дата без --date — з поточним роком. Автор у властивостях документа — «В'ячеслав Плескач».
 
@@ -23,24 +28,44 @@ abstractNumId=5 для маркованих переліків).
     P текст                                    -> наскрізно нумерований пункт (автонумерація Word)
     P                                          -> порожній нумерований пункт (розділ IV для інспектора)
     - текст                                    -> пункт переліку (маркер «–», нумерація переліку з 1 не потрібна)
-    [[текст]]                                  -> виділення жовтим жирним (звірити / дозаповнити)
-Апостроф ' -> ’, нерозривні пробіли після «№», «від» перед датою, між прізвищем та ініціалами — автоматично.
+    [[текст]]                                  -> виділення жовтим жирним (звірити / варіант); дужки в документ не йдуть
+    [ПОТРЕБУЄ ДОЗАПОВНЕННЯ: …]                 -> виділення жовтим, текст разом із дужками (та сама позначка, що в build_vysnovok.py)
+Апостроф ' -> ’ — автоматично. Нерозривні пробіли — окремо: linebreak_nbsp.py <файл>.docx <файл>.docx.
 """
 import os, re, shutil, sys, tempfile, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # під python3 -I тека скрипта не в sys.path
 import bezpechne_rozpakuvannia as br
 from xml.sax.saxutils import escape
 
-NB = ' '
-AUTHOR = 'В’ячеслав Плескач'
+VERSIIA = '1.3'
+AUTHOR = "В'ячеслав Плескач"
+# [[…]] (усередині може стояти й [ПОТРЕБУЄ ДОЗАПОВНЕННЯ: …], тоді в кінці «]]]») або сама [ПОТРЕБУЄ ДОЗАПОВНЕННЯ…]
+MARK = re.compile(r'\[\[(.*?)\]\](?!\])|(\[ПОТРЕБУЄ ДОЗАПОВНЕННЯ[^\]]*\])')
+
+
+def chytaty(p):
+    with open(p, encoding='utf8') as f:
+        return f.read()
+
+
+def pysaty(p, t):
+    with open(p, 'w', encoding='utf8') as f:
+        f.write(t)
 
 
 def typo(t):
-    t = t.replace("'", '’')
-    t = re.sub(r'№ ', '№' + NB, t)
-    t = re.sub(r'(?<![А-Яа-яІіЇїЄєҐґ])від (?=\d)', 'від' + NB, t)
-    t = re.sub(r'([А-ЯІЇЄҐ][а-яіїєґ’\-]+) ([А-ЯІЇЄҐ]\.[А-ЯІЇЄҐ]\.)', r'\1' + NB + r'\2', t)
-    return t
+    return t.replace("'", '’')
+
+
+def pieces(text):
+    """[(текст, вид)]: '' — звичайний, 'v' — [[…]] без дужок, 'g' — [ПОТРЕБУЄ ДОЗАПОВНЕННЯ…] разом із дужками."""
+    out, pos = [], 0
+    for m in MARK.finditer(text):
+        out.append((text[pos:m.start()], ''))
+        out.append((m.group(1), 'v') if m.group(1) is not None else (m.group(2), 'g'))
+        pos = m.end()
+    out.append((text[pos:], ''))
+    return [(t, k) for t, k in out if t]
 
 
 def rpr(pre='', post='', hl=False):
@@ -52,12 +77,9 @@ def rpr(pre='', post='', hl=False):
 
 def runs(text, pre='', post=''):
     out = []
-    for i, part in enumerate(re.split(r'\[\[(.*?)\]\]', typo(text))):
-        if not part:
-            continue
-        hl = (i % 2 == 1)
-        b = '<w:b/><w:bCs/>' if hl and '<w:b/>' not in pre else ''
-        out.append('<w:r>' + rpr(pre + b, post, hl) + '<w:t xml:space="preserve">' + escape(part) + '</w:t></w:r>')
+    for part, kind in pieces(typo(text)):
+        b = '<w:b/><w:bCs/>' if kind == 'v' and '<w:b/>' not in pre else ''
+        out.append('<w:r>' + rpr(pre + b, post, bool(kind)) + '<w:t xml:space="preserve">' + escape(part) + '</w:t></w:r>')
     return ''.join(out)
 
 
@@ -87,7 +109,7 @@ def para(text, kind, num_id=None):
 
 def parse(src):
     blocks = []
-    for n, line in enumerate(open(src, encoding='utf8').read().split('\n'), 1):
+    for n, line in enumerate(chytaty(src).split('\n'), 1):
         line = line.rstrip()
         if not line:
             continue
@@ -106,9 +128,12 @@ def parse(src):
 def check(src):
     blocks = parse(src)
     text = '\n'.join(t for _, t in blocks)
-    bad = text.count('[[') - text.count(']]')
-    print('блоків:', len(blocks), '| пунктів P:', sum(k == 'P' for k, _ in blocks),
-          '| виділень [[…]]:', len(re.findall(r'\[\[', text)), '| незакритих [[:', bad)
+    marks = [k for _, t in blocks for _, k in pieces(t) if k]
+    vidkr = [t for _, t in blocks if any(not k and re.search(r'\[\[|\]\]|\[ПОТРЕБУЄ ДОЗАПОВНЕННЯ', x) for x, k in pieces(t))]
+    print('блоків:', len(blocks), '| пунктів P:', sum(k == 'P' for k, _ in blocks), '| виділень [[…]]:', marks.count('v'),
+          '| [ПОТРЕБУЄ ДОЗАПОВНЕННЯ…]:', marks.count('g'), '| блоків з незакритою позначкою:', len(vidkr))
+    for t in vidkr[:10]:
+        print('  незакрита позначка: «%s»' % t[:90])
     first = [i for i, (k, _) in enumerate(blocks) if k == 'L']
     orphan = [i for i in first if i == 0 or blocks[i - 1][0] not in ('P', 'L')]
     if orphan:
@@ -116,7 +141,7 @@ def check(src):
     for ph in ('цього Висновку', 'суддя суддя', '  '):
         if ph in text:
             print('увага: трапляється «%s»' % ph)
-    return 0 if bad == 0 else 2
+    return 0 if not vidkr else 2
 
 
 def build(template, src, out, mode, date=None):
@@ -124,7 +149,7 @@ def build(template, src, out, mode, date=None):
     tmp = tempfile.mkdtemp()
     br.rozpakuvaty_zip(template, tmp, maks_obsiah=500 * br.MiB, maks_failiv=2000)   # шаблон DOCX — шляхи й ліміти перевіряються
     dp = os.path.join(tmp, 'word/document.xml')
-    doc = open(dp, encoding='utf8').read()
+    doc = chytaty(dp)
     head = doc[:doc.index('<w:body>') + len('<w:body>')]
     sect = doc[doc.index('<w:sectPr'):doc.index('</w:body>')]
     ps = re.findall(r'<w:p [^>]*>.*?</w:p>', doc[len(head):], re.S)[:10]
@@ -134,7 +159,12 @@ def build(template, src, out, mode, date=None):
         def retext(p, text):
             ppr = re.search(r'<w:pPr>.*?</w:pPr>', p, re.S).group(0)
             r = re.search(r'<w:r(?: [^>]*)?>(<w:rPr>.*?</w:rPr>)', p, re.S).group(1)
-            return '<w:p>' + ppr + '<w:r>' + r + '<w:t xml:space="preserve">' + escape(text) + '</w:t></w:r></w:p>'
+            hl = re.sub(r'<w:highlight [^>]*/>', '', r)
+            m = re.search(r'<w:(?:u|effect|bdr|shd|fitText|vertAlign|rtl|cs|em|lang)[ >/]', hl)   # місце highlight за схемою
+            k = m.start() if m else hl.rindex('</w:rPr>')
+            hl = hl[:k] + '<w:highlight w:val="yellow"/>' + hl[k:]
+            return '<w:p>' + ppr + ''.join('<w:r>' + (hl if v else r) + '<w:t xml:space="preserve">' + escape(x) + '</w:t></w:r>'
+                                           for x, v in pieces(text)) + '</w:p>'
         body += ps[0:6]
         d = ps[6]
         r = re.search(r'<w:r(?: [^>]*)?>(<w:rPr>.*?</w:rPr>)', d, re.S).group(1)
@@ -145,6 +175,8 @@ def build(template, src, out, mode, date=None):
         else:
             left = '«___» ____________ %d року' % __import__('datetime').date.today().year
         tabs = ''.join(re.findall(r'<w:tab/>', d)) or '<w:tab/>'
+        if not date:                       # порожня дата довша: з усіма табуляціями «Київ» переходив на новий рядок
+            tabs = tabs[len('<w:tab/>'):] or tabs
         body.append('<w:p>' + ppr + '<w:r>' + r + '<w:t xml:space="preserve">' + escape(left) + '</w:t></w:r>'
                     + '<w:r>' + r + tabs + '<w:t>місто Київ</w:t></w:r></w:p>')
         body += [ps[7], ps[8]]
@@ -176,21 +208,21 @@ def build(template, src, out, mode, date=None):
     body.append('<w:p>' + sppr + '<w:r>' + sig + '<w:t>Вищої ради правосуддя</w:t></w:r>'
                 + ('<w:r>' + sig + '<w:tab/></w:r>') * 4 + '<w:r>' + sig + '<w:tab/><w:t>В’ячеслав ПЛЕСКАЧ</w:t></w:r></w:p>')
 
-    open(dp, 'w', encoding='utf8').write(head + ''.join(body) + sect + '</w:body></w:document>')
+    pysaty(dp, head + ''.join(body) + sect + '</w:body></w:document>')
     np_ = os.path.join(tmp, 'word/numbering.xml')
-    nx = open(np_, encoding='utf8').read().replace('</w:numbering>', ''.join(new_nums) + '</w:numbering>')
-    open(np_, 'w', encoding='utf8').write(nx)
+    nx = chytaty(np_).replace('</w:numbering>', ''.join(new_nums) + '</w:numbering>')
+    pysaty(np_, nx)
     fp = os.path.join(tmp, 'word/footnotes.xml')
     if os.path.exists(fp):
-        fn = open(fp, encoding='utf8').read()
+        fn = chytaty(fp)
         fn = re.sub(r'<w:footnote (?![^>]*w:type=)[^>]*>.*?</w:footnote>', '', fn, flags=re.S)
-        open(fp, 'w', encoding='utf8').write(fn)
+        pysaty(fp, fn)
     cp = os.path.join(tmp, 'docProps/core.xml')
     if os.path.exists(cp):
-        c = open(cp, encoding='utf8').read()
+        c = chytaty(cp)
         c = re.sub(r'(<dc:creator>)[^<]*(</dc:creator>)', r'\g<1>' + AUTHOR + r'\2', c)
         c = re.sub(r'(<cp:lastModifiedBy>)[^<]*(</cp:lastModifiedBy>)', r'\g<1>' + AUTHOR + r'\2', c)
-        open(cp, 'w', encoding='utf8').write(c)
+        pysaty(cp, c)
     if os.path.exists(out):
         os.remove(out)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
