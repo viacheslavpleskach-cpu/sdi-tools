@@ -26,6 +26,10 @@ class Sait:
         self.d = os.path.join(tmp, "klon")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.remote], check=True)
         subprocess.run(["git", "clone", "-q", self.remote, self.d], check=True, capture_output=True)
+        # автор — у самому клоні, як у кроці С1 завдання: push_khab робить pull --rebase без -c user.*, а на сервері GitHub
+        # загальних налаштувань git немає («Committer identity unknown»)
+        for i in (1, 3):
+            subprocess.run(["git", "-C", self.d, "config", *AVTOR[i].split("=", 1)], check=True)
         git(self.d, "checkout", "-q", "-b", "main")
         self.ua = ua if ua is not None else [{"id": i, "o": "ВРП", "n": i, "d": "2020-01-01"} for i in "AB"]
         self.vp = vp if vp is not None else [{"i": "X"}, {"i": "Y"}]
