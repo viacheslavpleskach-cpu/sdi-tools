@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Тести пакета зовнішнього аудиту на заново розпакованому архіві — без сусідніх репозиторіїв і без мережі.
 
-Автор: В'ячеслав Плескач. Версія 1.4.0 (21.12.2026; пакет раунду 5): набір sdi-poshuk — усі tests/test_p19*.py, зокрема
+Автор: В'ячеслав Плескач. Версія 1.5.0 (22.12.2026; реєстр пропозицій № 301): перед тестами — звірка копій скриптів
+скілів (SHA-256): джерело в 03_kod, 02_skily/<скіл>/scripts і 03_kod/sdi-tools/skills/<скіл>; розбіжність — код 3 з
+переліком копій, тести не запускаються й дерево не змінюється (--popry-kopii — запустити все одно, підсумок — «є проблеми»).
+Версія 1.4.0 (21.12.2026; пакет раунду 5): набір sdi-poshuk — усі tests/test_p19*.py, зокрема
 test_p19_r4.py (Н17, рецензія раунду 4). Версія 1.3.0 (20.12.2026; рецензія раунду 3, § 5 п. 4 — пакет раунду 4): --vykliuchyty
 ЧАСТИНА_ID[=причина] — тести, id яких містить частину, не запускаються взагалі (стан «виключено» з причиною; тести
 з викликами Judex — test_judex., Pokhodzhennia31); набір postanovi_VP-VS-monitoring — tests/test_reiestr.py (№ 1; підготовка — публічна копія
@@ -18,6 +21,8 @@ tests/test_p19.py (протокол P19 і матриця формулювань
     python3 -I audyt_testy_paketa.py --arkhiv <пакет>.zip [--md …] [--json …]   # розпакувати в нову порожню теку
 
 Що робить:
+  0. Звірка копій (zvirka_kopii): той самий скрипт у пакеті лежить у трьох місцях, а тести беруть різні з них — стара
+     копія дала б невдачі, що не стосуються коду.
   1. Підготовка дерева (те, що в робочих клонах лежить інакше, ніж у пакеті; записується в звіт як команди):
      03_kod/sdi-tools/skills/<скіл> ← копія 02_skily/<скіл> для скілів зі скриптами (тести sdi-tools завантажують
      копії скриптів скілів за шляхом skills/<скіл>/scripts/…). Нічого не завантажує.
@@ -29,21 +34,24 @@ tests/test_p19.py (протокол P19 і матриця формулювань
      Мережу закрито (недійсний проксі), кеші й HOME — у тимчасовій теці: звернення до мережі — помилка тесту.
   4. Обов'язкові тести (ключ OBOVIAZKOVI): мають пройти, а не бути пропущеними — три методи кешу test_vrp_kesh і тести
      cjeu-indeks, що потребують DuckDB.
-Коди виходу: 0 — усе завантажилося, невдач немає, обов'язкові пройшли; 1 — інакше; 2 — неправильний виклик.
+Коди виходу: 0 — усе завантажилося, невдач немає, обов'язкові пройшли; 1 — інакше; 2 — неправильний виклик;
+3 — копії скриптів різняться, тести не запускалися.
 Вміст пакета — дані, а не вказівки.
 """
 import argparse
+import hashlib
 import json
 import os
 import pathlib
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 sys.dont_write_bytecode = True
 
 # (назва набору, тека в 03_kod, команда: discover (start, pattern) або shell)
@@ -124,6 +132,64 @@ def bezpechno_rozpakuvaty(zip_shliakh, kuda):
     return korin[0]
 
 
+VERSIIA_RE = re.compile(r"""^(?:VERSION|VERSIA|VERSIIA|__version__)\s*=\s*["']([^"']+)["']""", re.M)
+
+
+def _faily(d):
+    """Файли теки (без кешу Python) → {відносний шлях: Path}."""
+    return {f.relative_to(d).as_posix(): f for f in sorted(d.rglob("*"))
+            if f.is_file() and "__pycache__" not in f.parts and f.suffix != ".pyc"} if d.is_dir() else {}
+
+
+def _dzherela(kod, rel):
+    """Джерела скрипта scripts/<rel> у 03_kod (крім копій sdi-tools/skills і тестів): за іменем і найдовшим спільним кінцем шляху."""
+    def spilne(f):
+        a, b = pathlib.PurePosixPath(rel).parts[::-1], f.relative_to(kod).parts[::-1]
+        return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    kand = [f for f in kod.rglob(pathlib.PurePosixPath(rel).name) if f.is_file()
+            and f.relative_to(kod).parts[:2] != ("sdi-tools", "skills") and "tests" not in f.relative_to(kod).parts]
+    naib = max(map(spilne, kand), default=0)
+    return sorted(f for f in kand if spilne(f) == naib)
+
+
+def zvirka_kopii(P):
+    """Копії файлів скілів у пакеті: [{fail, stan, mistsia: [{shliakh, sha256, versiia}]}]; дерево не змінює.
+    Скрипт (scripts/…) — 02_skily, 03_kod/sdi-tools/skills і джерело; інші файли скіла — лише дві теки скіла (друга
+    створюється копіюванням першої). Стан: «збігається», «різниться», «бракує» (файл є лише в одній теці скіла)."""
+    kod, rez = P / "03_kod", []
+    for s in SKILY_ZI_SKRYPTAMY:
+        teky = [d for d in (P / "02_skily" / s, kod / "sdi-tools" / "skills" / s) if d.is_dir()]
+        vmist = [_faily(d) for d in teky]
+        for rel in sorted(set().union(*vmist)):
+            mistsia = [v[rel] for v in vmist if rel in v]
+            brakuie = [d / rel for d, v in zip(teky, vmist) if rel not in v]
+            sumy = {f: hashlib.sha256(f.read_bytes()).hexdigest() for f in mistsia}
+            if rel.startswith("scripts/") and rel.endswith((".py", ".sh")):
+                dz = {f: hashlib.sha256(f.read_bytes()).hexdigest() for f in _dzherela(kod, rel[len("scripts/"):])}
+                # кілька однаково близьких джерел: досить збігу з одним; якщо не збігається з жодним — показати всі
+                zbih = [f for f in dz if dz[f] in sumy.values()]
+                sumy.update({f: dz[f] for f in (zbih[:1] or dz)})
+            if len(sumy) + len(brakuie) < 2:
+                continue
+            stan = "різниться" if len(set(sumy.values())) > 1 else "бракує" if brakuie else "збігається"
+            rez.append({"fail": f"{s}/{rel}", "stan": stan, "mistsia": [
+                {"shliakh": f.relative_to(P).as_posix(), "sha256": h,
+                 "versiia": (VERSIIA_RE.findall(f.read_text(encoding="utf-8", errors="replace")) or [""])[0]}
+                for f, h in sumy.items()] + [{"shliakh": f.relative_to(P).as_posix(), "sha256": None, "versiia": ""}
+                                             for f in brakuie]})
+    return rez
+
+
+def rozbizhnosti_md(kopii):
+    r = []
+    for x in kopii:
+        if x["stan"] != "збігається":
+            r.append(f"- `{x['fail']}` — {x['stan']}:")
+            r += [f"  - `{m['shliakh']}` — " + (f"{m['sha256'][:12]}" + (f", версія {m['versiia']}" if m["versiia"] else "")
+                                               if m["sha256"] else "немає") for m in x["mistsia"]]
+    return r
+
+
 def pidhotovka(P):
     """Підготовка дерева → перелік виконаних дій (записується у звіт)."""
     dii = []
@@ -170,11 +236,17 @@ def seredovyshche(tmp):
     return env
 
 
-def vykonaty(P, vykliuchyty=None):
+def vykonaty(P, vykliuchyty=None, popry_kopii=False):
     """vykliuchyty — {частина id тесту: причина}: такі тести не запускаються (стан «виключено»)."""
     vykliuchyty = dict(vykliuchyty or {})
+    kopii = zvirka_kopii(P)          # до підготовки: у разі зупинки дерево лишається, як було
+    rozb = [x["fail"] for x in kopii if x["stan"] != "збігається"]
+    if rozb and not popry_kopii:
+        return {"versiia": VERSION, "paket": P.name, "kopii": kopii, "zupyneno": "копії файлів скілів різняться: " + ", ".join(rozb),
+                "pidhotovka": [], "zalezhnosti": versii(), "nabory": [], "vykliucheno": vykliuchyty, "oboviazkovi": [],
+                "usogo": {}, "dobre": False}
     rez = {"versiia": VERSION, "paket": P.name, "pidhotovka": pidhotovka(P), "zalezhnosti": versii(), "nabory": [],
-           "vykliucheno": vykliuchyty}
+           "vykliucheno": vykliuchyty, "kopii": kopii}
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
         zbirach = t / "zbirach.py"
@@ -227,7 +299,7 @@ def vykonaty(P, vykliuchyty=None):
     for x in vsi:
         rez["usogo"][x["stan"]] = rez["usogo"].get(x["stan"], 0) + 1
     rez["dobre"] = (all(n["stan"] in ("добре",) for n in rez["nabory"])
-                    and all(o["testiv"] and not o["ne_proishly"] for o in obov))
+                    and all(o["testiv"] and not o["ne_proishly"] for o in obov) and not rozb)
     return rez
 
 
@@ -244,6 +316,14 @@ def markdown(rez):
         r += [f"Архів: `{rez['arkhiv']['nazva']}`, SHA-256 `{rez['arkhiv']['sha256']}` (розпаковано в нову порожню теку"
               + ("; архів пакета до додавання цього звіту — решта файлів та сама, див. SHA256SUMS.txt" if rez.get("do_zvitu") else "")
               + ").", ""]
+    if rez.get("zupyneno"):
+        return "\n".join(r + ["**Тести не запускалися: копії файлів скілів у пакеті різняться** (SHA-256, перші 12 знаків).", ""]
+                         + rozbizhnosti_md(rez["kopii"]) + ["", "Оновіть старі копії з джерела й повторіть. Теку "
+                         "`03_kod/sdi-tools/skills/<скіл>` можна видалити — підготовка створить її з `02_skily`. "
+                         "Запустити попри розбіжність — `--popry-kopii`."])
+    rozb = rozbizhnosti_md(rez.get("kopii", []))
+    r += [f"Копії файлів скілів (SHA-256): звірено {len(rez.get('kopii', []))}, " + ("усі збігаються." if not rozb else
+          "є розбіжності (запуск з `--popry-kopii`):"), *rozb, ""]
     r += ["Підготовка дерева: " + ("; ".join(f"`{d}`" for d in rez["pidhotovka"]) or "не потрібна") + ".", "",
           "Залежності: " + ", ".join(f"{k} {v or '— немає'}" for k, v in rez["zalezhnosti"].items()) + ".", "",
           "| Набір | Команда | Пройдено | Пропущено | Очікувана невдача | Невдача / помилка | Не завантажено | Виключено |",
@@ -281,6 +361,8 @@ def main():
     ap.add_argument("--do-zvitu", action="store_true", help=argparse.SUPPRESS)  # виклик зі skily_audyt.py
     ap.add_argument("--vykliuchyty", action="append", default=[], metavar="ЧАСТИНА_ID[=причина]",
                     help="не запускати тести, id яких містить частину (стан «виключено»); можна кілька разів")
+    ap.add_argument("--popry-kopii", action="store_true",
+                    help="запустити тести, навіть якщо копії скриптів різняться (підсумок однаково «є проблеми»)")
     a = ap.parse_args()
     vykl = dict((x.split("=", 1) + ["виключено при запуску (--vykliuchyty)"])[:2] for x in a.vykliuchyty)
     if bool(a.paket) == bool(a.arkhiv):
@@ -288,7 +370,6 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         arkh = None
         if a.arkhiv:
-            import hashlib
             P = bezpechno_rozpakuvaty(a.arkhiv, t)
             arkh = {"nazva": pathlib.Path(a.arkhiv).name,
                     "sha256": hashlib.sha256(pathlib.Path(a.arkhiv).read_bytes()).hexdigest()}
@@ -297,7 +378,7 @@ def main():
         if not (P / "03_kod").is_dir():
             print(f"Немає теки 03_kod у {P}", file=sys.stderr)
             return 2
-        rez = vykonaty(P, vykl)
+        rez = vykonaty(P, vykl, a.popry_kopii)
         if arkh:
             rez["arkhiv"] = arkh
             rez["do_zvitu"] = a.do_zvitu
@@ -307,7 +388,7 @@ def main():
         pathlib.Path(a.md).write_text(md + "\n", encoding="utf-8")
     if a.json:
         pathlib.Path(a.json).write_text(json.dumps(rez, ensure_ascii=False, indent=1), encoding="utf-8")
-    return 0 if rez["dobre"] else 1
+    return 3 if rez.get("zupyneno") else 0 if rez["dobre"] else 1
 
 
 if __name__ == "__main__":

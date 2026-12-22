@@ -41,6 +41,7 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 звіряється з ним точно (pereviryty_zip: зайвий, відсутній, повторний чи змінений файл, небезпечне ім'я — пакет не
 створено, код 2); у протоколі передачі — SHA-256 маніфесту. Звіт знеособлення без обіцянки повного знеособлення
 («потрібна ручна перевірка»; патч аудитора).
+1.13.1 (22.12.2026; № 301): зупинка тестів пакета через різні копії скриптів — у переліку «чого бракує».
 1.13.0 (22.12.2026; аудит практики, «Можливості покращення» пакета раунду 5): коміт кожного репозиторію — у протоколі
 передачі й у переліку версій завдання з позначкою, якщо його немає в origin/main або файли змінено без коміту (пакет
 раунду 5 називав 4697f3b, а після перенесення поверх main цей коміт дістав інший номер).
@@ -118,7 +119,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.13.0"
+VERSIIA = "1.13.1"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -617,6 +618,8 @@ def testy_paketa(skrypt, arkhiv_zip, K, nenul, vykliuchyty=None):
         nenul.append(f"тести пакета: код {r.returncode} — {(r.stderr or r.stdout).strip()[-200:]}")
         return f"- тести не виконано (код {r.returncode})"
     d = json.loads(jf.read_text(encoding="utf-8"))
+    if d.get("zupyneno"):
+        nenul.append(f"тести пакета не запускалися: {d['zupyneno']}")
     for n in d["nabory"]:
         if n.get("stan") not in ("добре",):
             nenul.append(f"тести пакета, {n['nabir']}: {n.get('stan')} {n.get('lichba', '')}")

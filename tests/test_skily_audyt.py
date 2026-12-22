@@ -212,6 +212,121 @@ class TestTestyPaketa(unittest.TestCase):
         self.assertEqual(kod, 1)        # обов'язкових тестів cjeu-indeks (DuckDB) у штучному пакеті немає
 
 
+class TestZvirkaKopiiPaketa(unittest.TestCase):
+    """audyt_testy_paketa.py 1.5.0 (реєстр пропозицій № 301): 22.12.2026 одна з трьох копій hudoc.py у пакеті лишилася
+    старою — 9 невдач тестів, хоча код правильний. Розбіжність копій називається до тестів, а не виглядає як вада коду."""
+    MISTSIA = ("02_skily/praktyka-espl/scripts/hudoc.py", "03_kod/sdi-tools/skills/praktyka-espl/scripts/hudoc.py",
+               "03_kod/espl-hudoc/hudoc.py")
+
+    def setUp(self):
+        import audyt_testy_paketa as A
+        self.A = A
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.P = pathlib.Path(t.name, "pak")
+        self.slid = pathlib.Path(t.name, "vykonano.txt")
+        for f in self.MISTSIA:
+            self.pysaty(f, 'VERSIA = "2.0"\n')
+        for f in ("02_skily/praktyka-espl/SKILL.md", "03_kod/sdi-tools/skills/praktyka-espl/SKILL.md"):
+            self.pysaty(f, "# скіл\n")
+        self.pysaty("03_kod/espl-hudoc/tests/hudoc.py", "# однойменний файл тестів — не джерело\n")
+        self.pysaty("03_kod/cjeu-cellar/tests/test_a.py",
+                    "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n"
+                    f"        open({str(self.slid)!r}, 'a').write('x')\n")
+        for n, v in (("NABORY", [("cjeu-cellar", "cjeu-cellar", ("discover", "tests", "test_*.py"))]), ("OBOVIAZKOVI", {})):
+            p = patch.object(A, n, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def pysaty(self, f, t):
+        (self.P / f).parent.mkdir(parents=True, exist_ok=True)
+        (self.P / f).write_text(t, encoding="utf-8")
+
+    def derevo(self):
+        return {f.relative_to(self.P).as_posix(): f.read_bytes() for f in self.P.rglob("*") if f.is_file()}
+
+    def test_zbihaiutsia(self):
+        rez = self.A.vykonaty(self.P)
+        self.assertEqual([(x["fail"], x["stan"], len(x["mistsia"])) for x in rez["kopii"]],
+                         [("praktyka-espl/SKILL.md", "збігається", 2), ("praktyka-espl/scripts/hudoc.py", "збігається", 3)])
+        self.assertTrue(rez["dobre"])
+        self.assertTrue(self.slid.exists())
+        self.assertIn("звірено 2, усі збігаються", self.A.markdown(rez))
+
+    def test_stara_kopiia_u_kozhnomu_mistsi(self):
+        for f in self.MISTSIA:
+            with self.subTest(f=f):
+                self.pysaty(f, 'VERSIA = "1.0"\n')
+                do = self.derevo()
+                rez = self.A.vykonaty(self.P)
+                self.assertIn("praktyka-espl/scripts/hudoc.py", rez["zupyneno"])
+                self.assertFalse(rez["dobre"])
+                self.assertEqual(rez["nabory"], [])
+                self.assertFalse(self.slid.exists(), "тести запущено попри розбіжність")
+                self.assertEqual(self.derevo(), do, "дерево змінено до зупинки")
+                md = self.A.markdown(rez)
+                for m in self.MISTSIA:
+                    self.assertIn(m, md)
+                self.assertEqual((md.count("версія 1.0"), md.count("версія 2.0")), (1, 2))
+                self.pysaty(f, 'VERSIA = "2.0"\n')
+
+    def test_inshyi_fail_skila_i_vidsutnii(self):
+        skil = "03_kod/sdi-tools/skills/praktyka-espl/"
+        self.pysaty(skil + "SKILL.md", "# старий\n")
+        self.assertIn("praktyka-espl/SKILL.md", self.A.vykonaty(self.P)["zupyneno"])
+        (self.P / skil / "SKILL.md").unlink()
+        rez = self.A.vykonaty(self.P)
+        self.assertEqual([x["stan"] for x in rez["kopii"]], ["бракує", "збігається"])
+        self.assertIn(f"`{skil}SKILL.md` — немає", self.A.markdown(rez))
+
+    def test_kesh_python_i_dzherela(self):
+        """Кеш Python — не розбіжність; з кількох однаково близьких однойменних файлів досить збігу з одним; скрипт лише
+        в скілі (без джерела й другої теки) — не розбіжність, без другої теки скрипт звіряється з джерелом."""
+        import shutil
+        self.pysaty("03_kod/sdi-tools/skills/praktyka-espl/scripts/__pycache__/hudoc.pyc", "x")
+        self.pysaty("03_kod/inshe/hudoc.py", "# інший однойменний скрипт\n")
+        self.assertNotIn("zupyneno", self.A.vykonaty(self.P))
+        shutil.rmtree(self.P / "03_kod/sdi-tools")
+        self.pysaty("02_skily/praktyka-espl/scripts/lyshe_skil.py", "x = 1\n")
+        self.assertEqual([(x["fail"], x["stan"]) for x in self.A.zvirka_kopii(self.P)],
+                         [("praktyka-espl/scripts/hudoc.py", "збігається")])
+        self.pysaty(self.MISTSIA[0], "# старий\n")
+        self.assertEqual([x["stan"] for x in self.A.zvirka_kopii(self.P)], ["різниться"])
+        # однойменний файл тестів, що збігся зі старою копією, не приховує розбіжності з джерелом
+        self.pysaty("03_kod/espl-hudoc/tests/hudoc.py", "# старий\n")
+        do = self.derevo()
+        self.assertIn("hudoc.py", self.A.vykonaty(self.P)["zupyneno"])
+        self.assertEqual(self.derevo(), do, "теку скіла створено до зупинки")
+
+    def test_popry_kopii(self):
+        self.pysaty(self.MISTSIA[1], 'VERSIA = "1.0"\n')
+        rez = self.A.vykonaty(self.P, popry_kopii=True)
+        self.assertTrue(self.slid.exists())
+        self.assertEqual(rez["usogo"], {"пройдено": 1})
+        self.assertFalse(rez["dobre"])
+        self.assertIn("є розбіжності", self.A.markdown(rez))
+
+    def test_kod_i_zbirach_paketa(self):
+        """Командний рядок: код 3, JSON замість звіту попереднього запуску; skily_audyt.py називає причину в «чого бракує»."""
+        import shutil
+        self.pysaty(self.MISTSIA[1], 'VERSIA = "1.0"\n')
+        zp = shutil.make_archive(str(self.P.parent / "p"), "zip", self.P.parent, "pak")
+        K = self.P.parent / "K"
+        K.mkdir()
+        (K / "testy_paketa.json").write_text('{"dobre": true}', encoding="utf-8")
+        nenul = []
+        with patch("builtins.print"):
+            md = S.testy_paketa(pathlib.Path(KORIN, "audyt_testy_paketa.py"), zp, K, nenul)
+        self.assertEqual(len(nenul), 1)
+        self.assertIn("не запускалися", nenul[0])
+        self.assertIn("praktyka-espl/scripts/hudoc.py", nenul[0])
+        self.assertIn(self.MISTSIA[1], md)
+        self.assertFalse(json.loads((K / "testy_paketa.json").read_text(encoding="utf-8"))["dobre"])
+        r = __import__("subprocess").run([sys.executable, "-I", os.path.join(KORIN, "audyt_testy_paketa.py"), "--arkhiv", zp],
+                                         capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 3, r.stderr)
+
+
 class TestZapusky(unittest.TestCase):
     def test_pidstavyty(self):
         self.assertEqual(S.pidstavyty("{T}/datagov.py", {"T": "/x"}), "/x/datagov.py")
