@@ -2018,6 +2018,34 @@ class AudytRaund4(_R4):
                             [("5. Таким чином, справа № 990", False), ("SCGC", True), ("/7/24 і далі", False)]], "SCGC")
         self.assertIn("п. 5: Таким чином, справа № 990◊SCGC/7/24", t)
 
+    def test_N23_prodovzhennia_neodnoznachnoho_nomera(self):
+        """Рецензія раунду 5, Н23 (reg5.py, test_23_follow): номер пункту неоднозначний — застереження мають усі абзаци його
+        продовження, навіть коли знайдено лише такий абзац; новий пункт чи заголовок ознаку знімає."""
+        import contextlib, io
+        from unittest.mock import patch
+        m = zavantazhyty("praktyka_poshuk_r5", "praktyka_poshuk.py")
+        (self.t / "r.csv").write_text("id,title,date,case,result,edrsr\nabc,a.docx,01.01.2024,1/2,x,123\n")
+
+        def vyvid(tekst, vyraz, *dod):
+            (self.t / "abc.vpvs3.txt").write_text(tekst, encoding="utf-8")
+            with patch.object(m, "CACHE", str(self.t)), patch.object(m.subprocess, "run", side_effect=AssertionError), \
+                    contextlib.redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(m.main([vyraz, "--vpvs", "--reg-vpvs", str(self.t / "r.csv"), *dod])["zi_zbihamy"], 1)
+            return o.getvalue()
+        zaster = "п. — (продовження, неоднозначний номер, звірте DOCX): "
+        t = ("9. Справа 10.\n\nДо межі.\n\n1" + m.JOIN + "0. Вступ.\n\nПерше речення.\n\nДру" + m.JOIN + "ге речення.\n\n"
+             "11. Вис" + m.JOIN + "новок.\n\nДалі.")
+        self.assertIn("п. 9 (продовження): До межі.", vyvid(t, "До межі"))
+        self.assertIn(zaster + "Перше речення.", vyvid(t, "Перше"))
+        self.assertIn(zaster + "Дру◊ге речення.", vyvid(t, "Друге"))
+        self.assertIn("п. 11 (продовження): Далі.", vyvid(t, "Далі"))
+        for vyraz in ("До межі", "Далі"):
+            o = vyvid(t, vyraz, "--context", "9")
+            self.assertNotIn("п. 10", o)
+            self.assertEqual(o.count(zaster), 2)
+        o = vyvid("9. А.\n\n1" + m.JOIN + "0. Вступ.\n\nПозиція Великої Палати\n\nПісля заголовка.", "Після")
+        self.assertIn("п. — (номер не розпізнано): Після заголовка.", o)
+
     def test_variants_povnota(self):
         """Мутаційна перевірка: друге значення variants() — «перебір неповний»: лише понад 6 меж або коли розмітка не
         відповідає абзацу; понад 6 меж пробуються два крайні написання."""

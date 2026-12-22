@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.6.0 (21.12.2026; рецензія раунду 4 аудиту практики, Н2 і Н20 — пошукова частина): межа run
+Автор: В'ячеслав Плескач. Версія 1.6.1 (22.12.2026; рецензія раунду 5 аудиту практики, Н23 — патч аудитора): якщо номер пункту
+неоднозначний, застереження мають і всі абзаци його продовження (раніше «п. 10 (продовження)» друкувався без нього, коли
+знайдено лише такий абзац). Версія 1.6.0 (21.12.2026; рецензія раунду 4 аудиту практики, Н2 і Н20 — пошукова частина): межа run
 іншого формату між літерами чи цифрами, яку convert() вирішує за словником документа, зберігається в кеші .vpvs3.txt
 (службові U+0001 — склеєно, U+0002 — пробіл; .vpvs2.txt більше не читається — перше звернення завантажує DOCX знову);
 text_of повертає чистий текст (той самий, що й раніше, — еталон 168 DOCX не змінюється), а пошук в абзаці з такими
@@ -560,7 +562,15 @@ def main(argv=None):
         ps = paragraphs_vpvs(tekst) if r.get('_vpvs') else paragraphs(tekst)
         found = []
         boundaries = r.get('_mezhi', {}) if r.get('_vpvs') else {}
-        for i, (_, p) in enumerate(ps):
+        uncertain_follow = set()
+        uncertain = False
+        for i, (number, p) in enumerate(ps):
+            # Визначаємо походження номера ще до відбору збігів і контексту.
+            if 'продовження' in number:
+                if uncertain:
+                    uncertain_follow.add(i)
+            else:
+                uncertain = bool(number and i in boundaries and poznachyty(boundaries[i], p)[1])
             hit, limited = variants(rx, p, boundaries.get(i))
             if limited:
                 incomplete += 1
@@ -578,6 +588,8 @@ def main(argv=None):
                 print(f"  [розділ: «{rz[:120]}»]")
             for j in range(max(0, i - a.context), min(len(ps), i + a.context + 1)):
                 n, p = ps[j]
+                if j in uncertain_follow:
+                    n = '— (продовження, неоднозначний номер, звірте DOCX)'
                 if j in boundaries:
                     print(f'  [абзац {j+1} · ◊ позначає неоднозначну межу. Лише кандидат, звірте DOCX перед цитуванням]')
                     if n and 'продовження' not in n:
