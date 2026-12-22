@@ -10,6 +10,7 @@
 import ast
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,8 +25,8 @@ class Sklad(unittest.TestCase):
         with open(M.SKLAD, encoding="utf-8") as f:
             self.s = json.load(f)
 
-    def test_32_znakhidky(self):          # з 21.12.2026 — № 1–66, з 22.12.2026 — № 1–73
-        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 74)])
+    def test_32_znakhidky(self):          # з 21.12.2026 — № 1–66, з 22.12.2026 — № 1–83
+        self.assertEqual(sorted(self.s["znakhidky"], key=int), [str(i) for i in range(1, 84)])
         self.assertEqual(self.s["znakhidky"]["60"]["baza"], "r4integrated")
         self.assertEqual(self.s["znakhidky"]["61"]["baza"], "r4kontrol")
         for n in range(62, 65):
@@ -203,6 +204,21 @@ class Raund4Matrytsia(Onovyty):
         self.assertEqual(M.vidpovidni_do(do, "tests/test_x.py:A", pislia),
                          {"test_x.A.test_1": "error", "test_x.A.test_2": "error"})
         self.assertEqual(M.vidpovidni_do(do, "tests/test_y.py:B", {"test_y.B.test_1": "ok"}), {"test_y.B.test_1": "ok"})
+
+    def test_83_subtest_i_setup(self):
+        """Невдача в subTest — невдача тесту; помилка setUpClass — помилка всіх тестів класу."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "tests"))
+            with open(os.path.join(d, "tests", "test_z.py"), "w", encoding="utf-8") as f:
+                f.write("import unittest\nclass A(unittest.TestCase):\n"
+                        "    def test_1(self):\n        for i in (1, 2):\n            with self.subTest(i):\n                self.assertEqual(i, 1)\n"
+                        "    def test_2(self):\n        with self.subTest('x'):\n            raise KeyError\n    def test_3(self):\n        pass\n"
+                        "    def test_4(self):\n        self.skipTest('ні')\n"
+                        "class B(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        raise KeyError\n    def test_1(self):\n        pass\n")
+            subprocess.run([sys.executable, "-c", M.RUNNER, "test_z.py", os.path.join(d, "r.json")], cwd=d, check=True)
+            with open(os.path.join(d, "r.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"test_z.A.test_1": "fail", "test_z.A.test_2": "error", "test_z.A.test_3": "ok", "test_z.A.test_4": "skip",
+                                                "test_z.B.test_1": "error"})
 
 
 if __name__ == "__main__":

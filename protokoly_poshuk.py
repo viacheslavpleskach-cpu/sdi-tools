@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
-Автор: В'ячеслав Плескач. Версія 2.6.0 (21.12.2026): --judge порівнює ОСОБУ, а не рядок: будь-який запис ПІБ («Вовк С. В.»,
+Автор: В'ячеслав Плескач. Версія 2.7.0 (22.12.2026; аудит ЄДРСР, № 79): протокол — це суд + doc_dbid + doc_id (кілька судів
+мають спільну базу з однаковими номерами документів); роки покажчика, зібрані до protokoly_indeks.py 1.7, — у межах перевірки.
+--case-file — номери справ із файла. Версія 2.6.0 (21.12.2026): --judge порівнює ОСОБУ, а не рядок: будь-який запис ПІБ («Вовк С. В.»,
 «Вовк Сергій Володимирович», «Сергій Володимирович Вовк») дає той самий результат (раніше «Вовк С. В.» давало 0 без
 попередження), і лише за reporting_judge — суддею, якого визначив САМЕ ЦЕЙ протокол; рівень збігу — колонка judge_zbig.
 Протоколи, де суддю названо доповідачем лише в складі на час публікації (judges_field; протокол обрав іншого чи нікого), —
@@ -85,7 +87,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.6.0'
+VERSIIA = '2.7.0'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -688,11 +690,11 @@ def poshuk_indeks(a):
                 source = f"read_parquet('{esc(path)}')"
                 if con.execute(f"SELECT count(*) FROM {source}").fetchone()[0] != int(count):
                     sys.exit(f'Не підтверджено кількість конфліктів протоколів за {y}')
-                con.execute(f"CREATE TEMP TABLE conflicts_{y} AS SELECT doc_dbid, doc_id, "
+                con.execute(f"CREATE TEMP TABLE conflicts_{y} AS SELECT court_code, doc_dbid, doc_id, "
                             f"greatest(day_file, day_file_ranishe) AS latest FROM {source}")
                 dzherelo = (f"(SELECT p.* FROM {dzherelo} p ANTI JOIN conflicts_{y} c "
-                            f"ON p.doc_dbid=c.doc_dbid AND p.doc_id=c.doc_id AND p.day_file<c.latest)")
-            dzherelo = (f"(SELECT * FROM {dzherelo} QUALIFY row_number() OVER (PARTITION BY doc_dbid, doc_id "
+                            f"ON p.court_code IS NOT DISTINCT FROM c.court_code AND p.doc_dbid=c.doc_dbid AND p.doc_id=c.doc_id AND p.day_file<c.latest)")
+            dzherelo = (f"(SELECT * FROM {dzherelo} QUALIFY row_number() OVER (PARTITION BY court_code, doc_dbid, doc_id "
                         f"ORDER BY day_file DESC) = 1)")
         res = con.execute(f"SELECT *, {dx} AS date_any FROM {dzherelo}"
                           + (' WHERE ' + ' AND '.join(w).replace(dexpr, dx) if w else '')
@@ -704,6 +706,12 @@ def poshuk_indeks(a):
         MEZHI.uvaga(f'{bez_daty} протоколів без жодної дати (розподілу, внесення, створення документа) — у виводі дата порожня')
     # 2.3.0 (№ 23): конфлікти версій одного протоколу (той самий doc_dbid і doc_id у різні дні публікації з різним
     # вмістом) — порахувано лише для років, зібраних protokoly_indeks.py 1.5+; старі роки — «не перевірено»
+    # 2.7.0 (№ 79): роки, зібрані за ключем без суду, — протоколи судів зі спільною базою могли бути відкинуті як повтори
+    bez_sudu = [str(y) for y in roky if not meta['roky'][str(y)].get('kliuch_protokolu')]
+    if bez_sudu:
+        MEZHI.ne(f'роки {", ".join(bez_sudu)} зібрано до protokoly_indeks.py 1.7: протокол суду, що має спільний doc_dbid з іншим '
+                 f'судом, міг бути відкинутий як повтор (≈0,03 % протоколів, окремі суди) — відсутність протоколу у справі '
+                 f'звіряти з protokoly_portal.py')
     ne_perev = [str(y) for y in roky if 'konflikty_versii' not in meta['roky'][str(y)]]
     if ne_perev:
         MEZHI.ne(f'конфлікти версій протоколів (повторна публікація з іншим вмістом) у роках {", ".join(ne_perev)} не '
@@ -772,9 +780,32 @@ def poshuk_indeks(a):
         print(f'… показано 200 з {len(rows)}; повний результат — з параметром --out файл.tsv')
 
 
+def spravy_z_faila(shliakh):
+    """2.7.0: номери справ із файла (TSV/CSV з колонкою case_number, cause_num чи case або по номеру в рядку) — без повторів."""
+    import csv
+    with open(shliakh, encoding='utf-8-sig', newline='') as f:
+        r = f.read().splitlines()
+    rozd = '\t' if r and '\t' in r[0] else ','
+    hol = next(csv.reader(r[:1], delimiter=rozd), [])
+    kol = next((k for k in ('case_number', 'cause_num', 'case') if k in hol), None)
+    if kol:
+        nomery = [x.get(kol) or '' for x in csv.DictReader(r, delimiter=rozd)]
+    elif rozd == '\t' or len(hol) > 1:
+        sys.exit(f'{shliakh}: немає колонки case_number, cause_num чи case')
+    else:
+        nomery = r
+    nomery = list(dict.fromkeys(x.strip() for x in nomery if x.strip()))
+    if not nomery:
+        sys.exit(f'{shliakh}: номерів справ не знайдено')
+    if any(',' in x or '%' in x for x in nomery):
+        sys.exit(f'{shliakh}: номер справи містить кому чи %')
+    return nomery
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--case', help='номер(и) справи через кому або шаблон із %%')
+    ap.add_argument('--case-file', help='TSV/CSV з колонкою case_number, cause_num чи case або перелік по номеру в рядку (додається до --case)')
     ap.add_argument('--court'); ap.add_argument('--judge'); ap.add_argument('--type')
     ap.add_argument('--storona', help='учасник справи: прізвище й ім\'я (усі слова мають бути в полі учасників)')
     ap.add_argument('--from', dest='dfrom'); ap.add_argument('--to', dest='dto')
@@ -789,6 +820,8 @@ def main():
     ap.add_argument('--cache', default=os.path.expanduser('~/.cache/protokoly'))
     ap.add_argument('--out')
     a = ap.parse_args()
+    if a.case_file:
+        a.case = ','.join(([a.case] if a.case else []) + spravy_z_faila(a.case_file))
     if not any([a.case, a.court, a.judge, a.type, a.dfrom, a.storona]):
         sys.exit('Задайте хоча б один фільтр (--case, --court, --judge, --storona, --type, --from).')
     if a.uchasnyk and not a.judge:

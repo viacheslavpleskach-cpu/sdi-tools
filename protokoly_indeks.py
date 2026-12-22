@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Покажчик протоколів автоматизованого розподілу судових справ (сайт ДСА, oddata/757) для protokoly_poshuk.py.
 
-Автор: В'ячеслав Плескач. Версія 1.6 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 47): kliuchi_РРРР містить
+Автор: В'ячеслав Плескач. Версія 1.7 (22.12.2026; аудит ЄДРСР, № 79): протокол визначається судом, doc_dbid і doc_id. Кілька
+судів мають спільний doc_dbid, і номери документів у них збігаються; до 1.7 протокол одного суду відкидався як «повтор»
+протоколу іншого (вибірка з 6 днів публікації 2026 р.: 38 із 149 210 протоколів, 7 судів). kliuchi_РРРР має court_code; з
+ключами років, зібраних до 1.7 (суду немає), повтором не вважається документ, створений пізніше за день тієї публікації;
+лічба — inshyi_dokument_toho_samoho_nomera. Щоб відновити відкинуте, роки перезібрати. Версія 1.6 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 47): kliuchi_РРРР містить
 vmist_sha — SHA-256 вмісту протоколу (непорожні поля розбору «назва=значення» за абеткою, без day_file і dzherelo; нове
 порожнє поле суми не змінює). Протокол, що вже є в покажчику попереднього року (--ranishi): той самий вміст — відкидається,
 як і раніше (лічба identychnykh_vidkynuto); інший вміст — міжрічний конфлікт: рядок у konflikty_mizhrichni_РРРР.parquet
@@ -37,12 +41,12 @@ GitHub (::warning) і код 0; день не позначається обро�
         Код 3 — є помилки; тимчасова недоступність джерела в днях не старших за --terpity-dniv (0 — завжди помилка) —
         лише попередження й код 0 (1.4).
   rik   --rik РРРР --dni ТЕКА --out ТЕКА2 [--ranishi kliuchi_РРРР.parquet,…]
-        зібрати рік: повтори одного протоколу (doc_dbid+doc_id) — з 1.5 пізніша версія (конфлікти — konflikty_versii); протоколи, що вже є
+        зібрати рік: повтори одного протоколу (суд + doc_dbid + doc_id; суд — з 1.7) — з 1.5 пізніша версія (конфлікти — konflikty_versii); протоколи, що вже є
         в покажчиках попередніх років (--ranishi): той самий вміст (vmist_sha) — відкидаються; інший — konflikty_mizhrichni_РРРР
         і лишається пізніша версія; рік без суми — відкидаються з позначкою «міжрічні конфлікти не перевірено» (1.6).
         Результат: sud_РРРР_NN (усі колонки, 64 групи за
         кодом суду, код % 64), sprava_РРРР_NN (тонкий покажчик «ключ справи → суд, протокол», 16 шардів, md5 % 16),
-        storony_РРРР (учасники — для пошуку за учасником), kliuchi_РРРР (doc_dbid, doc_id, день, vmist_sha — 1.6),
+        storony_РРРР (учасники — для пошуку за учасником), kliuchi_РРРР (суд — 1.7, doc_dbid, doc_id, день, vmist_sha — 1.6),
         konflikty_mizhrichni_РРРР (1.6),
         chastyna_РРРР.json (кількість, дні, sha256 файлів).
   perevir --rik РРРР --dir ТЕКА2   — перевірка: шарди, кількість, ключі без повторів, sha256.
@@ -82,6 +86,9 @@ KEY_SQL = ks.sql('case_number')   # 1.5: тире нормалізуються; 
 # 1.5 (№ 23): вміст протоколу для порівняння версій — усі поля розбору, крім дня публікації і джерела
 KOLONKY_VMISTU = [c for c in P.F if c not in ('day_file', 'dzherelo')]
 MR_NE_PEREVIRENO = 'міжрічні конфлікти не перевірено'
+# 1.7 (№ 79): протокол — це суд + doc_dbid + doc_id. Кілька судів мають спільну базу (doc_dbid), і номери документів у них
+# збігаються: за ключем без суду протокол одного суду відкидався як «повтор» протоколу іншого.
+KLIUCH_PROTOKOLU = 'суд + doc_dbid + doc_id'
 PERSHYI_RIK = 2021                                  # набір ДСА — з 28.04.2021
 
 
@@ -104,12 +111,19 @@ def mizhrichni(con, ranishi):
         q = "'" + f.replace("'", "''") + "'"
         kol = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({q})").fetchall()}
         z = 'vmist_sha' in kol
+        sud = "coalesce(court_code, '')" if 'court_code' in kol else 'NULL::VARCHAR'      # до 1.7 суду в kliuchi_РРРР немає
         (z_sumoiu if z else bez_sumy).append(rik)
-        chastyny.append(f"SELECT doc_dbid, doc_id, day_file AS rd, {'vmist_sha' if z else 'NULL::VARCHAR'} AS rs, "
+        chastyny.append(f"SELECT {sud} AS rc, doc_dbid, doc_id, day_file AS rd, {'vmist_sha' if z else 'NULL::VARCHAR'} AS rs, "
                         f"'{rik}' AS rr FROM read_parquet({q})")
     con.execute('CREATE TABLE ran AS SELECT * FROM (' + ' UNION ALL '.join(chastyny) + ') '
-                'QUALIFY row_number() OVER (PARTITION BY doc_dbid, doc_id ORDER BY rd DESC, rr DESC) = 1')
-    spoluka = 'FROM r JOIN ran ON r.doc_dbid = ran.doc_dbid AND r.doc_id = ran.doc_id'
+                'QUALIFY row_number() OVER (PARTITION BY rc, doc_dbid, doc_id ORDER BY rd DESC, rr DESC) = 1')
+    # суд у ключах попереднього року невідомий (збірка до 1.7) — документ, створений пізніше за день тієї публікації, не може
+    # бути її повтором: лишається; решта, як і раніше, — повтор
+    toi = ("CASE WHEN ran.rc IS NOT NULL THEN ran.rc = coalesce(r.court_code, '') ELSE "
+           "coalesce(replace(substr(CAST(r.doc_create_date AS VARCHAR), 1, 10), '-', ''), '') <= ran.rd END")
+    para = 'FROM r JOIN ran ON r.doc_dbid = ran.doc_dbid AND r.doc_id = ran.doc_id'
+    inshyi = con.execute(f'SELECT count(*) {para} AND NOT ({toi})').fetchone()[0]
+    spoluka = f'{para} AND {toi}'
     rizne = 'ran.rs IS NOT NULL AND ran.rs <> r.vmist_sha'
     con.execute(f"""CREATE TABLE konflikty AS SELECT r.doc_dbid, r.doc_id, r.court_code, r.case_number, r.k,
                         ran.rr AS rik_ranishe, ran.rd AS day_file_ranishe, ran.rs AS vmist_sha_ranishe, r.day_file, r.vmist_sha,
@@ -119,7 +133,7 @@ def mizhrichni(con, ranishi):
                 count(*) FILTER (WHERE ran.rs IS NOT NULL AND ran.rs = r.vmist_sha), count(*) FILTER (WHERE ran.rs IS NULL),
                 count(*) FILTER (WHERE {rizne}), count(*) FILTER (WHERE {rizne} AND ran.rd > r.day_file) {spoluka}""").fetchone()
     # видалити: збіг вмісту; рік без суми; конфлікт, у якому пізніша версія — у попередньому році (аномалія публікації)
-    con.execute(f"""DELETE FROM r WHERE (doc_dbid, doc_id) IN (SELECT ran.doc_dbid, ran.doc_id {spoluka}
+    con.execute(f"""DELETE FROM r WHERE rowid IN (SELECT r.rowid {spoluka}
                     WHERE ran.rs IS NULL OR ran.rs = r.vmist_sha OR ran.rd > r.day_file)""")
     con.execute('DROP TABLE ran')
     if bez:
@@ -129,7 +143,7 @@ def mizhrichni(con, ranishi):
         status = 'перевірено' + (f' (повторів з роками без суми {", ".join(bez_sumy)} немає)' if bez_sumy else '')
     return {'status': status, 'roky_z_sumoiu': z_sumoiu, 'roky_bez_sumy': bez_sumy, 'identychnykh_vidkynuto': ident,
             'bez_sumy_vidkynuto': bez, 'konfliktiv': konf, 'konfliktiv_zalysheno_ranishyi_rik': konf_star,
-            'zalysheno': 'пізніша версія'}, ident + bez + konf_star
+            'inshyi_dokument_toho_samoho_nomera': inshyi, 'zalysheno': 'пізніша версія'}, ident + bez + konf_star
 
 
 def log(*a):
@@ -280,20 +294,20 @@ def cmd_rik(a):
     vmist = ", ".join(f"coalesce(CAST({c} AS VARCHAR), '')" for c in KOLONKY_VMISTU if c in kol_dniv)
     kv = con.execute(f"""SELECT count(*) FILTER (WHERE n > 1), count(*) FILTER (WHERE h > 1) FROM (
                             SELECT count(*) AS n, count(DISTINCT md5(concat_ws('|', {vmist}))) AS h
-                            FROM read_parquet({lst}, union_by_name=true) GROUP BY doc_dbid, doc_id)""").fetchone()
-    con.execute(f"""CREATE TABLE vybir AS SELECT doc_dbid, doc_id, day_file AS vd, dzherelo AS vz FROM (
-                        SELECT doc_dbid, doc_id, day_file, dzherelo, row_number() OVER (PARTITION BY doc_dbid, doc_id
+                            FROM read_parquet({lst}, union_by_name=true) GROUP BY court_code, doc_dbid, doc_id)""").fetchone()
+    con.execute(f"""CREATE TABLE vybir AS SELECT court_code AS vs, doc_dbid, doc_id, day_file AS vd, dzherelo AS vz FROM (
+                        SELECT court_code, doc_dbid, doc_id, day_file, dzherelo, row_number() OVER (PARTITION BY court_code, doc_dbid, doc_id
                                ORDER BY day_file DESC, CASE WHEN dzherelo = 'dsa' THEN 0 ELSE 1 END, dzherelo) AS n
                         FROM read_parquet({lst}, union_by_name=true)) WHERE n = 1""")
     # 1.6 (№ 47): сума вмісту — для міжрічної звірки (kliuchi_РРРР)
     con.execute(f"""CREATE TABLE r AS SELECT p.*, {KEY_SQL.replace('case_number', 'p.case_number')} AS k,
                            {vmist_sha_sql([c for c in KOLONKY_VMISTU if c in kol_dniv])} AS vmist_sha
                     FROM read_parquet({lst}, union_by_name=true) p
-                    JOIN vybir v ON p.doc_dbid = v.doc_dbid AND p.doc_id = v.doc_id
+                    JOIN vybir v ON p.court_code IS NOT DISTINCT FROM v.vs AND p.doc_dbid = v.doc_dbid AND p.doc_id = v.doc_id
                                 AND p.day_file = v.vd AND p.dzherelo IS NOT DISTINCT FROM v.vz""")
     # той самий протокол двічі в одному дні й джерелі (повтор в архіві) — лишити один рядок
     con.execute("""DELETE FROM r WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER
-                    (PARTITION BY doc_dbid, doc_id ORDER BY rowid) AS n FROM r) WHERE n > 1)""")
+                    (PARTITION BY court_code, doc_dbid, doc_id ORDER BY rowid) AS n FROM r) WHERE n > 1)""")
     con.execute('DROP TABLE vybir')
     vsogo = con.execute('SELECT count(*) FROM r').fetchone()[0]
     if a.ranishi and [f for f in a.ranishi.split(',') if f]:
@@ -308,7 +322,7 @@ def cmd_rik(a):
         mr = {'status': 'попередніх років немає (набір — з 28.04.2021)' if int(y) <= PERSHYI_RIK else
                         f'{MR_NE_PEREVIRENO}: покажчики попередніх років не передано (--ranishi)', 'roky_z_sumoiu': [],
               'roky_bez_sumy': [], 'identychnykh_vidkynuto': 0, 'bez_sumy_vidkynuto': 0, 'konfliktiv': 0,
-              'konfliktiv_zalysheno_ranishyi_rik': 0, 'zalysheno': 'пізніша версія'}
+              'konfliktiv_zalysheno_ranishyi_rik': 0, 'inshyi_dokument_toho_samoho_nomera': 0, 'zalysheno': 'пізніша версія'}
     for f in glob.glob(os.path.join(a.out, f'*_{y}_*.parquet')) + glob.glob(os.path.join(a.out, f'*_{y}.parquet')):
         os.remove(f)
     # повні рядки — лише за судом (GRUP груп); за справою — тонкий покажчик «справа → суд, протокол» (SHARDIV шардів)
@@ -324,7 +338,7 @@ def cmd_rik(a):
                                  distribution_start, entry_date, doc_create_date, reporting_judge, uchasnyky
                           FROM r WHERE coalesce(uchasnyky, '') <> '' ORDER BY court_code, k)
                     TO '{a.out}/storony_{y}.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 200000)""")
-    con.execute(f"COPY (SELECT doc_dbid, doc_id, day_file, vmist_sha FROM r ORDER BY doc_dbid, doc_id) TO '{a.out}/kliuchi_{y}.parquet' (FORMAT parquet, COMPRESSION zstd)")
+    con.execute(f"COPY (SELECT court_code, doc_dbid, doc_id, day_file, vmist_sha FROM r ORDER BY doc_dbid, doc_id, court_code) TO '{a.out}/kliuchi_{y}.parquet' (FORMAT parquet, COMPRESSION zstd)")
     con.execute(f"COPY (SELECT * FROM konflikty ORDER BY doc_dbid, doc_id) TO '{a.out}/konflikty_mizhrichni_{y}.parquet' (FORMAT parquet, COMPRESSION zstd)")
     d1, d2, zv, uch = con.execute("""SELECT min(day_file), max(day_file), count(*) FILTER (WHERE coalesce(zvit_vypadkove_chyslo,'') <> ''),
                                             count(*) FILTER (WHERE coalesce(uchasnyky,'') <> '') FROM r""").fetchone()
@@ -333,7 +347,7 @@ def cmd_rik(a):
              for f in sorted(glob.glob(os.path.join(a.out, f'*_{y}_*.parquet')) + glob.glob(os.path.join(a.out, f'*_{y}.parquet')))}
     meta = {'rik': int(y), 'protokoliv': vsogo, 'vidkynuto_bulo_v_ranishykh_rokakh': vidkynuto, 'zi_zvitom': zv,
             'z_uchasnykamy': uch, 'den_pershyi': d1, 'den_ostannii': d2, 'dniv': len(dni), 'shardiv': SHARDIV, 'grup': GRUP,
-            'kliuch_versiia': ks.KLIUCH_VERSIIA,
+            'kliuch_versiia': ks.KLIUCH_VERSIIA, 'kliuch_protokolu': KLIUCH_PROTOKOLU,
             'konflikty_versii': {'protokoliv_z_kilkoma_publikatsiiamy': kv[0], 'z_riznym_vmistom': kv[1],
                                  'zalysheno': 'пізніша версія'},
             'vmist_sha': 'SHA-256 непорожніх полів розбору «назва=значення» за абеткою, без day_file і dzherelo (1.6)',
@@ -365,7 +379,7 @@ def cmd_perevir(a):
         n = con.execute(f"SELECT count(*) FROM read_parquet('{a.dir}/{vyd}_{y}_*.parquet')").fetchone()[0]
         if n != meta['protokoliv']:
             pomylky.append(f'{vyd}: {n} рядків замість {meta["protokoliv"]}')
-    n, u = con.execute(f"SELECT count(*), count(DISTINCT (doc_dbid, doc_id)) FROM read_parquet('{a.dir}/kliuchi_{y}.parquet')").fetchone()
+    n, u = con.execute(f"SELECT count(*), count(DISTINCT (coalesce(court_code, ''), doc_dbid, doc_id)) FROM read_parquet('{a.dir}/kliuchi_{y}.parquet')").fetchone()
     if n != u or n != meta['protokoliv']:
         pomylky.append(f'kliuchi: {n} рядків, {u} унікальних, очікується {meta["protokoliv"]}')
     zle = con.execute(f"""SELECT count(*) FROM (SELECT k, filename FROM read_parquet('{a.dir}/sprava_{y}_*.parquet', filename=true))

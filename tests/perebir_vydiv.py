@@ -19,7 +19,7 @@ FINAL = {'DECISION', 'CLOSE', 'RETURN', 'REFUSE_OPEN', 'LEAVE', 'TRANSFER', 'VYR
 POST = {'POST', 'ENFORCE', 'APPEAL', 'NOTEXT'}
 PARY = [('OPEN', ''), ('OPEN', 'DECISION'), ('POST', 'CLOSE'), ('HEARING', 'DECISION'), ('MOTION', 'LEAVE'), ('RETURN', ''),
         ('CLOSE', 'MOTION'), ('POST', ''), ('MOTION', 'OPEN'), ('ACCEPT', 'POST'), ('CLOSE', ''), ('RETURN', 'POST'),
-        ('OTHER', 'VYRISHENO'), ('POST', 'VYRISHENO'), ('REFUSE_OPEN', '')]
+        ('OTHER', 'VYRISHENO'), ('POST', 'VYRISHENO'), ('REFUSE_OPEN', ''), ('HEARING', 'POST'), ('POST', 'MOTION'), ('DECISION', 'POST')]
 
 
 def stan(daty, vydy):

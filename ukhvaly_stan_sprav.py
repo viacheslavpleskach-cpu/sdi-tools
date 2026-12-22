@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Аналіз руху справ судді за всіма документами ЄДРСР (рішення + ухвали).
 
-Автор: В'ячеслав Плескач. Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 70–73; патч аудитора r4.patch і доповнення): 1) № 70 —
+Автор: В'ячеслав Плескач. Версія 1.11.0 (22.12.2026; аудит ЄДРСР, № 74–78, 80; самоперевірка на нових зрізах): 1) № 74 — акти
+судді після закриття, залишення без розгляду, передачі чи повернення без нового відкриття — «не встановлено» (раніше — «незавершена»
+чи «без відкриття»). 2) № 75 — форма «Постанова» без дії по суті (відкладення, привід, банкрутні процедури) — не рішення, а
+сумнівний вид (раніше справа ставала «завершеною»). 3) № 76 — «передати для розгляду доПрикладного суду», відмова у видачі
+судового наказу — кінцеві дії; «прийняти до розгляду справу» — прийняття. 4) № 77 — вилучені з доступу документи (status 0, лише з
+meta --include-removed): якщо від них може залежати стан — «не встановлено», колонка vylucheni_doc_id. 5) № 78 — вирішене подання
+чи клопотання у провадженнях «1-в», «1-о», «2-з» — сумнів. 6) № 80 — слова про порядок апеляційного оскарження не приховують
+відкриття провадження; скасування заочного рішення — поновлення розгляду. 7) № 82 — «Прийняти до розгляду позовну заяву …» — відкриття.
+Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 70–73; патч аудитора r4.patch і доповнення): 1) № 70 —
 закриття виконавчого провадження чи розгляду допоміжної заяви, дія щодо одного з відповідачів, скасування іншого акта, відмова
 прийняти відмову від позову — лише сумнів; застереження «у разі …», «якщо …» і роз'яснення — не дія. 2) № 71 — цитати в ухвалах
 про описку, роз'яснення, скасування не враховуються; незакриті лапки — сумнів. 3) № 72 — сумнівні акти перевіряються і в змішаних
@@ -81,7 +89,8 @@ pislia_rishennia_provadzhennia (інше / те саме / не встановл
    не встановлено (є пізніший акт іншого судді до END, протоколу немає); днів без документів.
    END — дата, станом на яку оцінюється стан (типово — сьогодні; для ОАСК — 2022-12-15). Документи після END не
    враховуються ні в справах судді, ні в документах інших суддів.
-   <усі_документи_суду.tsv> — результат edrsr_vybirka.py meta по суду (колонки judge, cause_num, adjudication_date).
+   <усі_документи_суду.tsv> — результат edrsr_vybirka.py meta --include-removed по суду (колонки judge, cause_num,
+   adjudication_date, doc_id, status): без --include-removed вилучене з доступу рішення лишиться непоміченим (№ 77).
    Усі таблиці — TSV (UTF-8); з 1.4.0 pickle не читається й не пишеться.
    <протоколи.tsv> — результат protokoly_poshuk.py --case-file/--court … --out (колонки case_number, reporting_judge,
    date_any). Для передачі потрібні court_code, proc_number, distribution_start, protocol_type і zvireno_doc_id.
@@ -127,9 +136,22 @@ def resol(t):
     return t[i:i + 1500] if i is not None else t[-1200:]
 
 
+# № 80: «Відкрити провадження у справі. … Ухвала може бути оскаржена до апеляційного суду» — порядок оскарження, а не апеляція
+_DO_OSKARZHENNIA = re.compile(r"\bухвал\w*\s+(?:суду\s+)?(?:набирає|може|оскарж|не\s+підляга)|\bапеляційн\w+\s+скарг\w+\s+(?:на\s+(?:цю\s+)?ухвал\w+\s+(?:суду\s+)?(?:може|под)|може|пода)")
+
+
+# № 82: «Прийняти до розгляду позовну заяву …», «Позовну заяву … прийняти до розгляду» — без слів «відкрити провадження»
+_PRYINIATO = re.compile(r"прийняти\s+до\s+розгляду\s+(?:адміністративн\w+\s+)?позов(?:ну\s+заяву)?\b[^.]{0,250}|(?:^|\.)\W*(?:\d+\W+)?позовну\s+заяву\b"
+                        r"[^:]{0,450}?\bприйняти\s+до\s+розгляду\b")
+
+
 def kind(r, bez_kintsevykh=False):
     s = r.lower()
     head = s[:600]
+    # № 80: скасування заочного рішення поновлює розгляд, навіть якщо інших слів про призначення немає
+    if re.search(r'заочн\w+\s+рішенн[^.]{0,400}скасувати|скасувати[^.]{0,120}заочн\w+\s+рішенн', head) and not re.search(
+            r'без\s+задоволення|відмовити|без\s+розгляду|повернути', head):
+        return 'RESUME'
     if bez_kintsevykh:
         head = re.sub(r'закрити|залишити\s+без\s+розгляду|повернути|передати|направити|відмовити', ' ', head)
     if re.search(r'відмовити\s+(у|в)\s+відкритті|(у|в)\s+відкритті\s+провадження[^.]{0,300}відмовити', head): return 'REFUSE_OPEN'
@@ -138,8 +160,11 @@ def kind(r, bez_kintsevykh=False):
     if re.search(r'(позов\w*\s+заяв\w*|позов|адміністративн\w+\s+справ\w*)[^.]{0,150}залишити\s+без\s+розгляду|залишити\s+без\s+розгляду[^.]{0,60}(позов|адміністративн\w+\s+справ)', head) and not re.search(r'забезпеч', head[:250]):
         return 'LEAVE'
     if re.search(r'(позовну\s+заяву|позов)[^.]{0,80}повернути|повернути[^.]{0,80}позовн', head): return 'RETURN'
-    if re.search(r'відкрити\s+(\w+\s+){0,3}провадження|відкрити\s+провадження|прийняти\s+позовну\s+заяву\s+до\s+розгляду', head) and not re.search(r'апеляц', head[:200]): return 'OPEN'
+    if re.search(r'відкрити\s+(\w+\s+){0,3}провадження|відкрити\s+провадження|прийняти\s+позовну\s+заяву\s+до\s+розгляду', head) and not re.search(r'апеляц', _DO_OSKARZHENNIA.split(head[:200])[0]): return 'OPEN'
+    if any(not re.search(r'зустрічн|уточнен|змінен|збільшен|зменшен|третьої\s+особи|новій\s+редакції', m[0]) for m in _PRYINIATO.finditer(head)):
+        return 'OPEN'                    # № 82
     if re.search(r'прийняти\s+(адміністративну\s+)?справу[^.]{0,60}до\s+(свого\s+)?провадження|прийняти\s+до\s+(свого\s+)?провадження', head): return 'ACCEPT'
+    if re.search(r'прийняти\s+до\s+розгляду\s+(\w+\s+)?справу\b', head) and not re.search(r'судов\w+\s+контрол|на\s+стадії\s+виконання', head): return 'ACCEPT'
     if 'без руху' in head: return 'NO_MOTION'
     if re.search(r'зупинити\s+провадження', head): return 'SUSPEND'
     if re.search(r'поновити\s+провадження', head): return 'RESUME'
@@ -191,7 +216,7 @@ _NE_OSNOVNE = re.compile(
     r"|закрити\s+провадження\s+(?:з|із)\s+розгляду\s+(?:заяви|клопотання)\s+про\s+відвід"
     r"|(?:не|чи)\s+закрити\s+провадження|провадження.{0,100}?\bне\s+закрити)\b"                                       # патч аудитора
     r"|\b[ув]\s+прийнятті\s+(?:відмови\s+від|заяв\w*\s+про\s+(?:збільшен|зменшен|змін|відмов|уточнен))"
-    r"|провадження\s+(?:за|з|із|по)\s+(?:розгляду\s+)?(?:(?:заяв|клопотан|поданн)\w*\s.{0,120}?(?:перегляд|забезпеч|експертиз|відвід|відвод"
+    r"|провадження\s+(?:за|з|із|по)\s+(?:розгляду\s+)?(?:(?:заяв|клопотан|поданн)\w*[\s,].{0,120}?(?:перегляд|забезпеч|експертиз|відвід|відвод"
     r"|нововиявлен|судов\w+\s+витрат)|нововиявлен)"
     r"|провадження\b.{0,200}?\bщодо\s+(?:відповідач|позивач)|\bпродовжити\b"
     r"|позов\w*(?:\s+заяв\w*)?\s+треть\w+\s+ос[оі]б"
@@ -228,9 +253,21 @@ def rechennia(t):
     return [x for x in out if x]
 
 
+# № 76: заява про видачу судового наказу — предмет наказного провадження; скасування, дублікат, описка — інші заяви
+_VYDACHA_NAKAZU = re.compile(r"\bвидач\w+\s+судового\s+наказу\b", re.I)
+_NE_VYDACHA = re.compile(r"скасуван|скасувати|дубліка|описк|\bнаказ\s+.{0,80}\bтаким", re.I)
+
+
+def pro_vydachu_nakazu(s):
+    return bool(_VYDACHA_NAKAZU.search(s)) and not _NE_VYDACHA.search(s)
+
+
 def kintseva_diia(s):
     """Кінцева дія одного речення або None."""
+    s = re.sub(r'\bдо(?=[А-ЯІЇЄҐ][а-яіїєґ])', 'до ', s)       # «передати для розгляду доГолосіївського районного суду»
     x = s.lower()
+    if pro_vydachu_nakazu(s) and re.search(r'\b(?:відмовити|відмовлено)\b', x):
+        return 'REFUSE_OPEN'
     if re.search(r'(?:відмовити|відмовлено)\s+[ув]\s+(?:відкритті|прийнятті)|[ув]\s+відкритті\s+провадження.*відмовити', x):
         return 'REFUSE_OPEN'
     if re.search(r'^\W*(?:\d+\W+)?[ув]\s+задоволенні|залишити\s+без\s+задоволення|\bвідмовити\b', x) and not _HOLOVNYI.search(s):
@@ -245,7 +282,7 @@ def kintseva_diia(s):
         return 'TRANSFER?'                             # до суду вищої інстанції для визначення підсудності — ще не передача
     m = re.search(r'\b(?:справ[уи]|матеріали|позовн\w+\s+заяв\w)\b.*?(?:передати|направити|надіслати|скерувати)\b(.{0,160}?\bсуд[уі]?\b|.{0,160})', x) \
         or re.search(r'\b(?:передати|направити|надіслати|скерувати)\b(.*?підсудн\w+)', x)
-    if m and re.search(r'підсудн|юрисдикц|(?:\bдо|на\s+розгляд)\s+.*\bсуд', m[1]) and not re.search(
+    if m and re.search(r'підсудн|юрисдикц|(?:\bдо|на\s+розгляд|для\s+розгляду)\s+.*\bсуд', m[1]) and not re.search(
             r"архів|апеляційн\w+\s+скарг|витребув|апеляційн\w+\s+суду.{0,40}$|експертиз|відділ|канцеляр|апарат|секретар|(?:повторн|автоматизован)\w+\s+розподіл", m[0]):
         # до Верховного Суду для визначення підсудності — ще не передача іншому суду
         return 'TRANSFER?' if 'верховного' in m[1] else 'TRANSFER'
@@ -280,7 +317,7 @@ def kintsevi_dii(rez, sumnivna_tsytata=False):
         if not d:
             continue
         inshyi = _INSHYI.search(s) or _INSHYI_DIIA.search(s)
-        if _HOLOVNYI.search(s) or (not inshyi and (d == 'CLOSE' or _DIIA_HOLOVNA.search(s))):
+        if _HOLOVNYI.search(s) or pro_vydachu_nakazu(s) or (not inshyi and (d == 'CLOSE' or _DIIA_HOLOVNA.search(s))):
             out.append((d.rstrip('?'), not d.endswith('?'), s))
         elif inshyi and not _DOPOMIZHNA.search(s):
             out.append((d.rstrip('?'), False, s))
@@ -299,13 +336,36 @@ _PO_SUTI = re.compile(r"\b(?:задовольнити|задоволити|ві�
                       r"|залишити\s+без\s+(?:змін|розгляду)", re.I)
 
 
+# № 75: форма «Постанова» — і для вирішення справи, і для процесуальних питань (відкласти розгляд, привід, відеоконференція, об'єднання
+# справ — КУпАП, КПК 1960 р.), і для переходу до ліквідаційної процедури в банкрутстві. Кінцева — лише за дією по суті.
+_POSTANOVA_PO_SUTI = re.compile(
+    r"\b(?:винн(?:им|ою|ими|ого|у)|винуват\w+)\b|\bпритягнути\b|\bзакрити\b(?!\s+процедур)|\bнакла(?:сти|дено|вши)\b(?!\s+арешт).{0,900}?\b(?:стягненн|штраф)|\bпіддати\b.{0,300}?\bстягненн|\bзвільнити\b.{0,200}?\bвід\b"
+    r"|\bпозов\w*\b.*\b(?:задовольнити|задоволити|відмовити|без\s+задоволення)|\b[ув]\s+задоволенні\b.{0,60}\bпозов\w*\b.*\bвідмовити"
+    r"|\bапеляційн\w+\s+(?:скарг|подан)\w*\b.*\b(?:задовольнити|задоволити|без\s+задоволення|без\s+розгляду|повернути|відмовити)"
+    r"|\b(?:рішення|ухвал\w+|постанов\w+|вирок)\b.*\b(?:скасувати|змінити|без\s+змін)"
+    r"|\b(?:матеріал\w*|протокол\w*|справ[уи])\b.{0,600}?\b(?:повернути|направити|надіслати|передати|скерувати)\b"
+    r"|\b(?:повернути|направити|надіслати|передати|скерувати)\b.{0,200}?\b(?:матеріал|протокол|справ[уи])"
+    r"|\bзастосувати\b.{0,300}?\b(?:зах(?:ід|од\w*)\s+(?:впливу|виховн)|примусов\w+\s+заход)", re.I | re.S)
+
+
+def postanova_po_suti(rez):
+    """Чи вирішує постанова справу. Виправлення описки, розстрочення, привід, відкладення — ні."""
+    for s in rechennia(rez):
+        if _SLUZHB.search(s):
+            break
+        s = _UMOVA.sub('', s)
+        if not _VYPRAVLENNIA.search(s) and not re.search(r"про\s+виправлення\s+опис|\b(?:роз|від)строчити\b", s, re.I) and _POSTANOVA_PO_SUTI.search(s):
+            return True
+    return False
+
+
 # Провадження, предмет яких — сама заява, подання чи скарга (виконання, скарга на виконавця, перегляд заочного рішення …)
-_IND_ZAIAVA = re.compile(r"6|4с|2(?:п|с|в|во|др|р|і|и|ві|зз|сз|нк|к|від)")
+_IND_ZAIAVA = re.compile(r"6|4с|1[во]|2(?:п|с|в|во|др|р|і|и|ві|з|зз|сз|нк|к|від)")
 _PROTSEDURNA = re.compile(r"відеоконференц|експерт|витребув|відвод|відвід|ознайомл|залучен|відкладен|участь\s+у\s+судов|доказ|свідк|зупинен"
                           r"|поновлен|продовжен|повідомлен\w+\s+сторін|забезпеч|третьої\s+особ|доступу\s+до", re.I)
 
 
-_DIIA_BUD = re.compile(r"(?:задовольнити|відмовити|стягнути|закрити|припинити\s+провадж|повернути|передати|направити|надіслати|скерувати"
+_DIIA_BUD = re.compile(r"(?:задовольнити|відмовити|стягнути|закрити|припинити\s+провадж\w*|повернути|передати|направити|надіслати|скерувати"
                        r"|без\s+розгляду)\b(?!\s+(?:суду|до\s+суду|учасник|відзив|докази))", re.I)
 _POZOV_PO_SUTI = re.compile(r"^\W*(?:\d+\W+)?(?:(?:адміністративн\w+\s+)?позов(?:н\w+\s+(?:заяв|вимог)\w*)?\b.*\b(?:задовольнити|відмовити)\b"
                             r"|[ув]\s+задоволенні\s+(?:адміністративн\w+\s+)?позов(?:у|них\s+вимог)\b.*\bвідмовити\b)", re.I | re.S)
@@ -356,6 +416,8 @@ def vyd_akta(forma, t, nomer=''):
         if baza in ('OPEN', 'ACCEPT', 'NO_MOTION', 'SUSPEND', 'RESUME', 'HEARING', 'PROC_FORM', 'EVIDENCE', 'JOIN', 'RECUSAL') \
                 and not _PO_SUTI.search(re.sub(r'\s+', ' ', rechennia(rez)[0] if rez.strip() else '')):
             return baza, 'DECISION', f'форма «{forma}», а зміст — {baza}'
+        if forma.startswith('постанова') and zah and not postanova_po_suti(rez):
+            return kind(korotka, bez_kintsevykh=True), 'DECISION', 'форма «постанова», а дії по суті справи не знайдено'
         return 'DECISION', '', ''
     if holovni:
         return holovni[-1], '', ''
@@ -770,6 +832,27 @@ def kintsevyi_v_inshomu(g, start, final):
             + ', '.join(kin.doc_id))
 
 
+def akty_pislia_kintsevoho(g, start, final):
+    """№ 74: (doc_id останніх кінцевих актів, [doc_id пізніших актів]), якщо після кінцевого акта справу не відкривали знову.
+    Повернення чи відмова у відкритті після відкриття — не кінцеві (можуть стосуватися зустрічного позову, третьої особи)."""
+    vidkr = g.loc[g.kind.isin(start), 'd']
+    fin = g[g.kind.isin(final)]
+    if len(vidkr):
+        fin = fin[~(fin.kind.isin(['RETURN', 'REFUSE_OPEN']) & (fin.d >= vidkr.min()))]
+    if fin.empty or (len(vidkr) and vidkr.max() >= fin.d.max()):
+        return '', []
+    return ' '.join(fin[fin.d == fin.d.max()].doc_id), list(g[g.d > fin.d.max()].doc_id)
+
+
+def vylucheni_akty(v, g):
+    """№ 77: [(doc_id, форма, дата)] — вилучені з доступу акти судді (status 0), від яких може залежати, що справа не завершена:
+    рішення, вирок, наказ, постанова — будь-коли після відкриття; ухвала — якщо доступних актів судді після неї немає."""
+    if v is None or v.empty:
+        return []
+    ukhvala = v.judgment_form.fillna('').str.lower().str.contains('ухвала')
+    return [(x.doc_id, x.judgment_form, x.d.date().isoformat()) for x in v[~ukhvala | (v.d >= g.d.max())].sort_values('d').itertuples()]
+
+
 def run_cases(argv):
     FINAL = {'DECISION', 'CLOSE', 'LEAVE', 'TRANSFER', 'REFUSE_OPEN', 'RETURN', 'VYRISHENO'}   # VYRISHENO — лише як vyd_inshyi
     START = {'OPEN', 'ACCEPT'}
@@ -814,6 +897,16 @@ def run_cases(argv):
     k = k[k.d <= END]
     allc = allc.copy()
     allc['d'] = pd.to_datetime(allc.adjudication_date, errors='coerce')
+    # № 77: вилучені з доступу документи (status 0; є лише з meta --include-removed) — окремо: тексту в них немає
+    vyluch = None
+    if 'status' in allc.columns and {'doc_id', 'judgment_form'} <= set(allc.columns):
+        z0 = allc.status.fillna('1').str.strip().eq('0') & ~allc.doc_id.isin(set(k.doc_id))
+        if z0.any():
+            vyluch = allc[z0 & (allc.d <= END) & allc.judge.fillna('').map(lambda v: toi_samyi_suddia(v, judge))]
+            allc = allc[~z0]
+    if vyluch is None:
+        print('УВАГА: у таблиці суду немає вилучених з доступу документів (status 0): їх або справді немає, або таблицю зібрано без '
+              'meta --include-removed. Вилучене рішення може означати, що «незавершена» справа розглянута.', file=sys.stderr)
     # 1.2.0 (аудит № 1): документи інших суддів — лише до END включно; той самий суддя в іншому записі ПІБ — не інший
     inshi = ~allc.judge.fillna('').map(lambda v: toi_samyi_suddia(v, judge))
     oth = allc[inshi & (allc.d <= END) & allc.cause_num.isin(k.cause_num.unique())]
@@ -960,11 +1053,20 @@ def run_cases(argv):
         inshe = kintsevyi_v_inshomu(g, START, FINAL) if stan == 'завершена' else ''
         if inshe:
             issues.append(inshe)
+        # № 77. Акт судді є в реєстрі, але вилучений: вид його невідомий
+        vyl = vylucheni_akty(vyluch[vyluch.cause_num == c], g) if vyluch is not None and stan in ('незавершена', 'без відкриття') else []
+        if vyl:
+            issues.append('є вилучені з доступу акти судді, вид яких не перевірено: ' + ', '.join(f'{i} ({f}, {dd})' for i, f, dd in vyl))
         # № 66. Наступний акт не встановлює поновлення первісного розгляду.
         decisions = g.loc[g.kind.eq('DECISION'), 'd']
         later = g[g.d > decisions.max()] if not decisions.empty else g.iloc[:0]
         if not later.empty and stan == 'незавершена':
             issues.append('після рішення є інші акти. Звірити провадження і поновлення розгляду')
+        # № 74. Те саме — після закриття, залишення без розгляду, передачі, повернення (повернення судового збору, описка, витрати).
+        elif stan in ('незавершена', 'без відкриття'):
+            kin, naslidky = akty_pislia_kintsevoho(g, START, FINAL)
+            if naslidky:
+                issues.append(f'після кінцевого акта ({kin}) є інші акти судді: {", ".join(naslidky)}. Звірити, чи триває розгляд')
         if issues:
             stan, pidstava = 'не встановлено', '. '.join(issues)
             left = finished = False
@@ -986,7 +1088,7 @@ def run_cases(argv):
         gaps = ds.diff().dt.days
         maxgap = gaps.max() if len(ds) > 1 else 0
         rows.append(dict(case=c, zvirka_aktiv=coverage, brakuie_doc_id=' '.join(missing),
-                         poza_sudom_doc_id=' '.join(unmatched), neprochytani_doc_id=' '.join(unread),
+                         poza_sudom_doc_id=' '.join(unmatched), neprochytani_doc_id=' '.join(unread), vylucheni_doc_id=' '.join(i for i, _, _ in vyl),
                          pislia_rishennia_doc_id=' '.join(later.doc_id),
                          pislia_rishennia_provadzhennia=provadzhennia_pislia(g, later), start=start, first_doc=g.d.min(), first_fin=first_fin, last_fin=last_fin,
                          finished=finished, left=left, inshyi_akt=inshyi_akt, stan=stan, pidstava=pidstava,

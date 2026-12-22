@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""stroky_porivniannia.py 1.3 — строки розгляду справ судді порівняно з іншими суддями того самого суду
+"""stroky_porivniannia.py 1.4 — строки розгляду справ судді порівняно з іншими суддями того самого суду
 за відкритими даними ЄДРСР і протоколами автоматизованого розподілу (В'ячеслав Плескач, 18.12.2026).
 
 Для дисциплінарних справ про тривалий розгляд (п. 2 ч. 1 ст. 106 Закону «Про судоустрій і статус суддів»): чи
@@ -7,6 +7,11 @@
 Результат — реєстр Excel, який читач перевіряє сам: кожна справа має посилання на ухвалу про відкриття і на
 рішення в ЄДРСР, а аркуші «Порівняння», «За_роками» і підсумки судді рахуються формулами з реєстру.
 
+Зміни 1.4 (22.12.2026; аудит ЄДРСР, № 77, 81, 82): ухвала про відкриття — за резолютивною частиною (раніше на контрольних
+вибірках не розпізнавалося ≈4 % відкриттів, а частина повернень вважалася відкриттям); вибірка містить вилучені з доступу документи (вилучене рішення теж завершує
+справу); дата надходження за протоколом — лише дата розподілу (distribution_start): раніше насамперед бралася дата створення
+документа, а вона буває пізнішою на місяці; протокол без дати розподілу — «(дата розподілу невідома)», дата порожня;
+ключ справи — спільний kliuch_spravy.py.
 Зміни 1.3 (22.12.2026; аудит ЄДРСР, № 68–69): підсумкова ухвала — за головною дією речення (ukhvaly_stan_sprav.py 1.9.0), а не за
 словами поруч: на двох контрольних зрізах раніше розпізнавалося 48 із 86 і 28 із 78 підсумкових ухвал, тож частина закінчених справ
 лишалася «незавершеною»; дія щодо окремої заяви чи частини вимог — «стан не встановлено» з ID; заголовки «УХВАЛИЛА» тощо.
@@ -43,7 +48,7 @@ pidsumok.json — nezaversheni_usi, nezaversheni_suddi.stan_ne_vstanovleno і .p
     який ухвалив рішення (для перерозподілених справ);
   * надходження до суду — перший протокол розподілу (з 28.04.2021), раніше — дата «надійшла …» з тексту ухвали чи
     рішення (рік має збігатися з роком у номері справи); надходження до судді — останній протокол на цього суддю
-    до рішення;
+    до рішення; береться лише дата розподілу, а не дата внесення чи створення протоколу;
   * категорія: --kategoriia 286 — справи за ст. 286 КАС (посилання на ст. 286 або предмет «скасування постанови
     у справі про адміністративне правопорушення / про притягнення до адміністративної відповідальності»);
     vsi — усі справи; --tekst REGEX — власна ознака за текстом ухвали про відкриття і рішення;
@@ -71,7 +76,7 @@ import zaholovky_akta as za  # noqa: E402  (аудит ЄДРСР, № 68: сп�
 import ukhvaly_stan_sprav as uss  # noqa: E402  (1.3, № 69: вид ухвали — та сама логіка, що й у русі справ)
 
 TUT = os.path.dirname(os.path.abspath(__file__))
-VERSIIA = '1.3'
+VERSIIA = '1.4'
 MON = {'січня': 1, 'лютого': 2, 'березня': 3, 'квітня': 4, 'травня': 5, 'червня': 6, 'липня': 7, 'серпня': 8,
        'вересня': 9, 'жовтня': 10, 'листопада': 11, 'грудня': 12}
 D1 = r'(\d{1,2})\s+(' + '|'.join(MON) + r')\s+(\d{4})'
@@ -81,7 +86,7 @@ EXC_CAT = {'41456', '41454', '41452', '41465', '41453'}   # додаткове �
 VYD = {'1': 'Цивільне', '2': 'Кримінальне', '3': 'Господарське', '4': 'Адміністративне', '5': 'Адмінправопорушення'}
 
 OPEN_RES = re.compile(r'(?:прийняти\s+(?:позовну\s+заяву\s+)?до\s+розгляду|відкрити\s+(?:спрощене\s+|загальне\s+)?(?:позовне\s+)?провадження)', re.I)
-A286 = re.compile(r'(?:ст\.?|статт\w*|ч\.\s*\d+\s*ст\.?)\s*(?:[\d\s,–\-ч.та і]*?)\b286\b|\b286\s*(?:КАС|Кодексу\s+адміністративного)', re.I)
+A286 = re.compile(r'(?:ст\.?|стат[те]\w*|ч\.\s*\d+\s*ст\.?)\s*(?:[\d\s,–\-ч.та і]*?)\b286\b|\b286\s*(?:КАС|Кодексу\s+адміністративного)', re.I)
 SUBJ286 = re.compile(r'постанов\w*\s+(?:\S+\s+){0,6}?(?:про\s+(?:притягнення|накладення\s+адміністративного\s+стягнення|адміністративне\s+правопорушення)|у\s+справі\s+про\s+адміністративне\s+правопорушення)'
                      r'|притягнення\s+до\s+адміністративної\s+відповідальності|закрит\w*\s+(?:\S+\s+){0,3}справ\w*\s+про\s+адміністративне\s+правопорушення', re.I)
 FINRE = re.compile(r'(?:закрити\s+провадження|провадження\s+(?:у\s+(?:\S+\s+)?справі\s+)?(?:№\s*\S+\s+)?закрити|залишити\s+(?:позовну\s+заяву|позов|адміністративний\s+позов)\s+без\s+розгляду'
@@ -198,7 +203,8 @@ def dani(a):
     y0 = a.roky_vid or vid.year
     y1 = dt.date.today().year
     ed = os.path.join(TUT, 'edrsr_vybirka.py')
-    if run(['python3', '-I', ed, 'meta', '--years', f'{y0}-{y1}', '--court', a.sud_kod, '--kind', a.vyd, '--out', 'docs.tsv'], out):
+    if run(['python3', '-I', ed, 'meta', '--years', f'{y0}-{y1}', '--court', a.sud_kod, '--kind', a.vyd, '--include-removed',
+            '--out', 'docs.tsv'], out):         # 1.4 (№ 77): вилучене рішення (status 0) теж завершує справу
         sys.exit('Вибірку ЄДРСР не отримано (див. повідомлення edrsr_vybirka.py).')
     if not a.bez_navantazhennia:
         run(['python3', '-I', ed, 'meta', '--years', f'{y0}-{y1}', '--court', a.sud_kod, '--out', 'vsi.tsv'], out)
@@ -210,7 +216,7 @@ def dani(a):
     d = pd.read_csv(os.path.join(out, 'docs.tsv'), sep='\t', dtype=str)
     t = d[(d.adjudication_date <= str(do) + 'T99') & d.judgment_code.isin(['2', '3', '5'])]
     have = {f[:-4] for f in os.listdir(os.path.join(out, 'texts'))} if os.path.isdir(os.path.join(out, 'texts')) else set()
-    t = t[~t.doc_id.isin(have)]
+    t = t[~t.doc_id.isin(have) & (t.status.fillna('1') != '0' if 'status' in t else True)]
     t.to_csv(os.path.join(out, '_texts_in.tsv'), sep='\t', index=False)
     print(f'Текстів до завантаження: {len(t)} (≈ {len(t) // 600 + 1} хв)')
     if len(t):
@@ -250,8 +256,13 @@ class Teksty:
 
 
 def is_open(t):
+    """Чи відкрито ухвалою провадження. 1.4 (№ 82): за резолютивною частиною (вид OPEN — ukhvaly_stan_sprav.py). Раніше слова шукали в
+    останніх двох третинах тексту (коротка ухвала з довгим роз'ясненням прав — «не відкрито») або в перших 600 знаках (повернення чи
+    залишення без руху, де відкриття лише згадано, — «відкрито»). Без резолютивної частини — як раніше."""
     if not t:
         return False
+    if za.pochatok_rez(t) is not None:
+        return uss.vyd_akta('Ухвала', uss.clean(t))[0] == 'OPEN'
     low = t.lower(); tail = low[len(low) // 3:]
     if re.search(r'відмовити\s+у\s+відкритті', tail) and not OPEN_RES.search(tail):
         return False
@@ -285,7 +296,7 @@ def receipt_from_text(t):
 
 
 def kluch(s):
-    return re.sub(r'-[кца]$', '', re.sub(r'\s', '', str(s)))
+    return ks.kliuch(str(s))                     # 1.4 (аудит № 10): спільний ключ справи — будь-яке тире й суфікс
 
 
 def prizv(judge, merge):
@@ -318,7 +329,10 @@ def analiz(a):
     pf = os.path.join(out, 'prot.tsv')
     if os.path.exists(pf):
         p = pd.read_csv(pf, sep='\t', dtype=str)
-        p['pdate'] = pd.to_datetime(p.doc_create_date.fillna(p.distribution_start).fillna(p.entry_date)).dt.date
+        # 1.4 (№ 81): дата розподілу — лише distribution_start; дата внесення чи створення протоколу — тільки для порядку протоколів
+        den = lambda s: pd.to_datetime(s.str[:10], errors='coerce').dt.date
+        p['pdate'] = den(p.distribution_start)
+        p['poriadok'] = den(p.distribution_start.fillna(p.entry_date).fillna(p.doc_create_date))
         p['sur'] = p.reporting_judge.map(lambda s: prizv(s, merge))
         p['key'] = p.case_number.map(kluch)
         pg = dict(tuple(p.groupby('key')))
@@ -350,8 +364,10 @@ def analiz(a):
             if r_ and r_ <= hi:
                 rec, rec_src = r_, 'текст ухвали/рішення'; break
         pp = pg.get(key)
-        pp = pp.sort_values('pdate') if pp is not None else None
+        pp = pp.sort_values(['poriadok', 'doc_id'], kind='stable', na_position='first') if pp is not None else None
         first_prot = pp.pdate.iloc[0] if pp is not None and len(pp) else None
+        if pd.isna(first_prot):                      # дата розподілу за першим протоколом невідома
+            first_prot = None
         foreign = not key.startswith(a.prefiks) if a.prefiks else False
         lo = first_prot - dt.timedelta(days=45) if first_prot else None
         if rec is not None and (rec > hi or (lo and rec < lo) or (foreign and first_prot)):
@@ -360,9 +376,11 @@ def analiz(a):
             rec, rec_src = first_prot, 'протокол розподілу'
         to_j = to_j_t = None
         if pp is not None:
-            pj = pp[(pp.sur == surn) & (pp.pdate <= dec.adj)]
+            pj = pp[(pp.sur == surn) & pp.poriadok.map(lambda x: pd.isna(x) or x <= dec.adj)]
             if len(pj):
                 to_j, to_j_t = pj.pdate.iloc[-1], pj.protocol_type.iloc[-1]
+                if pd.isna(to_j):
+                    to_j, to_j_t = None, f"{to_j_t if isinstance(to_j_t, str) else 'протокол'} (дата розподілу невідома)"
         blob = ' '.join(x for x in [txt(op.doc_id) if op is not None else None, dtx] if x)
         subj = ' '.join(x[:2500] for x in [txt(op.doc_id) if op is not None else None, dtx] if x)
         new = (rec >= nv) if rec is not None else None
@@ -389,6 +407,8 @@ def analiz(a):
             return True
         if 2000 + x._y < nv.year:
             return None if (a.prefiks and x._pref != a.prefiks) else False
+        if (nv.month, nv.day) == (1, 1):            # 1.4: номер цього року — справа надійшла не раніше 1 січня
+            return True
         m = mezha.get(x._pref)
         return None if m is None or pd.isna(m) else bool(x._n > m)
     r['new'] = r.apply(novyi, axis=1)
@@ -444,7 +464,20 @@ def analiz(a):
         v['suti'] = v.judgment_code.isin(['1', '2', '3'])
         nav = v
     zvit = vyvid(a, r, pz, nav, kat_nazva, stan_note, out)
-    json.dump(zvit, open(os.path.join(out, 'pidsumok.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1, default=str)
+    nevid = int((r.kat & r.new.isna()).sum())
+    zvit['nadkhodzhennia_nevidome'] = nevid
+    if nevid:
+        zvit.setdefault('poperedzhennia', []).append(
+            f'Для {nevid} справ не встановлено, чи надійшли вони з дати --nadkhodzhennia-vid: у порівняння не ввійшли («невідомо» в аркуші '
+            '«Усі_справи»).')
+    bez_daty = int(r.to_judge_type.fillna('').str.endswith('(дата розподілу невідома)').sum())
+    zvit['bez_daty_rozpodilu'] = bez_daty
+    if bez_daty:
+        zvit.setdefault('poperedzhennia', []).append(
+            f'У {bez_daty} справах протокол судді не має дати розподілу: дату надходження до судді не вказано, до середнього строку '
+            'за нею справи не входять (дата внесення чи створення протоколу — не дата розподілу).')
+    with open(os.path.join(out, 'pidsumok.json'), 'w', encoding='utf-8') as f_:
+        json.dump(zvit, f_, ensure_ascii=False, indent=1, default=str)
     print(json.dumps(zvit, ensure_ascii=False, indent=1, default=str))
 
 

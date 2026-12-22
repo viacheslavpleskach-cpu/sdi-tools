@@ -2,7 +2,8 @@
 """Матриця «до / після» незалежного аудиту ЄДРСР для наступної рецензії: усі 32 знахідки раунду 1 — стан, скрипти
 з версіями й комітами, регресійні тести і їхній результат на коді до виправлень і на поточному коді.
 
-Автор: В'ячеслав Плескач. Версія 1.3.0 (21.12.2026; рецензія раунду 3 аудиту ЄДРСР, черга Г — пакет R4): склад
+Автор: В'ячеслав Плескач. Версія 1.3.1 (22.12.2026, № 83): невдача всередині subTest і помилка setUpClass зараховуються самому
+тесту — раніше такий тест показувався як «проходить». Версія 1.3.0 (21.12.2026; рецензія раунду 3 аудиту ЄДРСР, черга Г — пакет R4): склад
 розширюється новими знахідками (onovyty --z-failu з "novyi": true — № більший за наявні, обов'язкові seriozn, sut,
 stan, cherga); база «до» знахідки — поле "baza" з набором комітів bazy_raundiv складу (типово — bazy, раунд 1);
 третій репозиторій edrsr-indeks (--indeks) і тести-скрипти «репозиторій:файл:skrypt» (код 0 — ok; «до» — поточний
@@ -41,7 +42,7 @@ stan, cherga); база «до» знахідки — поле "baza" з наб�
 """
 import argparse, datetime, json, os, re, shutil, subprocess, sys, tempfile
 
-VERSIIA = '1.3.0'
+VERSIIA = '1.3.1'
 REPOZYTORII = ('edrsr-tool', 'sdi-tools', 'edrsr-indeks')
 TUT = os.path.dirname(os.path.abspath(__file__))
 SKLAD = os.path.join(TUT, 'audyt_edrsr_matrytsia.json')
@@ -62,14 +63,21 @@ r = unittest.TestResult()
 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
     suite.run(r)
 stan = {t.id(): 'ok' for t in vsi}
+def poznachyty(t, s):
+    # 1.3.1 (№ 83): невдача в subTest — невдача самого тесту; помилка setUpClass / setUpModule — усіх його тестів
+    i = getattr(t, 'test_case', t).id()
+    m = i[i.find('(') + 1:-1] if i.startswith(('setUp', 'tearDown')) and i.endswith(')') else ''
+    for k in ([k for k in stan if k.startswith(m + '.')] if m else [i]):
+        stan[k] = s
 for t, _ in r.failures:
-    stan[t.id()] = 'fail'
+    poznachyty(t, 'fail')
 for t in r.unexpectedSuccesses:
     stan[t.id()] = 'fail'
 for t, _ in r.errors:
-    stan[t.id()] = 'error'
+    poznachyty(t, 'error')
 for t, _ in r.skipped:
-    stan[t.id()] = 'skip'
+    if stan.get(getattr(t, 'test_case', t).id()) == 'ok':
+        poznachyty(t, 'skip')
 for t, _ in r.expectedFailures:
     stan[t.id()] = 'ok'
 json.dump(stan, open(vyhid, 'w', encoding='utf-8'), ensure_ascii=False)
