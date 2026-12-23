@@ -25,12 +25,17 @@ protokoly_indeks.py, protokoly_portal.py, spisok_poshuk.py, ukhvaly_stan_sprav.p
 1.4.0 (23.12.2026; реєстр пропозицій № 344): pidhotuvaty_pib — нестандартні записи ПІБ (латинські літери-двійники, дефіс із пробілами,
 лапка замість апострофа, подвоєні ініціали, друге прізвище в дужках); та сама функція, що в edrsr.py. slova_pib, prizvyshche — на її основі;
 inshi_prizvyshcha — прізвища з дужок; defis_pib — поле складу для пошуку прізвища.
+
+1.5.0 (24.12.2026; повний аудит 23.12.2026, № 1, 2, 5, 6): запит користувача — однаково в усіх скриптах. nomery_zapytu — номери справ
+з --case («№ …», «справа № …», роздільник «;»), pidkazka_nomera — рік чотирма цифрами, номер провадження замість справи,
+nomery_bez_zapysiv — номери, за якими нічого не знайдено; poriadok_dat — дата «з» пізніша за «до». osoba, zbig_osoby, sklad
+перенесено з protokoly_poshuk.py; Suddia — фільтр --judge за особою, а не за підрядком («Вигаданко С.В.» = «Вигаданко Сергій Володимирович»).
 """
 import csv
 import io
 import re
 
-VERSIIA = '1.4.0'
+VERSIIA = '1.5.0'
 KLIUCH_VERSIIA = 2
 PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u2060\ufeff'
 _PROBILY_RE = re.compile('[' + re.escape(PROBILY) + ']+')
@@ -235,3 +240,174 @@ def nomery_z_tekstu(tekst):
         kilka = len(re.findall(r'(?<![\d/])\d+/\d+/\d{2}(?!\d)', v)) > 1            # «757/1/24-к 757/2/24» — два номери
         nomery += [x.strip('"«»“”„()') for x in re.split(r'[\s,;№]+', v)] if kilka else [v.strip(' \t"«»“”„')]
     return list(dict.fromkeys(x for x in nomery if re.search(r'\d', x))), bez_kolonky
+
+
+# ---------------------------------------------------------------- 1.5.0: запит користувача (повний аудит 23.12.2026, № 1, 2, 5, 6)
+PREFIKS_NOMERA = re.compile(r'^[\s"\'«“„(]*(?:у\s+)?(?:номери?\s+)?(?:судов\w+\s+)?(?:справ\w*(?=[\s№:]))?[\s№:]*', re.I)
+
+
+def nomery_zapytu(zapyt):
+    """Аргумент --case → (номери без повторів, попередження). Роздільники — кома, «;», розрив рядка; «№», «справа №» і лапки —
+    не частина номера; два номери через пробіл — два номери. Шаблони з % лишаються. Невідомий формат не відкидається:
+    «990SCGC/16/25», «1-кп-2223/24», «10/б-711» — законні номери. Частина без цифр — не номер: про неї попередження."""
+    nomery, uvahy = [], []
+    for x in re.split(r'[,;\n\r\t]+', zapyt or ''):
+        v = PREFIKS_NOMERA.sub('', x).strip(' \t"\'«»“”„()')
+        if not v:
+            if x.strip():
+                uvahy.append(f'«{x.strip()}» — не номер справи: пропущено')
+        elif not re.search(r'\d', v):
+            uvahy.append(f'«{v}» — не номер справи (немає цифр): пропущено')
+        elif len(re.findall(r'(?<![\d/])\d+/\d+/\d{2}(?!\d)', v)) > 1:            # «757/1/24-к 757/2/24» — два номери
+            nomery += [t for t in re.split(r'[\s№]+', v) if re.search(r'\d', t)]
+        else:
+            nomery.append(v)
+    return list(dict.fromkeys(nomery)), uvahy
+
+
+def pidkazka_nomera(nomer):
+    """Чому за номером могло нічого не знайтися: рік чотирма цифрами чи номер провадження; '' — підказки немає."""
+    n = re.sub(r'\s+', '', nomer or '').lower()
+    m = re.fullmatch(r'(\d+/\d+)/20(\d\d)(-[^/\d-]{1,4})?', n)
+    if m:
+        return f'рік у номері справи пишуть двома цифрами: «{m[1]}/{m[2]}{m[3] or ""}»'
+    if re.fullmatch(r'(?:\d{1,2}(?:-?[а-яіїєґa-z]{1,4})?|[а-яіїєґa-z])/\d+/\d+/(?:20)?\d\d(?:-[^/\d-]{1,4})?', n):
+        return 'схоже на номер провадження, а не справи (номер справи — без «1-кс/», «2/», «22-ц/» на початку; він може бути зовсім іншим)'
+    return ''
+
+
+def nomery_bez_zapysiv(zapytani, znaideni):
+    """[(номер, підказка)] — номери запиту (без шаблонів), яких немає серед знайдених; порівняння — за ключем із літерами-двійниками."""
+    ye = {kliuch(z) for z in znaideni}
+    out = []
+    for n in zapytani:
+        if '%' in n or '_' in n or any(k in ye for k in dviinyky(kliuch(n))[0]):
+            continue
+        out.append((n, pidkazka_nomera(n)))
+    return out
+
+
+def uvahy_bez_zapysiv(zapytani, znaideni, shcho='записів', maks=20):
+    """Готові попередження про номери без жодного запису: у запиті з кількома справами така справа не випадає мовчки."""
+    bez = nomery_bez_zapysiv(zapytani, znaideni)
+    out = [f'за номером «{n}» {shcho} не знайдено: {p}' for n, p in bez if p]
+    prosti = [n for n, p in bez if not p]
+    if prosti:
+        out.append(f'{shcho} не знайдено за номером: ' + ', '.join(prosti[:maks]) + (f' … (усього {len(prosti)})' if len(prosti) > maks else ''))
+    return out
+
+
+def poriadok_dat(vid, do):
+    """Дати РРРР-ММ-ДД (або date) → (з, до, попередження). Переставлені дати повертаються на місце з попередженням, як у npa.py."""
+    if vid and do and vid > do:
+        return do, vid, f'дата «з» ({vid}) пізніша за дату «до» ({do}): шукаю за період {do} – {vid}'
+    return vid, do, ''
+
+
+# ПІБ судді: перенесено з protokoly_poshuk.py 2.1.0–2.7.6 без змін
+ROLI = re.compile(r"(?i)(?:^|[,;]\s*)((?:головуючий|суддя|слідчий|член|запасний)[^,;:]{0,60}?)\s*:\s*")
+
+
+def osoba(tekst):
+    """ПІБ → (прізвище, [компоненти: (буква, повне слово або '')]) або None, якщо прізвища немає.
+    «Коваль І.П.», «Коваль Іван Петрович», «І.П. Коваль», «Коваль ІП» (ініціали великими без крапок)."""
+    toks = slova_pib(tekst)                                # 2.7.6: «Овсеп"ян», «Ватажок - Сташинська»
+    misce = misce_prizvyshcha(toks)                       # 2.5.1: порядок слів — спільна функція
+    komp = []
+    for i, t in enumerate(toks):
+        if len(t) == 1 or (i > 0 and i != misce and len(t) <= 3 and t.isupper() and t.isalpha() and len(toks) <= 3):
+            komp += [(c.lower(), '') for c in t]          # ініціал(и)
+        else:
+            komp.append((t[0].lower(), t.lower()))
+    if misce is None:
+        return None
+    pr = misce if misce else next((i for i, (_, w) in enumerate(komp) if w), None)
+    if pr is None:
+        return None
+    return komp[pr][1], [c for i, c in enumerate(komp) if i != pr]
+
+
+def zbig_osoby(zapyt, imia):
+    """Рівень збігу особи з полем: 'точний', 'скорочений', 'неповний' або None (інше прізвище чи суперечність)."""
+    q, v = osoba(zapyt), osoba(imia)
+    if not q or not v or q[0] != v[0] and q[0] not in inshi_prizvyshcha(imia) and v[0] not in inshi_prizvyshcha(zapyt):
+        return None
+    riven = 'точний'
+    for i in range(max(len(q[1]), len(v[1]))):
+        a = q[1][i] if i < len(q[1]) else None
+        b = v[1][i] if i < len(v[1]) else None
+        if a is None or b is None:
+            riven = 'неповний'
+            continue
+        if a[0] != b[0] or (a[1] and b[1] and a[1] != b[1]):
+            return None                                   # суперечливі ініціали чи ім'я
+        if bool(a[1]) != bool(b[1]) and riven == 'точний':
+            riven = 'скорочений'
+    if not q[1] or not v[1]:
+        riven = 'неповний'
+    return riven
+
+
+def sklad(pole):
+    """Поле складу → [(роль малими, ПІБ)] або None, якщо ролей не розпізнано."""
+    pole = pole or ''
+    ms = list(ROLI.finditer(pole))
+    if not ms:
+        return None
+    return [(m.group(1).strip().lower(), pole[m.end():ms[i + 1].start() if i + 1 < len(ms) else len(pole)].strip(' ,;'))
+            for i, m in enumerate(ms)]
+
+
+class Suddia:
+    """Фільтр --judge за особою: «Вигаданко С.В.», «Вигаданко С. В.», «С.В. Вигаданко», «Вигаданко Сергій Володимирович» — той самий суддя; лише
+    прізвище — усі особи з таким прізвищем (не частина іншого прізвища: «Невигаданко» — ні). Кілька записів ПІБ — через «;»."""
+    RIVNI = {'точний': 3, 'скорочений': 2, 'неповний': 1}
+
+    def __init__(self, zapyt):
+        self.zapyt = zapyt or ''
+        self.zapysy = [z.strip() for z in self.zapyt.split(';') if z.strip()]
+        self.osoby = [osoba(z) for z in self.zapysy]
+        if not self.zapysy or any(not o or len(o[0]) < 2 for o in self.osoby):
+            raise ValueError(f'--judge «{self.zapyt}»: немає прізвища (потрібно «Прізвище І.Б.», повне ПІБ або прізвище повністю)')
+        self._kesh, self.zbihy, self.podibni = {}, {}, {}
+
+    def riven(self, pole):
+        """Поле з одним чи кількома суддями (з ролями чи без) → рівень збігу або None."""
+        if pole in self._kesh:
+            return self._kesh[pole]
+        naikr = None
+        for imia in ([i for _, i in sklad(pole) or []] or re.split(r'[,;]', pole or '')):
+            for z, o in zip(self.zapysy, self.osoby):
+                r = zbig_osoby(z, imia)
+                if r:
+                    self.zbihy[' '.join(imia.split())] = r
+                    if naikr is None or self.RIVNI[r] > self.RIVNI[naikr]:
+                        naikr = r
+                elif imia and o[0] in defis_pib(imia):
+                    self.podibni[' '.join(imia.split())] = 1
+        self._kesh[pole] = naikr
+        return naikr
+
+    def uvahy_sudy(self, sudy):
+        """Записи з кількох судів: у відкритих даних суддю записано без ідентифікатора, тож це можуть бути тезки."""
+        sudy = sorted({x for x in sudy if x})
+        return [f'записи судді «{self.zapyt}» — з {len(sudy)} судів, можливі тезки (уточнити судом): ' + '; '.join(sudy[:6])
+                + (' …' if len(sudy) > 6 else '')] if len(sudy) > 1 else []
+
+    def uvahy(self):
+        """Попередження: записи, що збіглися неповно; тезки за самим прізвищем; якщо збігу немає — подібні записи."""
+        out = []
+        if not self.zbihy:
+            if self.podibni:
+                out.append(f'суддю «{self.zapyt}» не знайдено; подібні записи: ' + '; '.join(sorted(self.podibni)[:8])
+                           + (' …' if len(self.podibni) > 8 else ''))
+            return out
+        lyshe = [z for z, o in zip(self.zapysy, self.osoby) if not o[1]]
+        if lyshe:
+            out.append(f'--judge «{"; ".join(lyshe)}» — лише прізвище: можливі тезки; записи, що збіглися: '
+                       + '; '.join(sorted(self.zbihy)[:10]) + (' …' if len(self.zbihy) > 10 else ''))
+        else:
+            nep = sorted(i for i, r in self.zbihy.items() if r == 'неповний')
+            if nep:
+                out.append('неповний збіг ПІБ — перевірити, чи це той самий суддя: ' + '; '.join(nep[:8]) + (' …' if len(nep) > 8 else ''))
+        return out

@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -81,6 +82,21 @@ class Osnova(unittest.TestCase):
 
     def tekst(self, mode="accept"):
         return [rd.view(p, mode).strip() for p in rd.Pkg(str(self.t / "r.docx")).paras()]
+
+
+class TestFormuly(unittest.TestCase):
+    """24.12.2026 (повний аудит 23.12.2026, № 16): текст, який скрипт вставляє сам, не має порушувати зводу редагування."""
+    @unittest.skipIf(docx is None, "немає python-docx")
+    def test_perevirka(self):
+        self.assertEqual(rd.PEREVIRKA, "Перевірку та дослідження наведених обставин здійснюватиме дисциплінарний інспектор під час підготовки "
+                                       "дисциплінарної справи до розгляду.")
+        korin = pathlib.Path(rd.__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as t:
+            f = pathlib.Path(t) / "f.txt"
+            f.write_text("\n\n".join([rd.PEREVIRKA, *rd.KERUIUCHYS.values(), *rd.APPEALS.values()]), encoding="utf-8")
+            subprocess.run([sys.executable, "-I", str(korin / "vrp_lint.py"), str(f), "--out", t + "/l.md", "--json", t + "/l.json"], check=True, stdout=subprocess.DEVNULL)
+            hits = json.loads(pathlib.Path(t, "l.json").read_text(encoding="utf-8"))["hits"]
+        self.assertEqual([h["id"] for h in hits], [])
 
 
 class TestTretiaPalata(Osnova):

@@ -626,6 +626,58 @@ class HudocKeshVypusku(AudytRaund5HudocKesh):
                     self.assertEqual(self.mitky(), ("v1",) * 3)
 
 
+class HudocZapyt(_Vydacha):
+    """0.10.7 (повний аудит 23.12.2026, № 2, 11, 26): назва справи замість номера, «заява № …», помилка запиту — не «0»."""
+
+    def setUp(self):
+        super().setUp()
+        self.baza(dok("001-1"), dok("001-2", languageisocode="UKR", doctype="HJUDUKR", docname="CASE OF IVANENKO v. UKRAINE - " + MIN),
+                  dok("001-3", appno="300/12", docname="CASE OF PETRO IVANENKO v. UKRAINE", ecli="E3"),
+                  dok("001-4", appno="400/13", docname="CASE OF SHCHERBAKOVA v. UKRAINE - " + MIN, languageisocode="UKR", doctype="HJUDUKR", ecli="E4"),
+                  dok("001-5", appno="500/14", docname="CASE OF PETRENKO v. UKRAINE", ecli="E5"))
+
+    def pereklad(self, x):
+        o, e = self.main("pereklad", x, "--bez-nazv")
+        return [r.split("\t")[0] for r in o.splitlines()[1:]], e
+
+    def test_za_nazvoiu(self):
+        etalon = self.pereklad("400/13")[0]
+        self.assertEqual(etalon, ["001-4"])
+        for z in ("заява № 400/13", "№ 400/13", "400/2013", "Щербакова", "щербакова проти України", "Shcherbakova v. Ukraine", "справа «Щербакова проти України»"):
+            self.assertEqual(self.pereklad(z)[0], etalon, z)
+        self.assertEqual(self.pereklad("Іваненко")[0], ["001-2"])                 # переклад є лише в однієї зі справ із такою назвою
+        self.assertIn("без українського перекладу", self.pereklad("Іваненко")[1])
+
+    def test_nazva_bez_perekladu_i_nevidoma(self):
+        self.assertIn("українського перекладу в HUDOC", self.pereklad("Петренко")[1])
+        self.assertIn("не означає, що перекладу немає", self.pereklad("Неіснуючий")[1])
+        self.assertIn("потрібен", self.pereklad("справа проти України")[1])
+        self.baza(dok("001-2", languageisocode="UKR", docname="CASE OF IVANENKO v. UKRAINE - " + MIN), dok("001-6", languageisocode="UKR", appno="600/15", docname="CASE OF O. IVANENKO v. UKRAINE - " + MIN))
+        o, e = self.pereklad("Іваненко")
+        self.assertEqual(o, [])
+        self.assertIn("600/15", e)
+        self.assertIn("100/10", e)
+
+    def test_pomylka_zapytu_ne_nul(self):
+        for a, slovo in ((("meta", "--derzhava", "UKR", "--porushennia", "99"), "такої статті"), (("meta", "--stattia", "P99-1"), "такої статті"), (("poshuk", '"непарна'), "лапок")):
+            self.assertIn(slovo, self.main(*a)[1], a)
+        for st in ("6 § 1", "14+8", "P1-1", "35-3-a", "8", "46"):
+            self.assertTrue(hudoc.stattia_ye(hudoc.norm_stattia(st)), st)
+        self.api = []
+        self.assertIn("фраза українська", self.main("poshuk", "незалежність суду")[1])
+        self.assertNotIn("фраза українська", self.main("poshuk", "незалежність суду", "--typ", "pereklady")[1])
+
+    def test_zaiava(self):
+        for z in ("заява № 21722/11", "заяви №№ 21722/11", "application no. 21722/11", "№21722/11", "21722/2011"):
+            self.assertEqual(hudoc.norm_zaiava(z), "21722/11", z)
+
+    def test_tema(self):
+        k = [dict.fromkeys(("id", "tema", "pidtema", "teza", "sprava_ukr", "sprava_en", "zaiava", "data", "punkty", "stattia", "tsytata_en", "tsytata_ukr", "status_kartky", "pereklad_status"), "") | dict(id="1", tema="Тема А", stattia="6-1")]
+        with patch.object(hudoc, "pozytsii_dani", lambda o: k):
+            self.assertIn("Є: Тема А", self.main("pozytsii", "--tema", "немає")[1])
+            self.assertIn("Карток: 1 з 1", self.main("pozytsii", "--stattia", "6 § 1")[1])
+
+
 del AudytRaund5HudocKesh
 
 if __name__ == "__main__":

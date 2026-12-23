@@ -14,7 +14,7 @@
   struktura   розділи й перевірка нумерації пунктів документа: struktura 001-115871
   predmet     пакетом: предмет справи, ключові слова шапки, висновки, підстави неприйнятності: predmet --z-file r.tsv
   report      реєстр Excel і зведений PDF із закладками: report --z-file r.tsv --xlsx r.xlsx --pdf r.pdf
-  pereklad    українські переклади справи: pereklad 21722/11
+  pereklad    українські переклади справи: pereklad 21722/11 (або назва: pereklad "Олександр Волков")
   vykonannia  стан виконання (HUDOC-EXEC): vykonannia 21722/11
   slovnyky    словники HUDOC (тезаурус, органи, типи)
   pozytsii    картки позицій: pozytsii незалежність --stattia 6-1 [--povno]
@@ -44,6 +44,10 @@ summary» будь-де в назві (і перед «[Ukrainian Translation]»
 0.10.0 (indeks/hudoc.sqlite, meta.json, lokalni.json, ~/.cache/hudoc/slovnyky.json) — не читаються (стан не
 підтверджено: індекс завантажується знову, ≈62 МБ) і видаляються після першого перемикання. indeks --stan показує
 покоління.
+0.10.7 (24.12.2026) — повний аудит 23.12.2026, № 2, 11, 26: pereklad приймає й назву справи («Олександр Волков», "Oleksandr
+Volkov") — раніше «Нічого не знайдено» і код 0, хоча переклад є; кілька справ із такою назвою — перелік заяв; --zaiava «заява № …»;
+неіснуюча стаття (--porushennia 99), непарні лапки у фразі, невідома --tema — помилка з поясненням, а не 0; 0 за українською фразою в
+англійських текстах — підказка (README).
 0.10.6 (22.12.2026) — самоперевірка після аудиту: meta.json випуску не того типу — попередній комплект, а не помилка; після
 невдалої активації нового випуску кожен запуск попереджає про старий індекс (раніше 6 год — мовчки); файли кешу порожні,
 обрізані чи пошкоджені одночасним записом — як відсутні; фраза пошуку з OR береться в дужки (без них HUDOC губив збіги); «знайдено N» з --limit — «≥N», якщо відповідних більше (README).
@@ -55,7 +59,7 @@ import contextlib, contextvars, tempfile, zlib
 import argparse, collections, csv, datetime as dt, gzip, hashlib, html.parser, json, os, re, shutil, sqlite3, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-VERSIA = "0.10.6"
+VERSIA = "0.10.7"
 UA = f"sdi-tools-hudoc/{VERSIA} (+https://github.com/viacheslavpleskach-cpu/espl-hudoc)"
 ECHR = "https://hudoc.echr.coe.int"
 EXEC = "https://hudoc.exec.coe.int"
@@ -907,9 +911,10 @@ def teka_dlia(shliakh):
 
 
 def norm_zaiava(s):
-    """№ заяви: «21722-11», « no. 21722/11 », «№21722/11», «21722/2011» → «21722/11»."""
-    t = (s or "").strip()
-    t = re.sub(r"^(?:no\.?|nos\.?|№|N°)\s*", "", t, flags=re.I).strip()
+    """№ заяви: «21722-11», « no. 21722/11 », «№21722/11», «заява № 21722/11», «21722/2011» → «21722/11»."""
+    t = (s or "").strip().strip("«»\"'")
+    t = re.sub(r"^(?:заяв[аиу]?|application|app\.?)\s*", "", t, flags=re.I)
+    t = re.sub(r"^(?:no\.?|nos\.?|№+|N°)\s*", "", t, flags=re.I).strip()
     m = re.fullmatch(r"(\d{1,6})\s*[/\-‑–]\s*(\d{2}|\d{4})", t)
     if not m:
         return t
@@ -936,6 +941,15 @@ def sp(x):
 
 def tokeny(v):
     return set(t.strip() for t in (v or "").split(";") if t.strip())
+
+
+def stattia_ye(x):
+    """0.10.7: чи може бути така стаття Конвенції чи Протоколу («6-1», «P1-1», «14+8», старі номери до 66); «99», «P99» — ні."""
+    for c in x.split("+"):
+        m = re.fullmatch(r"(?:(\d{1,2})|P(\d{1,2})|F\d+)(?:-[\w-]+)?", c)
+        if not m or (m[1] and not 1 <= int(m[1]) <= 66) or (m[2] and not 1 <= int(m[2]) <= 16):
+            return False
+    return True
 
 
 def zbih_statti(tok, x):
@@ -971,6 +985,13 @@ def filtry(a, sl):
     except KeyError:
         raise SystemExit("--vazhlyvist: key, 1, 2, 3")
     f["stattia"], f["por"], f["nepor"] = ([norm_stattia(x) for x in sp(v)] for v in (a.stattia, a.porushennia, a.neporushennia))
+    for nazva, vals in (("--stattia", f["stattia"]), ("--porushennia", f["por"]), ("--neporushennia", f["nepor"])):
+        for x in vals:
+            if not stattia_ye(x):
+                raise SystemExit(f"{nazva}: «{x}» — такої статті Конвенції чи Протоколів немає (приклади: 6-1, 8, 14+8, P1-1)")
+    for t in (getattr(a, "tekst", None) or []):
+        if t.count('"') % 2:
+            raise SystemExit(f"Фраза «{t}»: непарна кількість лапок — HUDOC нічого не знайде. Лапки навколо однієї фрази не потрібні.")
     f["zaiava"] = [norm_zaiava(x) for x in sp(a.zaiava)]
     f["ecli"] = (a.ecli or "").strip().upper() or None
     f["vid"], f["do"] = mezhi_dat(a.vid, a.do)
@@ -1391,6 +1412,9 @@ def cmd_meta(a):
     pokaz = f"знайдено {vsogo}, показано {len(rows)} (--limit {a.limit})" if (
         getattr(a, "limit", None) and vsogo != len(rows)) else f"знайдено {len(rows)}"
     log(f"Джерело: {opys}; {pokaz}; запитів до HUDOC {LICHYLNYK['zapyty']}")
+    if not rows and any(re.search(r"[а-яіїєґ]", t, re.I) for t in (getattr(a, "tekst", None) or [])) and not getattr(a, "_filtry", {}).get("ukr"):
+        log("УВАГА: фраза українська, а шукано в рішеннях мовою " + (a.mova or "eng") + " — 0 нічого не доводить: фраза англійською або "
+            "--typ pereklady (українські переклади).")
     f = getattr(a, "_filtry", {})
     if f.get("derzhava") and f.get("por"):
         z = zvedennia_porushen(rows, f, sl)
@@ -2114,6 +2138,55 @@ def metadani_dok(itemid):
     return r[0] if r else None
 
 
+TRANSLIT = {"а": "a", "б": "b", "в": "[vw]", "г": "[hg]", "ґ": "g", "д": "d", "е": "e", "є": "(?:ye|ie|e)", "ж": "zh", "з": "z", "и": "[yi]",
+            "і": "[iy]", "ї": "(?:yi|i|ji)", "й": "(?:y|i|j)?", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s",
+            "т": "t", "у": "u", "ф": "f", "х": "(?:kh|h)", "ц": "(?:ts|c)", "ч": "ch", "ш": "sh", "щ": "(?:shch|sch)", "ь": "'?", "ю": "(?:yu|iu|ju)",
+            "я": "(?:ya|ia|ja)", "'": "'?", "ы": "y", "э": "e", "ё": "(?:yo|io|e)"}
+SLUZHBOVI = {"справа", "справі", "справу", "проти", "україни", "україна", "case", "of", "v", "vs", "ukraine", "c", "affaire", "та", "інші", "інших", "and", "others"}
+
+
+def vyrazy_nazvy(nazva):
+    """Слова назви справи → регулярні вирази для docname HUDOC (латиницею; кирилиця — з варіантами транслітерації)."""
+    slova = [w for w in re.findall(r"[\w'’ʼ`-]+", (nazva or "").lower()) if w not in SLUZHBOVI and not w.isdigit()]
+    out = []
+    for w in slova:
+        w = re.sub("[’ʼ`]", "'", w)
+        out.append(re.compile(r"(?<!\w)" + "".join(TRANSLIT.get(c, re.escape(c)) for c in w) + r"(?!\w)", re.I))
+    return out
+
+
+def zaiavy_za_nazvoiu(nazva):
+    """0.10.7: назва справи → ({заява: назва} серед українських перекладів, {заява: назва} серед решти документів індексу)."""
+    vyrazy = vyrazy_nazvy(nazva)
+    if not vyrazy:
+        raise SystemExit(f"pereklad «{nazva}»: потрібен № заяви (21722/11), ID документа (001-…) або назва справи.")
+    db = onovyty_indeks(tykho=True)
+    if not db:
+        raise SystemExit(f"pereklad «{nazva}»: пошук за назвою потребує індексу, а його немає — вкажіть № заяви (напр. 21722/11).")
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    con.create_function("nazva_zbih", 1, lambda s: int(all(v.search((s or "").replace("’", "'")) for v in vyrazy)))
+    ukr, inshi = {}, {}
+    for d, app, mova in con.execute("SELECT docname, appno, languageisocode FROM echr WHERE nazva_zbih(docname) ORDER BY kpdate"):
+        for z in sorted(tokeny(app))[:1]:                       # перша заява справи: інші лише дублювали б рядки
+            (ukr if mova == "UKR" else inshi).setdefault(z, re.sub(r"\s+-\s+\[.*$", "", d or ""))
+    con.close()
+    return ukr, {k: v for k, v in inshi.items() if k not in ukr}
+
+
+def pereklad_za_nazvoiu(nazva):
+    ukr, inshi = zaiavy_za_nazvoiu(nazva)
+    znaideno = ukr or inshi
+    if not znaideno:
+        raise SystemExit(f"Справи з назвою «{nazva}» в індексі HUDOC не знайдено — це не означає, що перекладу немає: вкажіть № заяви (напр. 21722/11).")
+    if len(znaideno) > 1:
+        raise SystemExit(f"За назвою «{nazva}» — {len(znaideno)} справ" + (" з українським перекладом" if ukr else ", українських перекладів в індексі немає")
+                         + "; повторіть із № заяви:\n" + "\n".join(f"  {z}\t{n}" for z, n in list(znaideno.items())[:25])
+                         + ("\n  …" if len(znaideno) > 25 else ""))
+    z, n = next(iter(znaideno.items()))
+    log(f"За назвою «{nazva}»: {n}, заява № {z}" + (f". Інші справи з такою назвою, без українського перекладу в індексі: {len(inshi)}" if ukr and inshi else ""))
+    return ukr_pereklady(appno=z)
+
+
 def cmd_pereklad(a):
     x = a.sprava
     if re.match(r"^00\d-", x):
@@ -2122,8 +2195,12 @@ def cmd_pereklad(a):
         rez = pereklady_aktu(m)
         u, prychyna, akt = vybraty_pereklad(m, rez)
         log(f"Переклад акта {x}: " + (f"{u['itemid']} ({u['status']})" if u else prychyna))
-    else:
+    elif re.fullmatch(r"\d{1,6}/\d{2}", norm_zaiava(x)):
         rez = ukr_pereklady(appno=norm_zaiava(x))
+    else:
+        rez = pereklad_za_nazvoiu(x)
+    if not rez:
+        log("УВАГА: українського перекладу в HUDOC за цим запитом немає; переклади є й поза HUDOC (сайт Мін'юсту, «Голос України»).")
     if not a.bez_nazv:
         rez = dodaty_nazvy(rez)
     for x in rez:   # позначки нумерації — для перекладів Мін'юсту (таблиця індексу, № 216)
@@ -2389,6 +2466,10 @@ def pozytsii_dani(onovyty=False):
 def cmd_pozytsii(a):
     kartky = pozytsii_dani(a.onovyty)
     slova = [x.lower() for x in a.slova]
+    temy = sorted({k["tema"] for k in kartky})
+    if a.tema and not any(a.tema.lower() in (k["tema"] + " " + k["pidtema"]).lower() for k in kartky):
+        raise SystemExit(f"--tema «{a.tema}»: такої теми немає. Є: {'; '.join(temy)}")
+    a.stattia = norm_stattia(a.stattia) if a.stattia else None
     rez = []
     for k in kartky:
         if a.id and k["id"] not in sp(a.id):
@@ -2553,7 +2634,7 @@ def main():
     p.add_argument("--vyvid"); p.set_defaults(f=cmd_predmet)
     p = sp_.add_parser("report"); p.add_argument("itemid", nargs="*"); p.add_argument("--z-file")
     p.add_argument("--xlsx"); p.add_argument("--pdf"); p.add_argument("--force", action="store_true"); p.set_defaults(f=cmd_report)
-    p = sp_.add_parser("pereklad"); p.add_argument("sprava", help="номер заяви або itemid"); p.add_argument("--vyvid")
+    p = sp_.add_parser("pereklad"); p.add_argument("sprava", help="номер заяви, itemid або назва справи"); p.add_argument("--vyvid")
     p.add_argument("--bez-nazv", action="store_true", help="не завантажувати тексти перекладів по українську назву"); p.set_defaults(f=cmd_pereklad)
     p = sp_.add_parser("vykonannia"); p.add_argument("zaiava"); p.add_argument("--ostanni", type=int, default=8); p.set_defaults(f=cmd_vykonannia)
     p = sp_.add_parser("slovnyky"); p.add_argument("--onovyty", action="store_true"); p.add_argument("--tezaurus", help="пошук слова в тезаурусі; * — увесь"); p.set_defaults(f=cmd_slovnyky)

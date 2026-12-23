@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.6.1 (23.12.2026).
+"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.7.0 (24.12.2026).
+
+Версія 1.7.0 (24.12.2026; повний аудит 23.12.2026, № 2, 5): --sprava приймає «№ …» і «справа № …» (раніше кроки щодо справи давали 0
+без попередження); крок «ЄДРСР» показує кількість документів і попередження вибірки, а 0 документів — серед «Що перевірити насамперед»
+(раніше — «ok»); попередження «УВАГА» інших скриптів із потоку помилок теж видно в картці.
 
 Версія 1.6.1 (23.12.2026; реєстр пропозицій, № 353): крок «ЄДРСР» — роки від року справи до ПОТОЧНОГО, як і було описано; раніше — до
 року з --data (дати скарги), тож у справі № 580/13272/25 за скаргою від грудня 2025 року картка не показала ухвал апеляції 2026 року.
@@ -70,11 +74,12 @@
   ця скарга  vrp_vidkryti_dani.py rozpodil --nomer і poriadok --nomer — доповідач, розподіл, засідання палат (з --skarga)
   ЄДРСР      edrsr_vybirka.py meta  — документи у справі (з --edrsr)
 """
-VERSIIA = '1.6.1'
+VERSIIA = '1.7.0'
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, json, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)                  # python3 -I не додає теку скрипта
+import kliuch_spravy as ks  # noqa: E402  (1.7.0: номер справи — спільна функція)
 try:
     from suddi_poshuk import same_court
 except ImportError:                       # без suddi_poshuk.py картка все одно працює — за написанням зі скарги
@@ -111,7 +116,11 @@ def run_step(name, path, args, cwd, wait, timeout):
                          stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
         so, se = p.communicate(timeout=timeout)
-        out = (so or '') + (('\n[stderr]\n' + se[-3000:]) if p.returncode and se else '')
+        if p.returncode:
+            out = (so or '') + (('\n[stderr]\n' + se[-3000:]) if se else '')
+        else:                                 # 1.7.0: попередження успішного кроку — теж у картку
+            uv = [r for r in dict.fromkeys((se or '').splitlines()) if r.startswith('УВАГА') and r not in (so or '')]
+            out = (so or '') + ('\n' + '\n'.join(uv) if uv else '')
         st = 'ok' if p.returncode == 0 else f'помилка (код {p.returncode})'
     except subprocess.TimeoutExpired:
         try:
@@ -126,6 +135,21 @@ def run_step(name, path, args, cwd, wait, timeout):
     if wait >= 1:
         out = f'(очікування кешу ЄДРСР: {round(wait)} с)\n' + out
     return dict(крок=name, статус=st, сек=round(time.time() - t0 + wait, 1), вивід=out.strip())
+
+
+def pidsumok_edrsr(r, fail, sprava):
+    """1.7.0: скільки документів справи дала вибірка ЄДРСР і її попередження — на початок виводу кроку."""
+    if r['статус'] != 'ok':
+        return r
+    try:
+        with open(fail + '.pidsumok.json', encoding='utf-8') as f:
+            d = json.load(f)
+        n, uv = int(d['dokumentiv']), [str(x) for x in d.get('poperedzhennia') or []]
+    except (OSError, ValueError, KeyError, TypeError):
+        return dict(r, вивід='⚠ підсумок вибірки ЄДРСР не прочитано — кількість документів невідома\n' + r['вивід'])
+    ryadky = [f'Документів у справі № {sprava}: {n}'] + ([f'⚠ у ЄДРСР за номером «{sprava}» документів не знайдено — перевірити номер і роки; '
+                                                          'це не доводить, що рішень немає'] if not n else [])
+    return dict(r, вивід='\n'.join(ryadky + ['⚠ ' + x for x in uv if '⚠ ' + x not in r['вивід']] + [r['вивід']]).strip())
 
 
 def osoba_suddi(pib, sud, cwd):
@@ -197,6 +221,11 @@ def main():
     ap.add_argument('--pib-yak-ie', action='store_true', help='шукати за написанням --suddia, не за списком ВККСУ')
     ap.add_argument('--edrsr', action='store_true'); ap.add_argument('--out', default='kartka')
     a = ap.parse_args()
+    if a.sprava:
+        nomery, _ = ks.nomery_zapytu(a.sprava)
+        if len(nomery) != 1:
+            sys.exit(f'--sprava «{a.sprava}»: потрібен один номер справи, напр. 000/12345/24-к (на кожну справу — окрема картка).')
+        a.sprava = nomery[0]
     data = norm_data(a.data) if a.data else dt.date.today().strftime('%d.%m.%Y')
     rik = str(int(data[-4:]) - 1)
     cwd = os.getcwd()
@@ -254,6 +283,7 @@ def main():
         fut = [ex.submit(run_nazvy if isinstance(j[1][0], list) else run, j[0], j[1], cwd) for j in jobs]
         fvrp = ex.submit(lambda: [run(j[0], j[1], cwd) for j in vrp])
         res = [f.result() for f in fut] + fvrp.result()
+    res = [pidsumok_edrsr(r, os.path.join(cwd, a.out + '_sprava.tsv'), a.sprava) if r['крок'] == 'ЄДРСР' else r for r in res]
     order = [j[0] for j in jobs] + [j[0] for j in vrp]
     res.sort(key=lambda r: order.index(r['крок']))
     md = [f'# Картка справи: {pib} — {sud}', '',

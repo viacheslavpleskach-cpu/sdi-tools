@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.7.0 (23.12.2026; реєстр пропозицій, № 342): рядки реєстру ВРП з
+Автор: В'ячеслав Плескач. Версія 1.8.0 (24.12.2026; повний аудит 23.12.2026, № 10, 25): --topic, --folder і --qual, яких немає в
+реєстрі, — зупинка з переліком наявних значень (раніше — «після фільтрів 0» і код 0); «п.4», «пункт 4», «п. 1 «а»» і «п.1 а» — та сама
+кваліфікація; літера теми — латинська чи кирилична; неправильний регулярний вираз — пояснення, а не traceback.
+Версія 1.7.0 (23.12.2026; реєстр пропозицій, № 342): рядки реєстру ВРП з
 помилковим номером чи палатою (напр., «488/2дп/15-26», якого немає, — справжнє 488/3дп/15-26) не видаються як рішення:
 виправлення — з «ua_vypravlennia.csv», вибір між рядками з тим самим номером — з «ua_dubli.csv» (лише погоджені
 власником; ті самі файли, що й для Judex; сам реєстр не змінюється). Версія 1.6.2 (22.12.2026; самоперевірка після аудиту практики): файл
@@ -466,6 +469,36 @@ def kvalif_zbih(k, pole):
     return any(c.strip() == k or c.strip().startswith(k + ' ') for c in (pole or '').split(';'))
 
 
+def norm_kvalif(k):
+    """1.8.0: «п.4», «пункт 4», «4» → «п. 4»; «п.1а», «п. 1 "а"» → «п. 1 «а»»."""
+    m = re.fullmatch(r'(?:п|пункт)?\.?\s*(\d{1,2})\s*(?:[,;]?\s*(?:пп?\.?|підп\.?|підпункт)?\s*["\'«“„]?\s*([а-гґд])\s*["\'»”“]?)?', (k or '').strip(), re.I)
+    return (f'п. {int(m[1])}' + (f' «{m[2].lower()}»' if m[2] else '')) if m else (k or '').strip()
+
+
+def perevirka_filtriv(a, rows):
+    """1.8.0: значення фільтра, якого в реєстрі немає зовсім, — помилка запиту, а не «практики немає»."""
+    if a.topic:
+        a.topic = a.topic.strip().upper().replace('Т', 'T')                  # кирилична «Т»
+        ye = {t for r in rows for t in (r.get('topics') or '').split()}
+        if a.topic not in ye:
+            sys.exit(f'--topic «{a.topic}»: такої теми в реєстрі немає. Є: {", ".join(sorted(ye))} (назви — в Індексі).')
+    if a.folder:
+        teky = sorted({r['folder'] for r in rows if r.get('folder')})
+        if not any(a.folder.lower() in t.lower() for t in teky):
+            sys.exit(f'--folder «{a.folder}»: ' + (f'такої теки в реєстрі немає. Є: {", ".join(t for t in teky if "/" not in t)}.' if teky
+                                                   else 'у реєстрі ВП ВС тек немає — приберіть фільтр.'))
+    if a.qual:
+        a.qual = norm_kvalif(a.qual)
+        kody = {c.strip() for r in rows for c in (r.get('qual_106') or '').split(';') if c.strip()}
+        if not any(kvalif_zbih(a.qual, c) for c in kody):
+            nom = lambda c: (int(re.search(r'\d+', c)[0]) if re.search(r'\d', c) else 99, c)
+            sys.exit(f'--qual «{a.qual}»: ' + (f'такої кваліфікації в реєстрі немає. Є: {", ".join(sorted(kody, key=nom))}.' if kody
+                                               else 'у реєстрі ВП ВС кваліфікації немає — приберіть фільтр.'))
+    roky = [int(r['date'][-4:]) for r in rows if (r.get('date') or '')[-4:].isdigit()]
+    if roky and ((a.yfrom and a.yfrom > max(roky)) or (a.ydo and a.ydo < min(roky)) or (a.yfrom and a.ydo and a.yfrom > a.ydo)):
+        sys.exit(f'--from {a.yfrom or "—"} --do {a.ydo or "—"}: за ці роки актів у реєстрі немає (є {min(roky)}–{max(roky)}).')
+
+
 # --- реквізити постанов ВП ВС: один документ ЄДРСР — один акт (№ 1) ---
 def zghrupuvaty_vpvs(rows):
     """Рядки реєстру ВП ВС з тим самим номером ЄДРСР зводяться в один акт (рядки без номера не зводяться).
@@ -577,6 +610,10 @@ def main(argv=None):
     ap.add_argument('--reg', default=os.path.join(HERE, 'Реєстр_рішень_ВРП.csv'))
     ap.add_argument('--reg-vpvs', default=os.path.join(HERE, 'Реєстр_постанов_ВП_ВС.csv'))
     a = ap.parse_args(argv)
+    try:
+        re.compile(a.pattern, re.I)
+    except re.error as e:
+        sys.exit(f'Неправильний регулярний вираз «{a.pattern}»: {e}. Дужки, «+», «?», «*» і «.» як звичайні знаки — зі зворотною скісною: «\\(».')
     NEDOSTUPNI.clear()
     if a.vpvs:
         if not os.path.exists(a.reg_vpvs):
@@ -599,8 +636,9 @@ def main(argv=None):
         if vylucheno:
             print(f'Вилучено рядків реєстру з помилковими реквізитами: {len(vylucheno)} ('
                   + '; '.join(dict.fromkeys(f'{x} → {y}' for x, y in vylucheno)) + ').')
+    perevirka_filtriv(a, rows)
     if a.folder:
-        rows = [r for r in rows if a.folder in r['folder']]
+        rows = [r for r in rows if a.folder.lower() in r['folder'].lower()]
     if a.qual:
         rows = [r for r in rows if kvalif_zbih(a.qual, r.get('qual_106', ''))]
     if a.yfrom:

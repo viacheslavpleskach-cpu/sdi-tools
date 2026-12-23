@@ -5,7 +5,7 @@ description: "Службовий скіл проєкту СДІ: скрипти,
 
 # sdi-tools: скрипти, шаблони й довідкові дані проєкту «СДІ»
 
-Версія плагіна sdi-tools: 1.99.1 (23.12.2026).
+Версія плагіна sdi-tools: 1.100.0 (24.12.2026).
 
 Автор: В'ячеслав Плескач. Скіл постачається плагіном «sdi-tools» — це сам публічний репозиторій https://github.com/viacheslavpleskach-cpu/sdi-tools (корінь плагіна — корінь репозиторію, версія — у `.claude-plugin/plugin.json`). Запасний варіант — ZIP скіла з файлом `repo.tar.gz` (знімок репозиторію; коміт і дата — у `VERSIIA.txt` усередині). В обох варіантах уже є `edrsr_vybirka.py` (копія `edrsr.py` з edrsr-tool).
 
@@ -55,4 +55,4 @@ cd /home/claude/sdi-tools && bash get.sh
 
 ## Оновлення скіла
 
-Джерело коду — репозиторій sdi-tools: скрипти, шаблони й CSV змінювати лише там (commit і push за правилами проєкту), разом зі зміною піднімати `version` у `.claude-plugin/plugin.json`. Після push користувач натискає «Check for updates» у Customize → Plugins. Копії скриптів з інших репозиторіїв (`edrsr_vybirka.py`; скрипти скілів «npa-redaktsii», «praktyka-vs-lpd» і «praktyka-espl» у теках `skills/…/scripts/` цього ж плагіна) оновлює `bash skil/onovyty-kopii.sh`. Запасний шлях — ZIP скіла, який після push сам з'являється в Releases.
+Джерело коду — репозиторій sdi-tools: скрипти, шаблони й CSV змінювати лише там (commit і push за правилами проєкту), разом зі зміною піднімати `version` у `.claude-plugin/plugin.json`. Після push користувач натискає «Check for updates» у Customize → Plugins. Копії скриптів з інших репозиторіїв (`edrsr_vybirka.py`; скрипти скілів «npa-redaktsii», «praktyka-vs-lpd», «praktyka-espl», «praktyka-codices» і «praktyka-cjeu» у теках `skills/…/scripts/` цього ж плагіна) оновлює `bash skil/onovyty-kopii.sh`. Запасний шлях — ZIP скіла, який після push сам з'являється в Releases.

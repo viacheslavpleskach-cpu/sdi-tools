@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Пошук в індексі історії «Стан розгляду справ» (з 01.01.2023; кінець періоду — у stan_indeks_meta.json) для висновків.
 
+Версія 1.16.0 (24.12.2026; повний аудит 23.12.2026, № 1, 2): sprava приймає «№ …» і «справа № …», а якщо справи не знайдено —
+підказує про рік чотирма цифрами чи номер провадження; suddia і spysok --suddia шукають за особою: повне ПІБ і «Прізвище І.Б.» дають
+той самий результат (раніше spysok порівнював підрядок, а suddia — лише початок запису «Прізвище І.Б.»).
 Версія 1.15.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 58, патч аудитора): тека старої збірки видаляється лише тоді,
 коли КОЖЕН її parquet є в теці поточної збірки й перевірений (версія збігається, SHA-256 записано й збігається); файли,
 яких поточний запуск не читав, лишаються (раніше перевірка одного нового файла видаляла стару теку з іншими частинами).
@@ -116,7 +119,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (1.12.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (1.13.0, аудит ЄДРСР № 10)
 
-VERSIIA = '1.15.0'
+VERSIIA = '1.16.0'
 MEZHI = kp.Mezhi('stan_poshuk.py', VERSIIA)
 
 FOLDER = '145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi'
@@ -509,8 +512,40 @@ def pidsumok_provadzhennia(rs, evl, regs):
     return out
 
 
+def nomer_spravy(zapyt):
+    """1.16.0: один номер справи з аргументу: «№», «справа №» і лапки — не частина номера."""
+    nomery, uvahy = ks.nomery_zapytu(zapyt)
+    if len(nomery) != 1:
+        sys.exit(f'sprava «{zapyt}»: ' + ('потрібен номер справи, напр. 000/12345/24-к.' if not nomery else
+                 f'команда приймає один номер, а тут {len(nomery)}: {", ".join(nomery)} — запустити для кожного окремо.'))
+    for u in uvahy:
+        MEZHI.uvaga(u)
+    return nomery[0]
+
+
+def osoba_zapytu(zapyt):
+    try:
+        return ks.Suddia(zapyt)
+    except ValueError as e:
+        sys.exit(str(e).replace('--judge', '--suddia'))
+
+
+def umova_prizvyshch(osoba, kolonky):
+    """→ (умова SQL, параметри): у колонках є прізвище запиту; особу за ініціалами чи ім'ям перевіряє вже osoba.riven()."""
+    sh = ['%' + o[0].replace("'", '_').replace('-', '%') + '%' for o in osoba.osoby]
+    return '(' + ' or '.join(f'{k} ilike ?' for k in kolonky for _ in sh) + ')', sh * len(kolonky)
+
+
+def ne_znaideno(case):
+    p = ks.pidkazka_nomera(case)
+    if p:
+        MEZHI.uvaga(f'за номером «{case}» записів не знайдено: {p}', druk=False)
+    return f' Підказка: {p}.' if p else ''
+
+
 def cmd_sprava(a):
     duckdb = need_duckdb()
+    a.case = nomer_spravy(a.case)
     k, k1 = key(a.case), ks.kliuch_v1(a.case)
     con = duckdb.connect()
     rows = []
@@ -541,7 +576,7 @@ def cmd_sprava(a):
             print(f'Справу {a.case} (ключ {k}) в індексі знайдено, але не в суді «{a.sud}». Суди, де вона є: '
                   + '; '.join(everywhere)); return
     if not rows:
-        print(f'Справу {a.case} (ключ {k}) в індексі не знайдено.'); return
+        print(f'Справу {a.case} (ключ {k}) в індексі не знайдено.{ne_znaideno(a.case)}'); return
     if a.tsv:
         import csv
         with open(a.tsv, 'w', encoding='utf-8', newline='') as fh:
@@ -602,14 +637,16 @@ def cmd_suddia(a):
     m = get('stan_suddi_misiats.parquet', a); g = get('stan_suddi_intervaly.parquet', a)
     con = duckdb.connect()
     sud = sud_like(a.sud) if a.sud else '%'
-    jl = re.sub(r'\s+', ' ', a.suddia.strip())
-    courts = con.execute(f"select distinct court_name from '{m}' where court_name ilike ? and suddia ilike ? order by 1",
-                         [sud, jl + '%']).fetchall()
-    if not courts:
-        print('Суддю не знайдено (формат: «Прізвище І.Б.»; уточніть --sud).'); return
-    for (c,) in courts:
-        js = [x[0] for x in con.execute(f"select distinct suddia from '{m}' where court_name=? and suddia ilike ?", [c, jl + '%']).fetchall()]
-        for j in js:
+    osoba = osoba_zapytu(a.suddia)                       # 1.16.0: за особою; у SQL — лише прізвище
+    um, par = umova_prizvyshch(osoba, ['suddia'])
+    pary = [(c, j) for c, j in con.execute(f"select distinct court_name, suddia from '{m}' where court_name ilike ? and {um} order by 1, 2",
+                                           [sud] + par).fetchall() if osoba.riven(j)]
+    for u in osoba.uvahy():
+        MEZHI.uvaga(u)
+    if not pary:
+        print(f'Суддю «{a.suddia}» не знайдено (уточніть ПІБ чи --sud).'); return
+    for c in dict.fromkeys(x[0] for x in pary):
+        for j in [x[1] for x in pary if x[0] == c]:
             print('=' * 100); print(f'{c} | суддя {j}')
             df = con.execute(f"""select a.ym місяць, a.provadzhen_z_rukhom "проваджень з рухом", a.rozpodileno розподілено,
                  a.pryznachen "(пере)призначень", a.rozghlianuto розглянуто, a.bez_rukhu "без руху", a.povernuto повернуто,
@@ -659,7 +696,17 @@ def cmd_spysok(a):
     con = duckdb.connect(); con.execute('SET threads=4')
     w, p = ['1=1'], []
     if a.sud: w.append('court_name ilike ?'); p.append(sud_like(a.sud))
-    if a.suddia: w.append('(judge ilike ? or judges ilike ?)'); p += [f'%{a.suddia}%'] * 2
+    if a.suddia:                                         # 1.16.0: за особою, а не за підрядком
+        osoba = osoba_zapytu(a.suddia)
+        um, par = umova_prizvyshch(osoba, ['judge', 'judges'])
+        dobri = [(j or '', js or '') for j, js in con.execute(f'select distinct judge, judges from read_parquet({fs}) where {um}', par).fetchall()
+                 if osoba.riven(j or '') or osoba.riven(js or '')]
+        for u in osoba.uvahy():
+            MEZHI.uvaga(u)
+        con.execute('create temp table dobri (j varchar, js varchar)')
+        if dobri:
+            con.executemany('insert into dobri values (?, ?)', dobri)
+        w.append("(coalesce(judge, ''), coalesce(judges, '')) in (select (j, js) from dobri)")
     if a.etap: w.append('stage_name ilike ?'); p.append(f'%{a.etap}%')
     if a.uchasnyk: w.append('participants ilike ?'); p.append(f'%{a.uchasnyk}%')
     if a.vyd: w.append('type ilike ?'); p.append(f'%{a.vyd}%')

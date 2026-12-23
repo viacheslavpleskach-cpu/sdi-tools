@@ -7,7 +7,9 @@
 """
 import contextlib
 import io
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -208,6 +210,38 @@ class TestFixlint(unittest.TestCase):
         r = op.vypravyty_riadok('N|Суддя прийняв до уваги «прийняв до уваги» в справі.')
         self.assertEqual(r, 'N|Суддя взяв до уваги «прийняв до уваги» у справі.')
 
+    def test_tsytaty(self):
+        """24.12.2026 (повний аудит, № 7): вкладені лапки і абзаци Q| — дослівні цитати."""
+        ts = '«Суд, посилаючись на «Правила», зазначив, що в справі, в якій строк вже сплив, зокрема, об 08:30»'
+        self.assertEqual(op.vypravyty_riadok('N|Зазначено: ' + ts + ' в справі.'), 'N|Зазначено: ' + ts + ' у справі.')
+        q = 'Q|Суддя прийняв до уваги, що в справі, в якій строк вже сплив, об 08:30'
+        self.assertEqual(op.vypravyty_riadok(q), q)
+        self.assertEqual(op.vypravyty_riadok('N|в справі «незакрита в справі'), 'N|у справі «незакрита в справі')
+
+    def test_tsili_slova(self):
+        for r in ('Суд присвоїв справі № 1/1/24 номер.', 'Суддя надав справі пріоритет.', 'Суд навів справі оцінку.'):
+            self.assertEqual(op.vypravyty_riadok('N|' + r), 'N|' + r)
+
+    def test_chynnyi_zvid(self):
+        """Звід 3.1, 3.4, 4.1: «об» лише перед 11; «, у якій»; «зокрема» і «вже» — без автозамін."""
+        for bulo, stalo in (('Засідання об 08:30, об 01:15, о 11:05, о 18:10.', 'Засідання о 08:30, о 01:15, об 11:05, о 18:10.'),
+                            ('Заяву, в якій суддя діяв.', 'Заяву, у якій суддя діяв.'), ('Заяву, у якій суддя діяв.', None),
+                            ('До заяви додано, зокрема, довідку.', None), ('Відповідач вже звертався.', None)):
+            self.assertEqual(op.vypravyty_riadok('N|' + bulo), 'N|' + (stalo or bulo))
+
+    def test_rezultat_bez_zauvazhen_lintera(self):
+        """Текст після fixlint не має порушувати правил, які fixlint сам і застосовує."""
+        import vrp_lint
+        t = op.vypravyty_riadok('N|Засідання об 08:30 і о 11:05. Суддя прийняв до уваги заяву в справі № 1/1/24.')
+        with tempfile.TemporaryDirectory() as W:
+            f, j = os.path.join(W, 't.txt'), os.path.join(W, 'l.json')
+            with open(f, 'w', encoding='utf-8') as o:
+                o.write(t[2:] + '\n')
+            with contextlib.redirect_stdout(io.StringIO()):
+                subprocess.run([sys.executable, '-I', vrp_lint.__file__, f, '--out', os.path.join(W, 'l.md'), '--json', j], check=True, stdout=subprocess.DEVNULL)
+            ids = {h['id'] for h in json.load(open(j, encoding='utf-8'))['hits']}
+        self.assertFalse(ids & {'M14', 'M01', 'L052', 'P09'}, ids)
+
     def test_z_iz(self):
         self.assertEqual(op.fix_z('позов з заявою'), 'позов із заявою')
         self.assertEqual(op.fix_z('разом з сином'), 'разом із сином')
@@ -218,14 +252,14 @@ class TestFixlint(unittest.TestCase):
             os.makedirs(os.path.join(W, 'opys'))
             os.makedirs(os.path.join(W, 'work'))
             with open(os.path.join(W, 'opys', '01_a.txt'), 'w', encoding='utf-8') as f:
-                f.write('N|Тоді вже о 08:46 справу розподілено.')
+                f.write('N|Тоді вже об 08:46 справу розподілено.')
             with contextlib.redirect_stdout(io.StringIO()):
                 op.main(['fixlint', W])
             self.assertEqual(open(os.path.join(W, 'opys', '01_a.txt'), encoding='utf-8').read(),
-                             'N|Тоді уже об 08:46 справу розподілено.')
+                             'N|Тоді вже о 08:46 справу розподілено.')
             kopii = [d for d in os.listdir(os.path.join(W, 'work')) if d.startswith('opys_kopiia_')]
             self.assertEqual(len(kopii), 1)
-            self.assertIn('вже о', open(os.path.join(W, 'work', kopii[0], '01_a.txt'), encoding='utf-8').read())
+            self.assertIn('вже об', open(os.path.join(W, 'work', kopii[0], '01_a.txt'), encoding='utf-8').read())
 
 
 @unittest.skipUnless(DOCX, 'немає python-docx')

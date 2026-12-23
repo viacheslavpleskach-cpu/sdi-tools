@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Пошук протоколів автоматизованого розподілу прямо у відкритих даних (без покажчика на Диску).
 
-Автор: В'ячеслав Плескач. Версія 2.7.1 (23.12.2026; реєстр пропозицій, № 344): --judge — подвійне прізвище з пробілами
+Автор: В'ячеслав Плескач. Версія 2.8 (24.12.2026; повний аудит 23.12.2026, № 2): --case приймає «№ …», «справа № …» і «;»; номери,
+за якими протоколів не знайдено, названо у виводі. Версія 2.7.1 (23.12.2026; реєстр пропозицій, № 344): --judge — подвійне прізвище з пробілами
 біля дефіса (спільна підготовка ПІБ — kliuch_spravy.py). Версія 2.7 (22.12.2026; аудит ЄДРСР, № 79): повтор — той самий суд, doc_dbid і doc_id (раніше без
 суду: протокол одного суду міг бути відкинутий як повтор протоколу іншого). Версія 2.6 (22.12.2026): --judge — за особою в будь-якому записі ПІБ, а не за частиною рядка.
 Версія 2.5 (20.12.2026): --case — ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10).
@@ -374,7 +375,7 @@ def work(day, files, a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--case', help='номер(и) справи через кому (точно)')
+    ap.add_argument('--case', help='номер(и) справи через кому або «;»')
     ap.add_argument('--court', help='код(и) суду ЄДРСР через кому')
     ap.add_argument('--judge', help='ПІБ судді в будь-якому записі: «Вовк С. В.», «Вовк Сергій Володимирович» чи лише прізвище (доповідач або член колегії)')
     ap.add_argument('--from', dest='dfrom'); ap.add_argument('--to', dest='dto')
@@ -401,7 +402,10 @@ def main():
         sys.exit('Задайте проміжок днів: --from/--to або --around.')
     if d2 < d1:
         sys.exit(f'Кінець проміжку ({d2}) раніше за початок ({d1}).')
-    a.case = set(case_key(c) for c in a.case.split(',') if c.strip()) if a.case else None
+    nomery, uvahy = ks.nomery_zapytu(a.case)       # 2.8: спільний розбір запиту — kliuch_spravy.py
+    if a.case and not nomery:
+        sys.exit(f'--case «{a.case}»: немає номера справи (потрібно, напр., 000/12345/24-к).')
+    a.case = {k for c in nomery for k in ks.dviinyky(case_key(c))[0]} or None
     a.court = set(c.strip().lstrip('0') for c in a.court.split(',')) if a.court else None
     os.makedirs(a.cache, exist_ok=True)
     res, note = resources(a.dzherelo)
@@ -452,6 +456,8 @@ def main():
         if len(rows) > 200:
             print(f'… показано 200 з {len(rows)}; повний результат — з параметром --out файл.tsv')
     # неповнота результату — у stdout: «0 протоколів» не має читатися як «протоколів не було»
+    for u in uvahy + ks.uvahy_bez_zapysiv(nomery, {r[F.index('case_number')] for r in rows}, 'протоколів за ці дні'):
+        print(f'УВАГА: {u}')
     if miss:
         last = max(res) if res else '—'
         print(f'УВАГА: {len(miss)} з {len(days)} днів проміжку немає в наборі ({", ".join(miss[:6])}{"…" if len(miss) > 6 else ""}); '

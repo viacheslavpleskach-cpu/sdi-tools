@@ -3,7 +3,11 @@
 розгляду». Обидва набори щодня перезаписуються, тому скрипт щоразу бере свіжий файл (кешує його до наступного
 оновлення набору).
 
-Автор: В'ячеслав Плескач. Версія 1.5.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш — через kesh_perevirka.py.
+Автор: В'ячеслав Плескач. Версія 1.6.0 (24.12.2026; повний аудит 23.12.2026, № 1, 2, 6): --judge — за особою, а не за
+підрядком: у stan ПІБ записано повністю, у spisok — з ініціалами, тож раніше «Вигаданко С.В.» давав 0 у stan, а «Вигаданко Сергій
+Володимирович» — 0 у spisok, обидва без попередження; --case — за ключем справи («№ …», «справа № …», «;», без суфікса чи з ним),
+про номери без записів — попередження; --from/--to приймають і ДД.ММ.РРРР (раніше таку дату порівнювали як рядок), переставлені
+дати повертаються на місце. Версія 1.5.0 (20.12.2026; незалежний аудит ЄДРСР, № 26): кеш — через kesh_perevirka.py.
 Нова версія набору завантажується в тимчасовий файл і замінює стару лише після перевірки формату (ZIP з CSV чи TSV
 з потрібними стовпцями; сторінка HTML, обрізаний ZIP — відмова); до цього попередню копію видаляли ДО завантаження,
 тож збій лишав без даних. Джерело без дати оновлення (порожній Last-Modified) — «версія невідома»: раніше порожній
@@ -27,15 +31,16 @@ stan — https://dsa.court.gov.ua/dsa/inshe/oddata/532/, spisok — …/oddata/5
   python3 potochni_dani.py stan --court "Печерський районний суд міста Києва" --judge "Вовк" --out stan.tsv
   python3 potochni_dani.py spisok --case "757/30191/25-к"
   python3 potochni_dani.py spisok --court "Печерський" --judge "Вовк" --from 2026-11-09 --to 2026-11-13
-Фільтри: --case (точно; кілька — через кому), --court і --judge (частина рядка, без урахування регістру),
---from/--to (для stan — дата стадії, для spisok — дата засідання).
+Фільтри: --case (номер справи; кілька — через кому або «;»), --court (частина назви, без урахування регістру), --judge (ПІБ у
+будь-якому записі або прізвище повністю), --from/--to (для stan — дата стадії, для spisok — дата засідання).
 """
 import argparse, csv, io, json, os, re, subprocess, sys, time, zipfile, datetime as dt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (1.5.0, аудит ЄДРСР № 26)
+import kliuch_spravy as ks  # noqa: E402  (1.6.0: номер справи, особа, дати — спільні з іншими скриптами)
 
-VERSIIA = '1.5.0'
+VERSIIA = '1.6.0'
 
 csv.field_size_limit(10 ** 9)
 PKG = {'stan': '7e659fca-90c7-4002-bd96-00f9dbbbd251', 'spisok': '42eaff6e-45da-4426-b4a1-f30989bfd36f'}
@@ -232,6 +237,34 @@ def iso(d):
         return ''
 
 
+def data_zapytu(s, name):
+    for f in ('%Y-%m-%d', '%d.%m.%Y'):
+        try:
+            return dt.datetime.strptime(s.strip(), f).date().isoformat()
+        except ValueError:
+            pass
+    sys.exit(f'{name}: не розпізнано дату «{s}» (потрібно РРРР-ММ-ДД або ДД.ММ.РРРР).')
+
+
+def vidibraty(zapysy, kind, nomery, court, suddia, dfrom, dto):
+    """1.6.0: записи набору за фільтрами: справа — за ключем (kliuch_spravy.py), суддя — за особою."""
+    kliuchi = {k for n in nomery for k in ks.dviinyky(ks.kliuch(n))[0]}
+    ck, jk, nk, dk = ('court_name', 'judge', 'case_number', 'stage_date') if kind == 'stan' else ('court_name', 'judges', 'case', 'date')
+    out = []
+    for x in zapysy:
+        if kliuchi and ks.kliuch(x.get(nk) or '') not in kliuchi: continue
+        if court and court.lower() not in (x.get(ck) or '').lower(): continue
+        if suddia:
+            r = [suddia.riven(x.get(p) or '') for p in dict.fromkeys((jk, 'judges'))]
+            if not any(r): continue
+        d = iso(x.get(dk) or '')
+        if dfrom and d < dfrom: continue
+        if dto and d > dto: continue
+        out.append(x)
+    out.sort(key=lambda x: (iso(x.get(dk) or ''), x.get(dk) or ''))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('kind', choices=['stan', 'spisok'])
@@ -243,22 +276,30 @@ def main():
     a = ap.parse_args()
     if not (a.case or a.court or a.judge):
         sys.exit('Задайте --case, --court або --judge.')
+    nomery, uvahy = ks.nomery_zapytu(a.case)
+    if a.case is not None and not nomery:
+        sys.exit(f'--case «{a.case}»: немає номера справи (потрібно, напр., 000/12345/24-к).')
+    try:
+        suddia = ks.Suddia(a.judge) if a.judge is not None else None
+    except ValueError as e:
+        sys.exit(str(e))
+    a.dfrom = data_zapytu(a.dfrom, '--from') if a.dfrom else None
+    a.dto = data_zapytu(a.dto, '--to') if a.dto else None
+    a.dfrom, a.dto, u = ks.poriadok_dat(a.dfrom, a.dto)
     mezhi = kp.Mezhi('potochni_dani.py', VERSIIA, a.kind)
+    for x in uvahy + ([u] if u else []):
+        mezhi.uvaga(x)
     mezhi.zapyt(nabir=a.kind, case=a.case, court=a.court, judge=a.judge, vid=a.dfrom, do=a.dto)
     path, name, stamp = fresh(a.kind, a.cache, a.dzherelo, mezhi)
     mezhi.ne(OKHOPLENNIA[a.kind])
-    cases = set(a.case.split(',')) if a.case else None
-    ck, jk, nk, dk = ('court_name', 'judge', 'case_number', 'stage_date') if a.kind == 'stan' else ('court_name', 'judges', 'case', 'date')
-    out = []; t = time.time()
-    for x in rows(path):
-        if cases and x.get(nk, '') not in cases: continue
-        if a.court and a.court.lower() not in x.get(ck, '').lower(): continue
-        if a.judge and a.judge.lower() not in (x.get(jk, '') + ' ' + x.get('judges', '')).lower(): continue
-        d = iso(x.get(dk, ''))
-        if a.dfrom and d < a.dfrom: continue
-        if a.dto and d > a.dto: continue
-        out.append(x)
-    out.sort(key=lambda x: (iso(x.get(dk, '')), x.get(dk, '')))
+    t = time.time()
+    out = vidibraty(rows(path), a.kind, nomery, a.court, suddia, a.dfrom, a.dto)
+    nk = 'case_number' if a.kind == 'stan' else 'case'
+    for x in ks.uvahy_bez_zapysiv(nomery, {x.get(nk) or '' for x in out}) + (
+            suddia.uvahy() + suddia.uvahy_sudy(x.get('court_name') for x in out) if suddia else []):
+        mezhi.uvaga(x)
+    for k, v in ks.superechlyvi_sufiksy({x.get(nk) or '' for x in out}).items() if nomery else []:
+        mezhi.uvaga(f'під номером {k} — справи з різними літерами в кінці: {", ".join(v)}; перевірити, чи це та сама справа')
     print(f'Знайдено {len(out)} записів за {time.time() - t:.0f} с. Джерело: {name}, набір оновлено {stamp}', file=sys.stderr)
     mezhi.perevireno(f'записів, що відповідають умовам: {len(out)}')
     if a.out:                                          # 1.5.0: підсумок — і за 0 знайдених

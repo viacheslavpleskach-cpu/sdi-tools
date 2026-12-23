@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
+Версія 2.8.0 (24.12.2026; повний аудит 23.12.2026, № 2, 5, 6): справа без протоколів без --out — «Протоколів не знайдено» і код 0 (раніше
+ValueError, і в картці справи крок «розподіл» мав статус «помилка»); --case приймає «№ …», «справа № …» і «;», про номери без протоколів —
+попередження; --court із кодом, якого в покажчику немає (напр. «757» — початок номера справи), або не тим судом — попередження;
+переставлені --from і --to повертаються на місце. Порівняння осіб перенесено в kliuch_spravy.py 1.5.0 без змін.
 Версія 2.7.6 (23.12.2026; реєстр пропозицій № 344): --judge і --uchasnyk — подвійне прізвище в протоколі з пробілами біля дефіса
 («Ватажок - Сташинська») знаходиться за звичайним записом (раніше — 0 протоколів); підготовка ПІБ — kliuch_spravy.pidhotuvaty_pib.
 Версія 2.7.5 (22.12.2026; реєстр пропозицій № 334): --case-file — розбір файла спільний з edrsr.py (kliuch_spravy.nomery_z_tekstu):
@@ -103,7 +107,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.7.6'
+VERSIIA = '2.8.0'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -190,58 +194,11 @@ def iso(s, name):
 
 # ---------------------------------------------------------------- 2.1.0: особа в полі складу (аудит № 8)
 APOS = str.maketrans({'’': "'", 'ʼ': "'", '`': "'", '‘': "'", 'ё': 'е'})
-ROLI = re.compile(r"(?i)(?:^|[,;]\s*)((?:головуючий|суддя|слідчий|член|запасний)[^,;:]{0,60}?)\s*:\s*")
+ROLI = ks.ROLI                                       # 2.8.0: osoba, zbig_osoby, sklad — у kliuch_spravy.py 1.5.0, спільні з іншими скриптами
 RIVNI = {'точний': 3, 'скорочений': 2, 'неповний': 1}
 
 
-def osoba(tekst):
-    """ПІБ → (прізвище, [компоненти: (буква, повне слово або '')]) або None, якщо прізвища немає.
-    «Коваль І.П.», «Коваль Іван Петрович», «І.П. Коваль», «Коваль ІП» (ініціали великими без крапок)."""
-    toks = ks.slova_pib(tekst)                             # 2.7.6: «Овсеп"ян», «Ватажок - Сташинська» — kliuch_spravy.py
-    misce = ks.misce_prizvyshcha(toks)                    # 2.5.1: порядок слів — спільна функція kliuch_spravy.py
-    komp = []
-    for i, t in enumerate(toks):
-        if len(t) == 1 or (i > 0 and i != misce and len(t) <= 3 and t.isupper() and t.isalpha() and len(toks) <= 3):
-            komp += [(c.lower(), '') for c in t]          # ініціал(и)
-        else:
-            komp.append((t[0].lower(), t.lower()))
-    if misce is None:
-        return None
-    pr = misce if misce else next((i for i, (_, w) in enumerate(komp) if w), None)
-    if pr is None:
-        return None
-    return komp[pr][1], [c for i, c in enumerate(komp) if i != pr]
-
-
-def zbig_osoby(zapyt, imia):
-    """Рівень збігу особи з полем: 'точний', 'скорочений', 'неповний' або None (інше прізвище чи суперечність)."""
-    q, v = osoba(zapyt), osoba(imia)
-    if not q or not v or q[0] != v[0] and q[0] not in ks.inshi_prizvyshcha(imia) and v[0] not in ks.inshi_prizvyshcha(zapyt):
-        return None
-    riven = 'точний'
-    for i in range(max(len(q[1]), len(v[1]))):
-        a = q[1][i] if i < len(q[1]) else None
-        b = v[1][i] if i < len(v[1]) else None
-        if a is None or b is None:
-            riven = 'неповний'
-            continue
-        if a[0] != b[0] or (a[1] and b[1] and a[1] != b[1]):
-            return None                                   # суперечливі ініціали чи ім'я
-        if bool(a[1]) != bool(b[1]) and riven == 'точний':
-            riven = 'скорочений'
-    if not q[1] or not v[1]:
-        riven = 'неповний'
-    return riven
-
-
-def sklad(pole):
-    """Поле складу → [(роль малими, ПІБ)] або None, якщо ролей не розпізнано."""
-    pole = pole or ''
-    ms = list(ROLI.finditer(pole))
-    if not ms:
-        return None
-    return [(m.group(1).strip().lower(), pole[m.end():ms[i + 1].start() if i + 1 < len(ms) else len(pole)].strip(' ,;'))
-            for i, m in enumerate(ms)]
+osoba, zbig_osoby, sklad = ks.osoba, ks.zbig_osoby, ks.sklad
 
 
 def zbig_uchasnyka(pole, zapyt):
@@ -423,6 +380,14 @@ def kliuchi_zapytu(case, v1=False):
     return kl
 
 
+def uvahy_pro_nomery(a, cols, rows):
+    """2.8.0: номери з --case і --case-file, за якими за заданими умовами немає жодного протоколу."""
+    if a.case:
+        i = cols.index('case_number') if 'case_number' in cols else None
+        for u in ks.uvahy_bez_zapysiv(a.case.split(','), {r[i] or '' for r in rows} if i is not None else set(), 'протоколів за заданими умовами'):
+            MEZHI.uvaga(u)
+
+
 def poshuk_dysk(a):
     """Покажчик на Google Диску (16.11.2023–08.02.2026) — запасний шлях з 2.0."""
     duckdb = need('duckdb')
@@ -473,6 +438,7 @@ def poshuk_dysk(a):
     t = time.time()
     res = con.execute(q); cols = [c[0] for c in res.description]; rows = res.fetchall()
     cols, rows = dodaty_zbig(a, cols, rows)
+    uvahy_pro_nomery(a, cols, rows)
     print(f'Знайдено {len(rows)} протоколів за {time.time() - t:.1f} с', file=sys.stderr)
     if not rows:
         print('Протоколів не знайдено. ' + POKRYTTIA)
@@ -661,6 +627,7 @@ def poshuk_indeks(a):
     kl_r = lambda y: kl + (kl_v1 if y in stari_roky else [])
     like = [c.strip() for c in a.case.split(',') if '%' in c] if a.case else []
     # які файли sud_РРРР_NN читати
+    inshi_sudy = set()                             # 2.8.0: справа є, але не в суді --court
     if kl or like:
         grupy = {}
         for y in roky:
@@ -673,6 +640,8 @@ def poshuk_indeks(a):
             for (c,) in con.execute(f"SELECT DISTINCT court_code FROM read_parquet({sql_lst(fs)}) WHERE {' OR '.join(cw)}").fetchall():
                 if not sudy or ks.kod_sudu(c) in sudy:
                     grupy.setdefault(y, set()).add(int(c or 0) % GRUP)
+                else:
+                    inshi_sudy.add(str(c))
     elif sudy:
         grupy = {y: {int(c) % GRUP for c in sudy} for y in roky}
     else:
@@ -779,6 +748,15 @@ def poshuk_indeks(a):
         if mr.get('konfliktiv'):
             MEZHI.perevireno(f'{y}: міжрічних конфліктів версій — {mr["konfliktiv"]} (у виводі — пізніша версія)')
     cols, rows = dodaty_zbig(a, cols, rows)
+    if sudy and not (kl or like) and fs and not tonkyi:
+        ye = {c for (c,) in con.execute(f"SELECT DISTINCT ltrim(court_code, '0') FROM read_parquet({sql_lst(fs)}, union_by_name=true) "
+                                        f"WHERE ltrim(court_code, '0') IN ({','.join(chr(39) + c + chr(39) for c in sudy)})").fetchall()}
+        for c in [c for c in sudy if c not in ye]:
+            MEZHI.uvaga(f'--court {c}: суду з таким кодом у покажчику за ці роки немає, тож 0 протоколів не означає, що розподілу не було '
+                        '(код суду — не початок номера справи; коди: edrsr_vybirka.py courts --prefix <початок номера>)')
+    if inshi_sudy and not rows:
+        MEZHI.uvaga(f'у суді --court {a.court} протоколів за номером «{a.case}» немає, але вони є в судах з кодами: ' + ', '.join(sorted(inshi_sudy)[:10]))
+    uvahy_pro_nomery(a, cols, rows)
     print(f'Знайдено {len(rows)} протоколів за {time.time() - t:.1f} с (покажчик {REPO}: '
           f'дні публікації {meta["den_pershyi"]}–{meta["den_ostannii"]}, оновлено {meta.get("onovleno", "—")})', file=sys.stderr)
     dp, do = meta["den_pershyi"], meta["den_ostannii"]
@@ -816,6 +794,9 @@ def poshuk_indeks(a):
         show += ['uchasnyky']
     if 'storona_zbig' in cols:
         show += ['storona_zbig']
+    if not rows:                                   # 2.8.0 (№ 5): без жодного файла покажчика колонок немає
+        print('Протоколів не знайдено за заданими умовами.')
+        return
     idx = [cols.index(c) for c in show]
     print('\t'.join(show))
     for r in rows[:200]:
@@ -856,6 +837,15 @@ def main():
     ap.add_argument('--cache', default=os.path.expanduser('~/.cache/protokoly'))
     ap.add_argument('--out')
     a = ap.parse_args()
+    if a.case is not None:                         # 2.8.0: «№ …», «справа № …», «;» — kliuch_spravy.nomery_zapytu
+        nomery, uvahy = ks.nomery_zapytu(a.case)
+        if not nomery:
+            sys.exit(f'--case «{a.case}»: це не номер справи (потрібно, напр., 000/12345/24-к).')
+        for u in uvahy:
+            MEZHI.uvaga(u)
+        a.case = ','.join(nomery)
+    if a.judge is not None and not a.judge.strip():
+        sys.exit('--judge порожній: потрібно «Прізвище І.Б.» або повне ПІБ.')
     if a.case_file:
         a.case = ','.join(([a.case] if a.case else []) + spravy_z_faila(a.case_file))
     if not any([a.case, a.court, a.judge, a.type, a.dfrom, a.storona]):
@@ -874,6 +864,9 @@ def main():
     os.makedirs(a.cache, exist_ok=True)
     a.dfrom = iso(a.dfrom, '--from') if a.dfrom else None
     a.dto = iso(a.dto, '--to') if a.dto else None
+    a.dfrom, a.dto, u = ks.poriadok_dat(a.dfrom, a.dto)
+    if u:
+        MEZHI.uvaga(u)
     MEZHI.komanda = 'protokoly_poshuk.py'
     MEZHI.zapyt(case=a.case, court=a.court, judge=a.judge, uchasnyk=a.uchasnyk, storona=bool(a.storona) or None,
                 type=a.type, vid=a.dfrom, do=a.dto, years=a.years, dzherelo=a.dzherelo)
