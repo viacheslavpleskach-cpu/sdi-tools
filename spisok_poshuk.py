@@ -2,7 +2,9 @@
 """Пошук в архіві «Список справ, призначених до розгляду» (приватний GitHub viacheslavpleskach-cpu/spisok-sprav-arkhiv):
 засідання справи, судді чи суду і справи за учасником — з історією появи, змін і зникнення записів.
 
-Автор: В'ячеслав Плескач. Версія 1.5.0 (22.12.2026): --court приймає і код суду ЄДРСР (раніше код мовчки давав 0 записів);
+Автор: В'ячеслав Плескач. Версія 1.6.0 (23.12.2026; реєстр пропозицій, № 360): у «МЕЖАХ ПЕРЕВІРКИ» — усі дні без змін, а не
+лише ті, де немає файла: порожні щоденні файли (05, 10, 11.11.2026) раніше вважалися перевіреними; причини й дні з
+імовірно неповним знімком — з data/nepovni_dni.csv архіву. Версія 1.5.0 (22.12.2026): --court приймає і код суду ЄДРСР (раніше код мовчки давав 0 записів);
 «м.» і «міста», різні апострофи рівнозначні; якщо такого суду в архіві немає або назві відповідають кілька судів — попередження.
 Версія 1.4.1 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 34): невідомий початок
 версії запису не підтверджує перетину (раніше вважався найранішою датою). Версія 1.4.0 (20.12.2026): ключ справи версії 2 — спільний kliuch_spravy.py (будь-яке тире — «-»; незалежний аудит ЄДРСР № 10); блок «МЕЖІ ПЕРЕВІРКИ» в кінці
@@ -65,7 +67,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kliuch_spravy as ks  # noqa: E402  (аудит ЄДРСР № 10: ключ справи версії 2)
 import kesh_perevirka as kp  # noqa: E402  (1.4.0: межі перевірки — запис 188)
 
-VERSIIA = '1.5.0'
+VERSIIA = '1.6.0'
 csv.field_size_limit(10 ** 9)
 POLIA = ['date', 'judges', 'case', 'court_name', 'court_room', 'case_involved', 'case_description']
 ARKHIV = '/home/claude/spisok-sprav-arkhiv'
@@ -368,6 +370,23 @@ def uvahy_pro_sud(zapyt, sudy):
     return []
 
 
+def nepovni_dni(repo):
+    """data/nepovni_dni.csv архіву: день → (вид, причина); у клоні, старішому за 23.12.2026, файла немає."""
+    p = os.path.join(repo, 'data', 'nepovni_dni.csv')
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding='utf-8', newline='') as fh:
+        return {r['den']: (r.get('vyd') or '', r.get('prychyna') or '') for r in csv.DictReader(fh) if r.get('den')}
+
+
+def porozhnii(f):
+    """Щоденний файл без жодного рядка змін (лише заголовок)."""
+    if os.path.getsize(f) > 1000:
+        return False
+    with lzma.open(f, 'rt', encoding='utf-8', newline='') as fh:
+        return next(csv.DictReader(fh, delimiter='\t'), None) is None
+
+
 def mezhi_perevirky(a, fls, rows, lyshe_mynuli, sudy=None):
     """1.4.0 (запис 188, аудит ЄДРСР № 26): межі перевірки — що запитано, що перевірено, чого не підтверджено."""
     m = kp.Mezhi('spisok_poshuk.py', VERSIIA, 'istoriia' if a.istoriia else 'zapysy')
@@ -389,10 +408,17 @@ def mezhi_perevirky(a, fls, rows, lyshe_mynuli, sudy=None):
         d0 = datetime.date.fromisoformat(pochatok)
         usi = {(d0 + datetime.timedelta(days=i)).isoformat()
                for i in range(1, (datetime.date.fromisoformat(dni[-1]) - d0).days + 1)}
-        brak = sorted(usi - set(dni))
+        vidomi = nepovni_dni(a.repo)
+        brak = sorted((usi - set(dni)) | {os.path.basename(f)[:10] for f in fls[1:] if porozhnii(f)})
         if brak:
-            m.ne(f'щоденних файлів архіву немає за {len(brak)} дн. ({", ".join(brak[:10])}{" …" if len(brak) > 10 else ""}): '
-                 'записи, що з\'явилися й зникли між сусідніми файлами, не відображено')
+            opys = [d + (f' — {vidomi[d][1]}' if d in vidomi and vidomi[d][1] else '') for d in brak[-10:]]
+            m.ne(f'змін немає за {len(brak)} дн. ({"; ".join(opys)}{"; …" if len(brak) > 10 else ""}): '
+                 'записи, що з\'явилися й зникли між сусідніми файлами, не відображено, а решту змін датовано наступним файлом')
+        nepovni = [d for d, (vyd, _) in sorted(vidomi.items()) if vyd == 'imovirno_nepovnyi' and d in set(dni)]
+        if nepovni:
+            m.ne(f'імовірно неповні знімки ({len(nepovni)}): '
+                 + '; '.join(f'{d} — {vidomi[d][1]}' for d in nepovni[-10:])
+                 + ' — дата появи, зміни чи зникнення запису може бути зсунута на наступний файл')
     dfrom = iso(a.dfrom, '--from') if a.dfrom else None
     dto = iso(a.dto, '--to') if a.dto else None
     if not dfrom or dfrom < datetime.date.fromisoformat(pochatok):

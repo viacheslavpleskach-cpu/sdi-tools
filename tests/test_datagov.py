@@ -3,6 +3,7 @@
 Автор: В'ячеслав Плескач. З 14.12.2026. Запуск: python3 -I -m unittest discover -s tests (з кореня репозиторію)
 або python3 -m unittest tests.test_datagov. Мережу замінено підробками: api, _zapyt і перевірки джерел.
 """
+import subprocess
 import argparse
 import io
 import json
@@ -211,6 +212,46 @@ class TestZvitNas(unittest.TestCase):
              "org": [], "dzherela": [{"kliuch": "nas-zvit", "nazva": "NAS", "dzherelo": "GitHub", "id": "x", "dani_na": "2026-12-21T03:20:00+00:00",
                                       "resurs": "звіт NAS", "zmina": "оновлено", "problemy": ["дзеркало: помилок 1 (o/b)"]}]}
         self.assertIn("NAS повідомляє: дзеркало: помилок 1", datagov.zvit_md(r, 7))
+
+
+class TestArkhivSpysku(unittest.TestCase):
+    """1.5.0 (№ 360): свіжість архіву списку справ — за data/log.csv, а не за останнім комітом."""
+
+    def perevir(self, dni_tomu, nepovni=None):
+        teper = datagov.datetime.now(datagov.KYIV)
+        den = lambda n: (teper - datagov.timedelta(days=n)).strftime("%Y-%m-%d")
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "data"))
+            with open(os.path.join(t, "data", "log.csv"), "w", encoding="utf-8") as f:
+                f.write("snapshot_date,rows_today\n" + "".join(f"{den(n)},5\n" for n in (dni_tomu + 1, dni_tomu)))
+            if nepovni is not None:
+                with open(os.path.join(t, "data", "nepovni_dni.csv"), "w", encoding="utf-8") as f:
+                    f.write("den,vyd,prychyna\n" + "".join(f"{den(n)},{v},{p}\n" for n, v, p in nepovni))
+            for k in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "зміна скрипта"]):
+                subprocess.run(["git", *k], cwd=t, check=True)        # коміт — щойно, як 19.12.2026
+            dzh = [g for g in datagov.GITHUB if g[0] == "gh-spisok-arkhiv"][0]
+            with mock.patch.object(datagov, "_git_repo", return_value=t):
+                z = datagov.perevir_github(*dzh, None)
+        self.assertNotIn("pomylka", z)
+        z["zastarilo_dniv"] = datagov._zastarilo(z, datagov.datetime.now(datagov.timezone.utc))
+        return z
+
+    def test_svizhyi_komit_ne_khovaie_davnikh_danykh(self):
+        self.assertIsNotNone(self.perevir(3)["zastarilo_dniv"])
+        self.assertIsNone(self.perevir(1)["zastarilo_dniv"])
+
+    def test_dni_bez_zmin(self):
+        z = self.perevir(0, [(2, "propushcheno", "ДСА 502"), (3, "bez_onovlennia", "збіг"), (4, "imovirno_nepovnyi", "75 судів"),
+                             (20, "propushcheno", "давно")])
+        self.assertEqual(len(z["problemy"]), 2)
+        self.assertIn("75 судів", z["problemy"][0] + z["problemy"][1])
+        self.assertNotIn("problemy", self.perevir(0))                 # файла ще немає — не помилка
+        z.update(zmina="оновлено")
+        r = {"perevireno": "2026-12-21T09:42:00+00:00", "versiia": datagov.VERSIIA, "poperednii": None, "nove": [],
+             "onovleno": [], "org": [], "dzherela": [z]}
+        md = datagov.zvit_md(r, 7)
+        self.assertIn("ДСА 502", md)
+        self.assertNotIn("NAS повідомляє", md)
 
 
 if __name__ == "__main__":

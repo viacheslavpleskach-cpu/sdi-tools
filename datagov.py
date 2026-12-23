@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""datagov.py 1.4.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
+"""datagov.py 1.5.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
 
-Автор: В'ячеслав Плескач. 1.4.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, № 24): у результаті stan — блок kontrol
+Автор: В'ячеслав Плескач. 1.5.0 (23.12.2026; реєстр пропозицій, № 360): свіжість архіву spisok-sprav-arkhiv — за останнім
+записаним днем data/log.csv, а не за останнім комітом (21.12.2026 коміт зі зміною скрипта приховав, що дані — за 18.12);
+пропущені й імовірно неповні дні архіву за останній тиждень — поле problemy. 1.4.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, № 24): у результаті stan — блок kontrol
 (помилки, немає доступу, застаріло, невідома дата даних, відставання порталу, проблеми NAS; povnyi — чи контроль
 повний); stan --suvoro — код 1 і за неповного контролю, а не лише за помилки джерел. 1.3.0 (15.12.2026): у stan — щоденний звіт NAS (nas/stan.json у sdi-backup, nas_zvit.py):
 свіжість звіту (очікувано — не давніший за 2 дні) і проблеми, які повідомив NAS (дзеркало, журнали робіт NAS) — поле problemy.
@@ -36,6 +38,8 @@ data.gov.ua вимкнено (перевірено 13.12.2026), тож дані 
 теги релізів через ls-remote), без GitHub API; приватні — у чаті після add_repo для читання.
 """
 import argparse
+import csv
+import io
 import json
 import os
 import re
@@ -54,7 +58,7 @@ try:
 except Exception:  # pragma: no cover
     KYIV = timezone(timedelta(hours=2))
 
-VERSIIA = "1.4.0"
+VERSIIA = "1.5.0"
 UA = f"sdi-tools datagov.py/{VERSIIA} (+https://github.com/viacheslavpleskach-cpu/sdi-tools)"
 API = "https://data.gov.ua/api/3/action/"
 DSA_PASPORT = "https://dsa.court.gov.ua/open_data_json.php?json={}"
@@ -101,7 +105,8 @@ DSA = [
 # Репозиторії проєкту на GitHub (перевіряються через git, без GitHub API): ключ, назва, власник/репозиторій,
 # частота (днів), що читати: "meta" — meta.json індексу; "teg:<префікс>" — дата в назві найновішого тегу релізу;
 # "json:<шлях>:<поле>" — найпізніша і найраніша дата поля в JSON-файлі; "nas:<шлях>" — звіт NAS (поле chas і список
-# problemy, див. nas_zvit.py); "komit" — лише останній коміт.
+# problemy, див. nas_zvit.py); "csv:<шлях>:<колонка>" — найпізніша дата колонки (з 23.12.2026, № 360: коміт зі зміною скрипта
+# приховував застарілі дані) і дні без змін за тиждень з data/nepovni_dni.csv; "komit" — лише останній коміт.
 # Приватні — у чаті після add_repo для читання; без доступу рядок позначається «немає доступу», а не помилкою.
 GITHUB = [
     ("gh-edrsr-indeks", "Індекс ЄДРСР edrsr-indeks", "viacheslavpleskach-cpu/edrsr-indeks", 2, "meta"),
@@ -110,7 +115,7 @@ GITHUB = [
     ("gh-npa", "Архів НПА npa-redaktsii", "viacheslavpleskach-cpu/npa-redaktsii", 8, "json:dani/perevirka.json:checked_at"),
     ("gh-lpd", "База позицій ВС (lpd)", "viacheslavpleskach-cpu/case-law-supreme-court_lpd.court.gov.ua", 8, "komit"),
     ("gh-sdi-poshuk", "Індекс смислового пошуку sdi-poshuk", "viacheslavpleskach-cpu/sdi-poshuk", None, "teg:indeks-"),
-    ("gh-spisok-arkhiv", "Архів «Списку справ» spisok-sprav-arkhiv", "viacheslavpleskach-cpu/spisok-sprav-arkhiv", 2, "komit"),
+    ("gh-spisok-arkhiv", "Архів «Списку справ» spisok-sprav-arkhiv", "viacheslavpleskach-cpu/spisok-sprav-arkhiv", 2, "csv:data/log.csv:snapshot_date"),
     ("gh-vpvs", "Дайджест і реєстр ВП ВС postanovi_VP-VS-monitoring", "viacheslavpleskach-cpu/postanovi_VP-VS-monitoring", 3, "komit"),
     # дата знімка з MANIFEST.json (не останній коміт: власник може правити ruchne/ між знімками); завдання — щонеділі
     ("gh-sdi-backup", "Резервна копія СДІ sdi-backup", "viacheslavpleskach-cpu/sdi-backup", 8, "json:MANIFEST.json:data"),
@@ -412,6 +417,23 @@ def perevir_github(kliuch, nazva, repo, chastota, shcho, tymchasova):
             if daty:
                 z["dani_na"] = daty[-1].isoformat()
                 opys.append(f"{len(daty)} записів перевірено {_kyiv(daty[0], False)}–{_kyiv(daty[-1], False)}")
+        elif shcho.startswith("csv:"):
+            _, shliakh, kolonka = shcho.split(":", 2)
+            daty = sorted(r[kolonka] for r in csv.DictReader(io.StringIO(_git_fail(teka, shliakh))) if r.get(kolonka))
+            if not daty:
+                raise RuntimeError(f"у {shliakh} немає дат у колонці {kolonka}")
+            z["dani_na"] = _utc(daty[-1]).isoformat()
+            z["ostannii_den"] = daty[-1]
+            opys.append(f"дані до {datetime.fromisoformat(daty[-1]).strftime('%d.%m.%Y')}")
+            try:
+                nepovni = list(csv.DictReader(io.StringIO(_git_fail(teka, "data/nepovni_dni.csv"))))
+            except RuntimeError:                     # клон, старіший за 23.12.2026, — файла ще немає
+                nepovni = []
+            mezha = (datetime.now(KYIV) - timedelta(days=7)).strftime("%Y-%m-%d")
+            problemy = [f"{r['den']}: {r['prychyna']}"[:200] for r in nepovni
+                        if r["den"] >= mezha and r["vyd"] in ("propushcheno", "imovirno_nepovnyi")]
+            if problemy:
+                z["problemy"] = problemy[:10]
         elif shcho.startswith("nas:"):
             try:
                 s = json.loads(_git_fail(teka, shcho[4:]))
@@ -633,7 +655,7 @@ def zvit_md(r, dniv):
         if z.get("poperedzhennia"):
             uvaha.append(z["poperedzhennia"])
         if z.get("problemy"):
-            uvaha.append("NAS повідомляє: " + "; ".join(z["problemy"])[:300])
+            uvaha.append(("NAS повідомляє: " if z["kliuch"] == "nas-zvit" else "дні без змін чи неповні: ") + "; ".join(z["problemy"])[:300])
         if z.get("vidstavannia_god") is not None and z["vidstavannia_god"] > 12:
             uvaha.append(f"портал відстає від ДСА на {z['vidstavannia_god']} год")
         shcho = z.get("resurs") or ""

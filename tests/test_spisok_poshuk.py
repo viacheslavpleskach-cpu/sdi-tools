@@ -57,6 +57,28 @@ class SpisokPoshuk(unittest.TestCase):
             ryadok("2026-12-01", "нове", "21.10.2026 10:30", "753/304/25", "Обвинувачений: Іваненко Петро"),
         ])
 
+    def mezhi_tekst(self):
+        fls = spisok_poshuk.fajly(self.tmp.name)
+        with mock.patch.object(sys, "argv", ["spisok_poshuk.py", "--repo", self.tmp.name, "--case", "753/304/25"]), \
+                contextlib.redirect_stdout(io.StringIO()) as o, contextlib.redirect_stderr(io.StringIO()) as e:
+            spisok_poshuk.main()
+        self.assertEqual(len(fls), 3 + self.dodano)
+        return o.getvalue() + e.getvalue()
+
+    def test_dni_bez_zmin_u_mezhakh(self):
+        """1.6.0 (№ 360): порожній щоденний файл — теж день без змін; причини й неповні знімки — з nepovni_dni.csv."""
+        self.dodano = 0
+        self.assertNotIn("2026-11-16", self.mezhi_tekst().split("змін немає за", 1)[1].split("\n")[0])
+        zapysaty(self.tmp.name, "2026-11-30.tsv.xz", [])
+        self.dodano = 1
+        with open(os.path.join(self.tmp.name, "data", "nepovni_dni.csv"), "w", encoding="utf-8") as f:
+            f.write("den,vyd,prychyna\n2026-11-29,propushcheno,сайт ДСА — 502\n2026-11-30,bez_onovlennia,файл збігся\n"
+                    "2026-12-01,imovirno_nepovnyi,75 з 338 судів\n")
+        t = self.mezhi_tekst()
+        self.assertIn("2026-11-29 — сайт ДСА — 502", t)
+        self.assertIn("2026-11-30 — файл збігся", t)
+        self.assertIn("імовірно неповні знімки (1): 2026-12-01 — 75 з 338 судів", t)
+
     def tearDown(self):
         self.tmp.cleanup()
 
