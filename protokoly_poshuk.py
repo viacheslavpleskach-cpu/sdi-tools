@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Пошук у покажчику протоколів автоматизованого розподілу (сайт ДСА, з 28.04.2021; запасний — Диск, 16.11.2023–08.02.2026).
 
+Версія 2.7.6 (23.12.2026; реєстр пропозицій № 344): --judge і --uchasnyk — подвійне прізвище в протоколі з пробілами біля дефіса
+(«Ватажок - Сташинська») знаходиться за звичайним записом (раніше — 0 протоколів); підготовка ПІБ — kliuch_spravy.pidhotuvaty_pib.
 Версія 2.7.5 (22.12.2026; реєстр пропозицій № 334): --case-file — розбір файла спільний з edrsr.py (kliuch_spravy.nomery_z_tekstu):
 перелік через кому, колонки «номер справи», sprava, регістр заголовка, «справа № …»; таблиця без колонки номера — зупинка, як і раніше.
 Версія 2.7.4 (22.12.2026): --case-file — номери в одному рядку через пробіл чи «;» і номери в лапках знаходяться (раніше —
@@ -101,7 +103,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (2.2.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (2.3.0, аудит ЄДРСР № 10)
 
-VERSIIA = '2.7.5'
+VERSIIA = '2.7.6'
 MEZHI = kp.Mezhi('protokoly_poshuk.py', VERSIIA)
 SUMNIVNI = {}                                       # 2.5.0 (№ 45): {колонка позначки: номери сумнівних протоколів}
 PROGALYNY = ('немає даних за 20–21.11.2021 і 14–16.01.2022; архіви днів публікації 27.08.2026 і 05.11.2026 сайт ДСА '
@@ -195,8 +197,7 @@ RIVNI = {'точний': 3, 'скорочений': 2, 'неповний': 1}
 def osoba(tekst):
     """ПІБ → (прізвище, [компоненти: (буква, повне слово або '')]) або None, якщо прізвища немає.
     «Коваль І.П.», «Коваль Іван Петрович», «І.П. Коваль», «Коваль ІП» (ініціали великими без крапок)."""
-    tekst = (tekst or '').translate(APOS).replace('"', "'")   # 2.7.3: «Овсеп"ян»
-    toks = ks.slova_pib(tekst)
+    toks = ks.slova_pib(tekst)                             # 2.7.6: «Овсеп"ян», «Ватажок - Сташинська» — kliuch_spravy.py
     misce = ks.misce_prizvyshcha(toks)                    # 2.5.1: порядок слів — спільна функція kliuch_spravy.py
     komp = []
     for i, t in enumerate(toks):
@@ -215,7 +216,7 @@ def osoba(tekst):
 def zbig_osoby(zapyt, imia):
     """Рівень збігу особи з полем: 'точний', 'скорочений', 'неповний' або None (інше прізвище чи суперечність)."""
     q, v = osoba(zapyt), osoba(imia)
-    if not q or not v or q[0] != v[0]:
+    if not q or not v or q[0] != v[0] and q[0] not in ks.inshi_prizvyshcha(imia) and v[0] not in ks.inshi_prizvyshcha(zapyt):
         return None
     riven = 'точний'
     for i in range(max(len(q[1]), len(v[1]))):
@@ -248,7 +249,7 @@ def zbig_uchasnyka(pole, zapyt):
     pary = sklad(pole)
     pr = osoba(zapyt)
     if pary is None:
-        if pr and pr[0] in (pole or '').lower().translate(APOS):
+        if pr and pr[0] in ks.defis_pib(pole):
             return 'невідомий формат — перевірити', True
         return '', False
     kolegiia, dopovidach = None, None
@@ -296,8 +297,9 @@ def prizvyshche_zapytu(judge):
 
 
 def like_prizvyshcha(judge):
-    """Прізвище запиту для ILIKE: апостроф у даних — «'», «’», «ʼ» чи «`», тож у шаблоні — будь-який один знак."""
-    return prizvyshche_zapytu(judge).replace("'", '_')
+    """Прізвище запиту для ILIKE: апостроф у даних — «'», «’», «ʼ» чи «`», тож у шаблоні — будь-який один знак;
+    2.7.6: дефіс — з пробілами чи без («%»; точний збіг перевіряє zbig_osoby)."""
+    return prizvyshche_zapytu(judge).replace("'", '_').replace('-', '%')
 
 
 LYSHE_SKLAD = 'лише склад на час публікації'
@@ -312,7 +314,7 @@ def zbig_dopovidacha(dopovidach, pole, zapyt):
             return r, 'так'
         return ('лише прізвище' if not osoba(zapyt)[1] else 'неповний — перевірити'), 'так'
     kolegiia, pary = False, sklad(pole)
-    if pary is None and osoba(zapyt)[0] in (pole or '').lower().translate(APOS):
+    if pary is None and osoba(zapyt)[0] in ks.defis_pib(pole):
         return 'невідомий формат складу — перевірити', 'sklad'
     for rol, imia in pary or []:
         if zbig_osoby(zapyt, imia):
@@ -363,7 +365,7 @@ def dodaty_zbig(a, cols, rows):
                 kl = osoba(r[i])
                 kl = (kl[0], ''.join(b for b, _ in kl[1]))
                 osoby.setdefault(kl, r[i])
-            elif v == 'insha' and r[i] and prizvyshche_zapytu(a.judge) in r[i].lower().translate(APOS):
+            elif v == 'insha' and r[i] and prizvyshche_zapytu(a.judge) in ks.defis_pib(r[i]):
                 inshi[r[i]] = inshi.get(r[i], 0) + 1
             if v == 'так' or (v == 'sklad' and a.usi_polia):
                 nov.append(tuple(r) + (pozn,))

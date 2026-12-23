@@ -21,12 +21,16 @@ protokoly_indeks.py, protokoly_portal.py, spisok_poshuk.py, ukhvaly_stan_sprav.p
 Одна функція для ukhvaly_stan_sprav.py, protokoly_poshuk.py і stroky_porivniannia.py; зразки — tests/zrazky_protokoliv.json.
 
 1.3.0 (22.12.2026; реєстр пропозицій № 334): nomery_z_tekstu — номери справ із файла для --case-file; та сама функція, що в edrsr.py.
+
+1.4.0 (23.12.2026; реєстр пропозицій № 344): pidhotuvaty_pib — нестандартні записи ПІБ (латинські літери-двійники, дефіс із пробілами,
+лапка замість апострофа, подвоєні ініціали, друге прізвище в дужках); та сама функція, що в edrsr.py. slova_pib, prizvyshche — на її основі;
+inshi_prizvyshcha — прізвища з дужок; defis_pib — поле складу для пошуку прізвища.
 """
 import csv
 import io
 import re
 
-VERSIIA = '1.3.0'
+VERSIIA = '1.4.0'
 KLIUCH_VERSIIA = 2
 PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u2060\ufeff'
 _PROBILY_RE = re.compile('[' + re.escape(PROBILY) + ']+')
@@ -123,9 +127,52 @@ def kod_sudu(v):
 PO_BATKOVI = re.compile(r'.(?:ич|лліч|івна|ївна|ічна|овна|евна)$', re.I)
 
 
+APOS = str.maketrans({'’': "'", 'ʼ': "'", '`': "'", '‘': "'", 'ё': 'е'})
+_L = r'[^\W\d_]'                                  # будь-яка літера
+_LAPKA_V_PRIZV = re.compile(rf'(?<={_L})["«»“”„](?={_L})')                       # «Кут»я» — апостроф
+_DEFIS_PIB = re.compile(rf'(?<={_L}{{2}})\s*[-‐‑‒–—−]\s*(?={_L}{{2}})')            # «Ватажок - Сташинська»
+_PRYMITKA_PIB = re.compile(r'зв[іi]льн|декр|перевед|судд|\d', re.I)              # «(звільнений)», «(2)» — не прізвище
+_LAT_PIB = str.maketrans('ABCEHIKMOPTXYaceikmoptxy', 'АВСЕНІКМОРТХУасеікмортху')   # «Васильєва Л.I.»: латинська I
+_TSYFRA_INITSIAL = {'0': 'О', '3': 'З', '1': 'І'}                              # «Савін 0.І.»
+
+
+def pidhotuvaty_pib(s):
+    """Запис ПІБ → ([слова й ініціали], [інші прізвища малими]). 4.8.8: нестандартні записи реєстру — «Пироженко (С.А.) С. А.»,
+    «Скользнєва(Швидка) Н. Г.» (друге прізвище — окремо), «Ватажок - Сташинська», «Собко В.М. В. М.», «Л.I.» з латинською I,
+    «0.І.», лапка замість апострофа, примітки «(звільнений)», «*». 4.8.9: та сама функція, рядок у рядок, — в edrsr.py (edrsr-tool)
+    і kliuch_spravy.py (sdi-tools); рівність перевіряє tests/test_pib.py у sdi-tools. Змінювати в обох."""
+    s = _LAPKA_V_PRIZV.sub("'", (s or '').translate(APOS).translate(_LAT_PIB))
+    inshi = []
+
+    def duzhky(m):
+        if not _PRYMITKA_PIB.search(m[1]):
+            inshi.extend([t.lower() for t in re.split(r'[\s.,]+', m[1]) if len(t) > 2 and t.replace("'", '').replace('-', '').isalpha()][:1])
+        return ' '
+    bez = re.sub(r'\(([^()]*)\)', duzhky, s)
+    if '(' in s and not inshi and len(re.findall(rf'{_L}+', bez)) == 1 and not _PRYMITKA_PIB.search(s):
+        bez = re.sub(r'[()]', ' ', s)               # «Вовк (С. В.)»: ініціали є лише в дужках
+    bez = _DEFIS_PIB.sub('-', re.sub(r'-?\s*не обирати', ' ', bez))
+    slova = [_TSYFRA_INITSIAL.get(t) or re.sub(r"[^\w'-]|_", '', t) for t in re.split(r'[\s.,]+', bez)]
+    slova = [t for t in slova if re.search(_L, t)]
+    inits = [i for i, t in enumerate(slova) if len(t) == 1]
+    if len(inits) == 4 and [slova[i].lower() for i in inits[:2]] == [slova[i].lower() for i in inits[2:]]:
+        slova = [t for i, t in enumerate(slova) if i not in inits[2:]]      # «В.М. В. М.»
+    return slova, inshi
+
+
 def slova_pib(s):
     """ПІБ → слова й ініціали без крапок, ком і дужок: «Валентина Дмитрівна Пироженко (В.Д.)» → 3 слова."""
-    return [t for t in re.split(r'[\s.,]+', re.sub(r'\([^)]*\)', ' ', s or '')) if t]
+    return pidhotuvaty_pib(s)[0]
+
+
+def inshi_prizvyshcha(s):
+    """Прізвища з дужок, малими: «Скользнєва(Швидка) Н. Г.» → ['швидка']."""
+    return pidhotuvaty_pib(s)[1]
+
+
+def defis_pib(pole):
+    """Поле складу суду малими, апостроф — «'», дефіс — без пробілів: щоб знайти прізвище «Ватажок-Сташинська» в «Ватажок - Сташинська»."""
+    return _DEFIS_PIB.sub('-', (pole or '').translate(APOS)).lower()
 
 
 def misce_prizvyshcha(slova):

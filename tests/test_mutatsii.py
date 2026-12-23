@@ -2,6 +2,7 @@
 
 Автор: В'ячеслав Плескач. З 22.12.2026.
 """
+import argparse
 import contextlib
 import csv
 import io
@@ -10,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import mutatsii as M  # noqa: E402
@@ -199,6 +201,95 @@ class Prohin(unittest.TestCase):
         r = self.zapusk("a.tsv", "--procesiv", "1")
         self.assertEqual({int(k[2]): v for k, v in r.items() if " → " in k[1]},
                          {2: "вижила", 3: "помічено", 4: "вижила", 5: "помічено", 6: "вижила", 7: "помічено"})
+
+    def ryadky(self, out):
+        with open(f"{self.t}/{out}", encoding="utf-8", newline="") as f:
+            return list(csv.DictReader(f, delimiter="\t"))
+
+    def test_chas_12(self):
+        """1.2: зациклений код — окремий стан, а не «помічено»; повтор перевіряє такі вади знову; дочірній процес теж зупинено."""
+        self.pysaty("sk_zrazok.py", "def f(n):\n    if n > 5:\n        while True:\n            pass\n    return n\n")
+        self.pysaty("tests/test_zrazok.py", f"import subprocess, unittest\nimport sk_zrazok as Z\nclass T(unittest.TestCase):\n    def test_f(self):\n        p = subprocess.Popen(['sleep', '60'])\n"
+                    f"        with open({self.t + '/pid'!r}, 'a') as f:\n            f.write(f'{{p.pid}}\\n')\n        self.assertEqual(Z.f(3), 3)\n        p.kill()\n        p.wait()\n")
+        r = self.zapusk("a.tsv", "--mezha", "1.5")
+        self.assertEqual(r["f", "умова = True", "2"], "час")
+        self.assertEqual((r["f", "умова = False", "2"], r["f", "return None", "5"]), ("вижила", "помічено"))
+        with open(self.t + "/a.tsv.pidsumok.json", encoding="utf-8") as f:
+            p = json.load(f)
+        self.assertEqual((p["chas_vycherpano"], p["vad"]), (sum(x == "час" for x in r.values()), p["pomicheno"] + p["vyzhylo"] + p["chas_vycherpano"]))
+        with open(self.t + "/pid", encoding="utf-8") as f:
+            for x in f.read().split():
+                with contextlib.suppress(FileNotFoundError), open(f"/proc/{x}/stat", encoding="utf-8") as g:
+                    self.assertEqual(g.read().rsplit(")", 1)[1].split()[0], "Z", x)                 # щонайбільше — уже зупинений
+        self.assertEqual(self.zapusk("b.tsv", "--mezha", "1.5", "--povtor", self.t + "/a.tsv")["f", "умова = True", "2"], "час")
+        self.assertEqual(M.mezha_chasu(argparse.Namespace(mezha=None), ["a", "b"], {"a": 30, "b": 10, "c": 99}), 200)
+        self.assertEqual((M.mezha_chasu(argparse.Namespace(mezha=None), ["a"], {"a": 1}), M.mezha_chasu(argparse.Namespace(mezha=7), ["a"], {"a": 30})), (40, 7))
+
+    def test_merezha_i_teka_12(self):
+        """1.2: вихід назовні закрито (і після прогону змінні — як були), тимчасова тека — своя й прибирається; --z-merezheiu лишає проксі."""
+        self.pysaty("tests/test_zrazok.py", TEST + f"    def test_seredovyshche(self):\n        import os, tempfile\n        t = tempfile.mkdtemp()\n        with open({self.t + '/s'!r}, 'a') as f:\n"
+                    "            f.write(os.environ.get('HTTPS_PROXY', '-') + ' ' + os.environ.get('NO_PROXY', '-') + ' ' + t + '\\n')\n        Z.dorosla(1)\n")
+        buly = dict(os.environ)
+        self.zapusk("a.tsv")
+        self.assertEqual(dict(os.environ), buly)
+        with open(self.t + "/s", encoding="utf-8") as f:
+            r = [x.split(" ") for x in f.read().splitlines()]
+        self.assertEqual({x[0] for x in r}, {"http://127.0.0.1:9"})
+        self.assertIn("localhost", r[0][1])
+        svoi = [x[2] for x in r if "mutvada_" in x[2]]
+        self.assertGreater(len(svoi), 1)
+        self.assertEqual((len({os.path.dirname(x) for x in svoi}), [x for x in svoi if os.path.exists(x)]), (len(svoi), []))
+        os.remove(self.t + "/s")
+        self.zapusk("b.tsv", "--z-merezheiu")
+        with open(self.t + "/s", encoding="utf-8") as f:
+            self.assertEqual({x.split(" ")[0] for x in f}, {buly.get("HTTPS_PROXY", "-")})
+
+    def test_obryv_12(self):
+        """1.2: після обриву та сама команда перевіряє лише решту; зміна тестів чи параметрів починає спочатку; журнал після успіху прибрано."""
+        povnyi, zh = self.zapusk("a.tsv"), self.t + "/b.tsv.zhurnal.jsonl"
+        vad = len(self.ryadky("a.tsv"))
+        self.assertFalse(os.path.exists(self.t + "/a.tsv.zhurnal.jsonl"))
+        spravzhnia = M.os.remove
+        with mock.patch.object(M.os, "remove", lambda x: None if x == zh else spravzhnia(x)):
+            self.zapusk("b.tsv")
+        with open(zh, encoding="utf-8") as f:
+            riadky = f.read().split("\n")
+        self.assertEqual(len(riadky), vad + 3)                                                 # ключ, вади, розрив перед підсумком і порожній після останнього
+        with open(zh, "w", encoding="utf-8") as f:
+            f.write("\n".join(riadky[:6]) + "\n" + riadky[6][:9])                              # п'ять вад і обірваний рядок
+        robota = M.robota
+        with mock.patch.object(M, "robota", lambda a, n, t, s, nn, *x: (self.zapysaty(len(nn)), robota(a, n, t, s, nn, *x))):
+            self.assertEqual(self.zapusk("b.tsv"), povnyi)
+        with open(self.t + "/n", encoding="utf-8") as f:
+            self.assertEqual(set(f.read().split()), {str(vad - 5)})
+        self.assertFalse(os.path.exists(zh))
+        a = argparse.Namespace(korin=self.t + "/r", skrypt="sk_zrazok.py", testy=["test_zrazok"], testy_teka="tests", vykliuchyty="", bez_riadkiv="", usi_testy=False, mezha=None, z_merezheiu=False,
+                               zmineno=False, povtor=None)
+        k = M.kliuch_prohonu(a, KOD)
+        self.assertNotEqual(k, M.kliuch_prohonu(argparse.Namespace(**{**vars(a), "vykliuchyty": "druk"}), KOD))
+        self.assertNotEqual(k, M.kliuch_prohonu(a, KOD + "\n"))
+        self.pysaty("tests/test_zrazok.py", TEST + "\n")
+        self.assertNotEqual(k, M.kliuch_prohonu(a, KOD))
+        self.assertEqual(M.pochaty_zhurnal(zh, "k1"), {})
+        with open(zh, "a", encoding="utf-8") as f:
+            f.write('[3, "вижила", ""]\n')
+        self.assertEqual((M.pochaty_zhurnal(zh, "k1"), M.pochaty_zhurnal(zh, "k2"), M.pochaty_zhurnal(zh, "k1")), ({3: ("вижила", "")}, {}, {}))
+
+    def zapysaty(self, n):
+        with open(self.t + "/n", "a", encoding="utf-8") as f:
+            f.write(f"{n}\n")
+
+    def test_test_i_dubli_12(self):
+        """1.2: названо тест, що помітив ваду (і з subTest); дві вади з однаковим місцем та описом у повторі не зливаються."""
+        self.zapusk("a.tsv")
+        t = {(x["funktsiia"], x["vada"]): x["test"] for x in self.ryadky("a.tsv")}
+        self.assertEqual((t["dorosla", "умова = False"], t["модуль", "вираз без «кіт|»"], t["dorosla", "порівняння >= → >"]), ("test_zrazok.T.test_vik", "test_zrazok.T.test_tvaryna", ""))
+        a = argparse.Namespace(povtor=self.t + "/d.tsv", zmineno=False)
+        with open(a.povtor, "w", encoding="utf-8") as f:
+            f.write("riadok\tfunktsiia\tvada\tstan\tmisce\ttekst\n1\tf\tв\tвижила\t5:6\tx\n1\tf\tв\tпомічено\t5:6\tx\n")
+        with open(a.povtor + ".pidsumok.json", "w", encoding="utf-8") as f:
+            json.dump({"sha256": "s"}, f)
+        self.assertEqual(M.stany_poperedni(a, "s", [(5, 6, b"a", "в", 1, "f"), (5, 6, b"b", "в", 1, "f")], ["x"]), {0: "вижила", 1: "помічено"})
 
     def test_testy_ne_prokhodiat(self):
         self.pysaty("tests/test_zrazok.py", TEST.replace("(17, False)", "(17, True)"))
