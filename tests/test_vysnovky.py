@@ -3,6 +3,7 @@
 Автор: В'ячеслав Плескач. З 22.12.2026 (реєстр пропозицій, № 311). ПІБ, суди й номери вигадані.
 """
 import contextlib
+import datetime as dt
 import io
 import json
 import os
@@ -283,6 +284,14 @@ class TestKartka(Tymchasova):
         self.assertIn("--data 01.12.2026", md)
         self.assertIn("sprava 000/1/24 --uchasnyky", md)
         self.assertTrue((self.t / "k.json").exists())
+
+    def test_edrsr_roky_do_potochnoho(self):
+        """№ 353: роки вибірки ЄДРСР — від року справи до поточного, а не до року скарги."""
+        self.skrypt("edrsr_vybirka.py", "import sys; print('ARG', '|'.join(sys.argv[1:]))")
+        for sprava, data, z in (("000/1/24", "15.12.2024", "2024"), ("000/1/24-ц", "01.02.2025", "2024"), ("2-15", "01.02.2025", "2022")):
+            r, _, k = self.kartka_z("✓ ПІБ", "Приклад Ірина Іванівна", "Зразковий районний суд",
+                                    kliuchi=("--edrsr", "--data", data, "--sprava", sprava))
+            self.assertIn(f"--years|{z}-{dt.date.today().year}|--case|{sprava}|", k["ЄДРСР"])
 
     # --- 1.6.0: спершу суддя за списком ВККСУ, решта кроків — за ПІБ і судом зі списку ---
     INSHI = ("akty_poshuk.py", "navantazhennia_poshuk.py", "statystyka_sud.py", "stan_poshuk.py", "protokoly_poshuk.py",

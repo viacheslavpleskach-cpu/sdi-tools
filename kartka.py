@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.6.0 (22.12.2026).
+"""kartka.py — картка справи для висновку попередньої перевірки: усі стартові перевірки одним запуском. Версія 1.6.1 (23.12.2026).
+
+Версія 1.6.1 (23.12.2026; реєстр пропозицій, № 353): крок «ЄДРСР» — роки від року справи до ПОТОЧНОГО, як і було описано; раніше — до
+року з --data (дати скарги), тож у справі № 580/13272/25 за скаргою від грудня 2025 року картка не показала ухвал апеляції 2026 року.
 
 Версія 1.6.0 (22.12.2026; контрольний прогін на трьох скаргах, реєстр пропозицій СДІ): спершу суддю встановлюють за «Списком суддів»
 ВККСУ (suddi_poshuk.py --bez-edrsr), і решта кроків шукає за ПІБ і судом зі списку, а не за написанням зі скарги. Раніше для «Петухова
@@ -67,7 +70,7 @@
   ця скарга  vrp_vidkryti_dani.py rozpodil --nomer і poriadok --nomer — доповідач, розподіл, засідання палат (з --skarga)
   ЄДРСР      edrsr_vybirka.py meta  — документи у справі (з --edrsr)
 """
-VERSIIA = '1.6.0'
+VERSIIA = '1.6.1'
 import argparse, concurrent.futures as cf, datetime as dt, fcntl, json, os, re, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -244,8 +247,9 @@ def main():
                  ('розподіл', ['protokoly_poshuk.py', '--case', a.sprava, '--details'])]
     if a.edrsr and a.sprava:
         m = re.search(r'/(\d{2})(?:-\w+)?$', a.sprava.strip())
+        potochnyi = dt.date.today().year       # не рік скарги: рішення вищої інстанції часто пізніші за скаргу
         y0 = 2000 + int(m.group(1)) if m else int(data[-4:]) - 3
-        jobs.append(('ЄДРСР', ['edrsr_vybirka.py', 'meta', '--years', f'{y0}-{data[-4:]}', '--case', a.sprava, '--out', a.out + '_sprava.tsv']))
+        jobs.append(('ЄДРСР', ['edrsr_vybirka.py', 'meta', '--years', f'{min(y0, potochnyi)}-{potochnyi}', '--case', a.sprava, '--out', a.out + '_sprava.tsv']))
     with cf.ThreadPoolExecutor(max_workers=6) as ex:
         fut = [ex.submit(run_nazvy if isinstance(j[1][0], list) else run, j[0], j[1], cwd) for j in jobs]
         fvrp = ex.submit(lambda: [run(j[0], j[1], cwd) for j in vrp])

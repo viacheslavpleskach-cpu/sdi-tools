@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Пошук судді у «Списку суддів» ВККСУ (суд призначення, стать, досьє) і перевірка статусу судді.
 
-Автор: В'ячеслав Плескач. Версія 1.7 (13.12.2026): основне джерело — XLSX «Список суддів» ВККСУ на data.gov.ua
+Автор: В'ячеслав Плескач. Версія 1.8 (23.12.2026; реєстр пропозицій, № 352): останнє рішення в ЄДРСР знаходиться й тоді, коли
+суддю записано без по батькові («Лариса ТРОФІМОВА» — так пишуть Черкаський, Чернігівський, частково Вінницький окружні
+адміністративні суди); раніше — хибне «⚠ СТАТУС … рішень не знайдено». Такий запис враховується лише в суді призначення чи суді зі
+скарги, якщо повне ім'я збігається й іншої особи з тими самими прізвищем та ім'ям у цьому суді за списком ВККСУ немає; інакше — окреме
+попередження. ПІБ порівнює edrsr_vybirka.judge_riven, тож знаходяться й інші нестандартні записи реєстру (№ 343).
+Версія 1.7 (13.12.2026): основне джерело — XLSX «Список суддів» ВККСУ на data.gov.ua
 (набір 9338e3fb, найновіший файл — через datagov.py); PDF з vkksu.gov.ua — запасний: коли портал недоступний або
 список на порталі старший за 10 днів і на сайті ВККСУ є новіший; якщо не відповідає ні те, ні інше — найновіша
 локальна копія suddi_<дата>.csv з попередженням. Попередні списки для перевірки «зник зі списку» — з порталу.
@@ -483,30 +488,52 @@ def same_court(a, b):
     return all(_word_eq(x, y, i == 0) for i, (x, y) in enumerate(zip(short, long_)))   # коротша назва — початок довшої
 
 
-def edrsr_last(surname, rest):
-    """[(суддя, суд, остання дата, к-сть рішень)] за роком надходження: поточний, а якщо порожньо — попередній.
-    Працює з edrsr_vybirka.py 3.x: year_dir() → тека з documents.parquet і довідниками CSV."""
+def bez_batkovi(pib, zapys, ev):
+    """Запис ЄДРСР без по батькові («Лариса ТРОФІМОВА», «Трофімова Лариса») для судді з повним ПІБ: прізвище й повне ім'я ті самі."""
+    p, _ = ev.pidhotuvaty_pib(pib)
+    z, _ = ev.pidhotuvaty_pib(zapys)
+    if len(p) != 3 or len(z) != 2 or any(len(x) < 2 for x in p + z):
+        return False
+    return {x.lower() for x in z} == {p[0].lower(), p[1].lower()}
+
+
+def edrsr_last(pib, sudy=()):
+    """(збіги, збіги без по батькові, джерела): [(суддя, суд, остання дата, к-сть рішень)] за роком надходження — поточний, а якщо
+    там нічого — попередній. sudy — суди судді: запис без по батькові береться лише з них (в іншому суді це може бути тезка).
+    Працює з edrsr_vybirka.py 4.8.8+: year_dir() → тека з documents.parquet і довідниками CSV; ПІБ порівнює judge_riven."""
     sys.path.insert(0, HERE)
     if not os.path.exists(os.path.join(HERE, 'edrsr_vybirka.py')):
         sys.exit('Немає edrsr_vybirka.py поруч — отримайте його окремою командою: bash get.sh <дозволений sha256 edrsr.py> (у проєкті «СДІ» — п. 3 інструкції).')
     import edrsr_vybirka as ev
-    if not hasattr(ev, 'year_dir'):
-        sys.exit('edrsr_vybirka.py застарів (потрібна версія 3.x з year_dir). Запустіть окремою командою: bash get.sh <дозволений sha256 edrsr.py> (у проєкті «СДІ» — п. 3 інструкції).')
+    if not hasattr(ev, 'year_dir') or not hasattr(ev, 'pidhotuvaty_pib'):
+        sys.exit('edrsr_vybirka.py застарів (потрібна версія 4.8.8 або новіша). Запустіть окремою командою: bash get.sh <дозволений sha256 edrsr.py> (у проєкті «СДІ» — п. 3 інструкції).')
     duckdb = ev.need('duckdb')
     y = dt.date.today().year
-    out, used = [], []
+    zapyt = parse_query(pib)
+    povne = len(ev.pidhotuvaty_pib(pib)[0]) >= 2      # саме прізвище — будь-який збіг прізвища, як і раніше
+    out, bez, used = [], [], []
     for year in (y, y - 1):
         d, src = ev.year_dir(year)
         used.append(f'{year}: {src}')
         con = duckdb.connect()
-        rows = con.execute(f"""SELECT x.judge, coalesce(c.name, x.court_code), max(substr(x.adjudication_date,1,10)), count(*)
+        rows = con.execute(f"""SELECT x.judge, trim(coalesce(c.name, x.court_code)), max(substr(x.adjudication_date,1,10)), count(*)
             FROM read_parquet('{d}/documents.parquet') x LEFT JOIN {ev.rd(d, 'courts.csv')} c ON c.court_code = x.court_code
-            WHERE lower(x.judge) LIKE ? OR lower(x.judge) LIKE ? GROUP BY 1, 2""",
-            [surname.replace("'", "_") + ' %', '% ' + surname.replace("'", "_")]).fetchall()
-        out = [r for r in rows if name_ok(r[0], surname, rest)]
-        if out:
+            WHERE x.judge IS NOT NULL GROUP BY 1, 2""").fetchall()
+        for r in rows:
+            riven = ev.judge_riven(pib, r[0])
+            if riven in ev.SYLNI_PIB or riven and not povne or name_ok(r[0], *zapyt):   # name_ok — як у 1.7 («… Ахмед огли»)
+                out.append(r)
+            elif riven and bez_batkovi(pib, r[0], ev) and any(same_court(r[1], c) for c in sudy):
+                bez.append(r)
+        if out or bez:
             break
-    return sorted(out, key=lambda r: r[2], reverse=True), used
+    return sorted(out, key=lambda r: r[2], reverse=True), sorted(bez, key=lambda r: r[2], reverse=True), used
+
+
+def tezky(rows, osoba, sudy):
+    """Інші особи списку ВККСУ з тими самими прізвищем та ім'ям у судах sudy: запис ЄДРСР без по батькові їх не розрізняє."""
+    p = parts(osoba['pib'])
+    return [r for r in rows if r['pib'] != osoba['pib'] and parts(r['pib'])[:2] == p[:2] and any(same_court(r['sud'], c) for c in sudy)]
 
 
 def main():
@@ -603,9 +630,14 @@ def main():
                 print('  Особи з таким ПІБ у суді того самого виду немає — перевірте вручну.')
 
     if not a.bez_edrsr:
-        s, rest = parse_query(found[0]['pib'] if len(found) == 1 else ' '.join(tokens(a.pib)) or a.pib)
-        hits, used = edrsr_last(s, rest)
         courts = [r['sud'] for r in found] + ([a.sud] if a.sud else [])
+        hits, bez, used = edrsr_last(found[0]['pib'] if len(found) == 1 else ' '.join(tokens(a.pib)) or a.pib, courts)
+        inshi = tezky(rows, found[0], courts) if bez and len(found) == 1 else []
+        if bez and not inshi and len(found) == 1:
+            hits = sorted(hits + bez, key=lambda h: h[2], reverse=True)
+        elif bez:
+            warn.append('у суді є рішення, де суддю записано без по батькові (' + ', '.join(f'«{h[0]}» — останнє {dt.date.fromisoformat(h[2]):%d.%m.%Y}' for h in bez)
+                        + '), але чи це саме ця особа, за записом не встановлено' + (': у суді є ' + '; '.join(r['pib'] for r in inshi) if inshi else ''))
         mine = [h for h in hits if any(same_court(h[1], c) for c in courts)] if courts else hits
         print('ЄДРСР (' + '; '.join(used) + '):')
         for h in hits[:6]:
@@ -619,11 +651,13 @@ def main():
             last = max(h[2] for h in hits)
             warn.append(f'у суді призначення рішень у ЄДРСР немає; збіги ПІБ в інших судах (відрядження або тезки) — '
                         f'останнє рішення {dt.date.fromisoformat(last):%d.%m.%Y}')
-        elif not mine:
+        elif not mine and not bez:
             warn.append('рішень судді в ЄДРСР за поточний і попередній роки не знайдено')
-        else:
+        elif mine:
             last = max(h[2] for h in mine)
             days = (dt.date.today() - dt.date.fromisoformat(last)).days
+            if any(h in bez for h in mine):
+                print("  (у реєстрі суддю записано без по батькові; іншої особи з тими самими прізвищем та ім'ям у цьому суді за списком ВККСУ немає)")
             print(f'  Останнє рішення судді (* — суд призначення / суд зі скарги): {dt.date.fromisoformat(last):%d.%m.%Y}, {days} дн. тому.')
             if days > a.dni:
                 warn.append(f'останнє рішення в ЄДРСР — {dt.date.fromisoformat(last):%d.%m.%Y} ({days} дн. тому, поріг {a.dni})')
