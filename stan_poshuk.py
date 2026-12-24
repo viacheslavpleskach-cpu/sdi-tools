@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Пошук в індексі історії «Стан розгляду справ» (з 01.01.2023; кінець періоду — у stan_indeks_meta.json) для висновків.
 
+Версія 1.16.1 (24.12.2026; повний аудит 23.12.2026, № 1): spysok — сталий порядок рядків: справи з однаковою датою першої
+стадії йдуть за номером (раніше — щоразу по-іншому, тож у скороченій видачі показувалися різні справи); judge — суддя за
+найпізнішою стадією серед записів вибірки (раніше — довільний, коли в провадженні суддя змінювався).
 Версія 1.16.0 (24.12.2026; повний аудит 23.12.2026, № 1, 2): sprava приймає «№ …» і «справа № …», а якщо справи не знайдено —
 підказує про рік чотирма цифрами чи номер провадження; suddia і spysok --suddia шукають за особою: повне ПІБ і «Прізвище І.Б.» дають
 той самий результат (раніше spysok порівнював підрядок, а suddia — лише початок запису «Прізвище І.Б.»).
@@ -119,7 +122,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kesh_perevirka as kp  # noqa: E402  (1.12.0, аудит ЄДРСР № 26)
 import kliuch_spravy as ks  # noqa: E402  (1.13.0, аудит ЄДРСР № 10)
 
-VERSIIA = '1.16.0'
+VERSIIA = '1.16.1'
 MEZHI = kp.Mezhi('stan_poshuk.py', VERSIIA)
 
 FOLDER = '145g1zR_CA36DwwBLhKXnYKPrI2ls-rTi'
@@ -723,8 +726,9 @@ def cmd_spysok(a):
     if a.do: w.append(f'{sd} <= ?'); p.append(iso(a.do, '--do'))
     q = f"""select court_name, case_number, case_proc, type, strftime(min(try_strptime(registration_date, '%d.%m.%Y')), '%d.%m.%Y') registration, count(*) zapysiv,
             count(distinct stage_date) filter (where stage_name='Призначено до судового розгляду') pryznachen,
-            min({sd}) persha_stadiia, max({sd}) ostannia_stadiia, any_value(judge) judge
-            from read_parquet({fs}) where {' and '.join(w)} group by all order by court_name, persha_stadiia"""
+            min({sd}) persha_stadiia, max({sd}) ostannia_stadiia, max_by(judge, (coalesce({sd}, date '1900-01-01'), judge)) judge
+            from read_parquet({fs}) where {' and '.join(w)} group by all
+            order by court_name, persha_stadiia, case_number, case_proc, type, registration"""
     df = con.execute(q, p).fetchdf()
     print(df.to_string(index=False, max_rows=a.max))
     print(f'\nПроваджень: {len(df)}')

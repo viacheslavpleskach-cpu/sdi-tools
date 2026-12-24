@@ -269,6 +269,24 @@ class Stan(unittest.TestCase):
                 self.assertIn("суддя Вигаданко С.В." if cmd[0] == "suddia" else "000/1/24-к", t, (cmd, z))
                 self.assertNotIn("Вигаданко І.В." if cmd[0] == "suddia" else "000/2/24-ц", t, (cmd, z))
         self.assertIn("Проваджень: 0", self.pusk("spysok", "--suddia", "Вигаданко О.О.")[0])
+
+    @unittest.skipIf(importlib.util.find_spec("pandas") is None, "немає pandas")
+    def test_stalyi_poriadok(self):
+        """1.16.1: та сама видача незалежно від порядку записів у файлі; суддя — за найпізнішою стадією."""
+        riad = [dict(dict.fromkeys(self.S.COLS, ""), snapshot_date="2026-10-01", court_name="Зразковий суд", case_number=f"000/{i}/24", case_proc="1-кп/1",
+                     type="на провадження", registration_date="01.02.2024", judge=f"головуючий суддя: {j}", stage_date=d, stage_name="Призначено до судового розгляду", k=f"000/{i}/24")
+                for i in range(1, 60) for j, d in (("Перший П.П.", "05.03.2024"), ("Другий Д.Д.", "06.03.2024"))]
+        kol = self.S.COLS + ["k"]
+        vydachi = []
+        for poriadok in (riad, riad[::-1], riad[1::2] + riad[::2]):
+            con = V.duckdb.connect()
+            con.execute("CREATE TABLE t (" + ", ".join(c + " VARCHAR" for c in kol) + ")")
+            con.executemany("INSERT INTO t VALUES (" + ",".join("?" * len(kol)) + ")", [[r[c] for c in kol] for r in poriadok])
+            con.execute(f"COPY t TO '{self.shard}' (FORMAT parquet)")
+            vydachi.append(self.pusk("spysok", "--sud", "Зразков", "--max", "10")[0])
+        self.assertEqual(len(set(vydachi)), 1, vydachi[:2])
+        self.assertIn("Проваджень: 59", vydachi[0])
+        self.assertNotIn("Перший", vydachi[0])
         self.assertIn("не знайдено", self.pusk("suddia", "Вигаданко О.О.")[0])
 
 

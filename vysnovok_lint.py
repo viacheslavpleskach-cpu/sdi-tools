@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""vysnovok_lint.py — перевірка оформлення висновку ВРП і механічні автоправки. Версія 1.3 (24.12.2026).
+"""vysnovok_lint.py — перевірка оформлення висновку ВРП і механічні автоправки. Версія 1.4 (24.12.2026).
 
-Версія 1.3 (24.12.2026; повний аудит 23.12.2026, № 15): у кінці звіту сказано, що реквізити й зміст (підстава, номер і дата скарги, ПІБ
-судді, норми, узгодженість таблиці з пропозицією) скрипт не звіряє: «Знахідок: 0» стосується лише оформлення.
+Версія 1.4 (24.12.2026; реєстр пропозицій, № 366): звірка реквізитів усередині висновку попередньої перевірки (--typ poperednia, vidkryttia):
+підстава в пропозиції — її пункт статті 44 чи 45, вид пропозиції й підсумкові формули розділу ІІІ; номери й дати скарг, ПІБ і суди суддів,
+ПІБ скаржника — таблиця першої сторінки й пропозиція; номер справи з підсумкової формули — чи є він раніше в тексті. З матеріалами
+(скарга, штамп, протокол розподілу, список ВККСУ) нічого не звіряється: однакову помилку в таблиці й пропозиції скрипт не помітить.
+Версія 1.3 (24.12.2026; повний аудит 23.12.2026, № 15): у кінці звіту сказано, чого скрипт не звіряє.
 Версія 1.2 (22.12.2026; реєстр пропозицій, № 311): --typ skarga — висновок на скаргу на рішення палати і файл рекомендацій до розділу IV; прогалини, дати
 й «наступні запити» перевіряються і у вкладених переліках (раніше переліки пропускалися).
 1.1 (01.12.2026): fix вирівнює підзаголовки ліворуч. 1.0 (28.11.2026).
@@ -127,6 +130,191 @@ def povtory(ps):
     return out
 
 
+# ---------------------------------------------------------------- звірка реквізитів усередині висновку (з 1.4)
+W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+# підстави за текстом: пропозиція і підсумкова формула («Посібник_стилю_висновків.md», розд. 5.4, 5.5)
+PIDSTAVY = [
+    ('44.2', re.compile(r'(?:не міст(?:ить|ять)|відсутні) (?:жодних )?відомост(?:ей|і) про ознаки дисциплінарного проступку')),
+    ('44.3', re.compile(r'не міст(?:ить|ять)[^.]{0,120}?посилан\w+ на фактичні дані')),
+    ('44.6', re.compile(r'ґрунту(?:ється|ються) лише на доводах, (?:що|які) можуть бути перевірені виключно судом вищої інстанції')),
+    ('45.1', re.compile(r'вже були предметом перевірки (?:та|і) розгляду')),
+    ('45.2', re.compile(r'(?:закінчився|сплив) (?:встановлений|визначений) законом строк')),
+    ('45.3', re.compile(r'спонукання судді до ухвалення певного')),
+    ('45.4', re.compile(r'звод(?:и|я)ться (?:лише )?до незгоди (?:із|з) судов')),
+]
+PUNKTY_RX = re.compile(r'пункт(?:и|ів|у|ом|ами)?\s+((?:\d+(?:\s*(?:,|і|й|та)\s*)?)+)\s*частини першої статті (44|45)\b')
+PIDSUMOK_RX = re.compile(r'(?:З наявних матеріалів|За таких обставин|З огляду|З урахуванням|[УВ]раховуючи|Отже|Таким чином|Тому)\b')
+ZAPER_RX = re.compile(r'(?:відсутні|немає) підстав|не можна (?:дійти|зробити) висновк')
+SKARGA_RX = re.compile(r'(?<![\w/-])((?:[А-ЯІЇЄҐ]\s?-\s?)?\d+/\d+/\d+-\d{2})(?![\w/])')
+SLOVO = r"[А-ЯІЇЄҐ][а-яіїєґ’']+"
+OSOBA_TABL_RX = re.compile(rf"({SLOVO}(?:-{SLOVO})?)\s+({SLOVO})\s+({SLOVO})")
+OSOBA_PROP_RX = re.compile(rf"({SLOVO}(?:-{SLOVO})?)\s+(?:([А-ЯІЇЄҐ])\.\s?([А-ЯІЇЄҐ])\.|([А-ЯІЇЄҐ])[а-яіїєґ’']+\s+([А-ЯІЇЄҐ])[а-яіїєґ’']+(?:ича|івни|ївни|вни)\b)")
+SPRAVA_RX = re.compile(r'№\s*((?:[\w-]+/)?\d+/\d+(?:/\d+)?(?:-[а-яіїєґ]+)?)')
+
+
+def tekst_vuzla(el):
+    """Текст вузла з прийнятими правками: у p.text немає вставок режиму рецензування, а вилучене (w:delText) не потрібне."""
+    out = []
+    for x in el.iter():
+        if x.tag == W + 't':
+            out.append(x.text or '')
+        elif x.tag in (W + 'tab', W + 'br', W + 'cr'):
+            out.append(' ')
+        elif x.tag == W + 'noBreakHyphen':
+            out.append('-')
+    return re.sub(r'\s+', ' ', ''.join(out).replace('\xa0', ' ').replace('\u2011', '-')).strip()
+
+
+def tablytsia(d):
+    """Поля таблиці першої сторінки → {'skarzhnyk' | 'skarga' | 'suddia' | 'propozytsiia': [абзаци]}; значення — у клітинках під назвою,
+    аж до рядка з наступною назвою (кілька скарг бувають окремими рядками таблиці)."""
+    nazvy = (('skarzhnyk', 'Скаржник'), ('skarga', 'Дисциплінарна скарга'), ('suddia', 'Суддя/судді'), ('propozytsiia', 'Пропозиція'))
+    out = {}
+    for t in d.tables:
+        polia = {}                                            # стовпчик → поле, назва якого стоїть вище
+        for r in t.rows:
+            nove = {}
+            for j, c in enumerate(r.cells):
+                n = c.text.strip()
+                k = next((k for k, pochatok in nazvy if n.startswith(pochatok) and len(n) < 40), 'inshe' if n.startswith('Акт про') and n.endswith(':') else None)
+                if k:
+                    nove[j] = k
+            if nove:
+                polia = nove
+                continue
+            for c, k in {r.cells[j]._tc: (r.cells[j], k) for j, k in polia.items() if j < len(r.cells)}.values():
+                out.setdefault(k, []).extend(x for x in (tekst_vuzla(p._p) for p in c.paragraphs) if x)
+    return out
+
+
+def ta_sama(nom, inshe):
+    """Чи може прізвище в непрямому відмінку бути тим самим: спільний початок (закінчення змінюється — «Швець — Швеця», «Кіт — Кота»)."""
+    a, b = nom.lower().replace("'", '’'), inshe.lower().replace("'", '’')
+    if '-' in a or '-' in b:                                  # подвійне прізвище — кожна частина окремо
+        ca, cb = a.split('-'), b.split('-')
+        return len(ca) == len(cb) and all(ta_sama(x, y) for x, y in zip(ca, cb))
+    spilne = len(os.path.commonprefix([a, b]))
+    return spilne >= max(1, len(a) - (3 if len(a) <= 5 else 4)) and abs(len(a) - len(b)) <= 4
+
+
+def data_tsyframy(t):
+    m = re.search(r'(\d{1,2})\.(\d{2})\.(\d{4})', t)
+    if m:
+        return f'{int(m[1]):02d}.{m[2]}.{m[3]}'
+    m = re.search(r'(\d{1,2})\s+(' + '|'.join(MON) + r')\s+(\d{4})', t)
+    return f'{int(m[1]):02d}.{MON.index(m[2]) + 1:02d}.{m[3]}' if m else ''
+
+
+def skargy(t):
+    """{номер скарги: дата}: дата стоїть після номера; «№№ А, Б від [дата]» — та сама дата для обох."""
+    out, m = {}, list(SKARGA_RX.finditer(t))
+    for i, x in enumerate(m):
+        kin = m[i + 1].start() if i + 1 < len(m) else len(t)
+        out[re.sub(r'\s', '', x[1])] = data_tsyframy(t[x.end():min(kin, x.end() + 40)])
+    nomery = list(out)
+    for i in range(len(nomery) - 2, -1, -1):
+        out[nomery[i]] = out[nomery[i]] or out[nomery[i + 1]]
+    return out
+
+
+def nazva_p(k):
+    return f'п. {k[3:]} ч. 1 ст. {k[:2]}'
+
+
+def zvirka(d, vidk=False):
+    """Звірка реквізитів між таблицею, пропозицією і підсумковими формулами → ([(де, що)], None) або ([], чому не звірено)."""
+    T = tablytsia(d)
+    brak = [n for k, n in (('skarga', 'Дисциплінарна скарга'), ('suddia', 'Суддя/судді'), ('propozytsiia', 'Пропозиція')) if not T.get(k)]
+    if brak:
+        return [], 'у таблиці першої сторінки не знайдено: ' + ', '.join(brak)
+    F = []
+    abz = [p for p in T['propozytsiia'] if not re.match(r"Об[’']єднати|Проведення підготовки", p)]
+    prop = ' '.join(abz)
+    vidkryttia = vidk or any(p.startswith('Відкрити') for p in abz)
+    # 1. підстава: пункт у дужках — текст після «оскільки» — вид пропозиції
+    pidstavy, vidomi = set(), {k for k, _ in PIDSTAVY}
+    for n, p in enumerate(abz, 1):
+        de = 'пропозиція' + (f', абз. {n}' if len(abz) > 1 else '')
+        nazvani = {f'{m[2]}.{x}' for m in PUNKTY_RX.finditer(p) for x in re.findall(r'\d+', m[1])}
+        za_tekstom = {k for k, rx in PIDSTAVY if rx.search(p)}
+        pidstavy |= nazvani or za_tekstom
+        for k in sorted((nazvani & vidomi) - za_tekstom):
+            F.append((de, f'названо {nazva_p(k)}, а тексту цієї підстави немає'))
+        for k in sorted(za_tekstom - nazvani):
+            F.append((de, f'текст підстави — {nazva_p(k)}, а цього пункту в дужках немає'))
+        if p.startswith('Відмовити') and any(k.startswith('44') for k in nazvani):
+            F.append((de, 'відмова у відкритті справи — за статтею 45, а названо статтю 44'))
+        if 'залишити без розгляду' in p and any(k.startswith('45') for k in nazvani):
+            F.append((de, 'залишення без розгляду — за статтею 44, а названо статтю 45'))
+    # 2. підсумкові формули розділу ІІІ
+    ps = [(p, tekst_vuzla(p._p)) for p in body_paras(d)]
+    poch = max((i for i, (p, t) in enumerate(ps) if re.match(r'(?:І|I){3}\.', t)), default=None)
+    formuly, spravy = {}, {}
+    if poch is not None:
+        for i, (p, t) in enumerate(ps):
+            if i <= poch or is_quote(p):
+                continue
+            for s in re.split(r'(?<=[.;])\s+(?=[А-ЯІЇЄҐ])', t):
+                if PIDSUMOK_RX.match(s) and 'скарг' in s and not ZAPER_RX.search(s):
+                    for k, rx in PIDSTAVY:
+                        if rx.search(s):
+                            formuly.setdefault(k, i + 1)
+                            for m in SPRAVA_RX.finditer(s):
+                                spravy.setdefault(m[1], i)
+    if pidstavy and formuly:
+        for k in sorted(set(formuly) - pidstavy):
+            F.append((f'абз. {formuly[k]}', f'підсумкова формула — {nazva_p(k)}, а в пропозиції — {", ".join(nazva_p(x) for x in sorted(pidstavy))}'))
+        for k in sorted((pidstavy & vidomi) - set(formuly)):
+            F.append(('розділ ІІІ', f'немає підсумкової формули для підстави з пропозиції ({nazva_p(k)})'))
+    elif pidstavy & vidomi and poch is not None:
+        F.append(('розділ ІІІ', 'підсумкової формули з підставою не знайдено (Посібник стилю, розд. 5.4)'))
+    # 3. номер справи з підсумкової формули — чи є в тексті раніше
+    for nomer, i in spravy.items():
+        if nomer not in ' '.join(t for _, t in ps[:i]):
+            F.append((f'абз. {i + 1}', f'справи № {nomer} з підсумкової формули немає раніше в тексті висновку'))
+    # 4. номери й дати скарг
+    tab, vpr = skargy(' ; '.join(T['skarga'])), skargy(prop)
+    if vpr:
+        for n in tab:
+            if n not in vpr:
+                F.append(('таблиця — пропозиція', f'скарги № {n} з таблиці немає в пропозиції'))
+            elif tab[n] and vpr[n] and tab[n] != vpr[n]:
+                F.append(('таблиця — пропозиція', f'дата скарги № {n}: у таблиці {tab[n]}, у пропозиції {vpr[n]}'))
+        for n in vpr:
+            if n not in tab:
+                F.append(('таблиця — пропозиція', f'скарги № {n} з пропозиції немає в таблиці'))
+    elif not vidkryttia:                                      # у пропозиції відкрити справу номера скарги немає
+        F.append(('пропозиція', 'номера скарги не розпізнано'))
+    # 5. судді, скаржник, суди
+    suddi, sudy = [], []
+    for r in T['suddia']:
+        liudy, *sud = re.split(r'\s+[-–—]\s+', r, maxsplit=1)
+        suddi += [x for x in OSOBA_TABL_RX.findall(liudy) if x not in suddi]
+        sudy += [re.sub(r'\([^)]*\)', '', x).strip() for x in sud]
+    skarzhnyky = list(dict.fromkeys(m for r in T.get('skarzhnyk', []) + T['skarga'] for m in OSOBA_TABL_RX.findall(r)))
+    v_interesakh = [m for r in T.get('skarzhnyk', []) for x in r.split('в інтересах')[1:] for m in OSOBA_TABL_RX.findall(x)]
+    u_prop = list(dict.fromkeys((m[1], m[2] or m[4], m[3] or m[5]) for m in OSOBA_PROP_RX.finditer(prop)))
+
+    def ta_osoba(o, x):
+        return ta_sama(o[0], x[0]) and (o[1][0], o[2][0]) == (x[1], x[2])
+    for o in suddi:
+        if not any(ta_osoba(o, x) for x in u_prop):
+            F.append(('таблиця — пропозиція', f'судді «{" ".join(o)}» з таблиці немає в пропозиції (або інші ініціали)'))
+    for x in u_prop:
+        if not any(ta_osoba(o, x) for o in suddi + skarzhnyky):
+            F.append(('таблиця — пропозиція', f'особи «{x[0]} {x[1]}.{x[2]}.» з пропозиції немає в таблиці (або інші ініціали)'))
+    if not vidkryttia:
+        for o in skarzhnyky:                                   # особа, в інтересах якої подано скаргу, у пропозиції не обов'язкова
+            if o not in v_interesakh and not any(ta_osoba(o, x) for x in u_prop):
+                F.append(('таблиця — пропозиція', f'скаржника «{" ".join(o)}» з таблиці немає в пропозиції (або інші ініціали)'))
+    slova = re.findall(r"[\w’'-]+", prop.lower())
+    for s in dict.fromkeys(sudy):
+        bez = [w for w in re.findall(r"[\w’'-]+", s.lower()) if not any(z.startswith(w[:max(3, len(w) - 3)]) for z in slova)]
+        if bez:
+            F.append(('таблиця — пропозиція', f'суду «{s}» з таблиці немає в пропозиції (не знайдено: {", ".join(bez)})'))
+    return F, None
+
+
 def check(path, vidk=False, typ='poperednia'):
     skarga = typ == 'skarga'
     vidk = vidk or typ in ('vidkryttia', 'skarga')
@@ -223,6 +411,9 @@ def check(path, vidk=False, typ='poperednia'):
             prev_quote = p
         else:
             prev_quote = None
+    if typ in ('poperednia', 'vidkryttia'):
+        for de, shcho in zvirka(d, vidk)[0]:
+            add('реквізити', de, shcho)
     return F
 
 
@@ -303,8 +494,18 @@ def fix(path, out, vidk=False, typ='poperednia'):
     return dict(напряму=direct, правок=len(E), не_застосовано=fails, тека=work)
 
 
-MEZHI = ('Перевірено лише оформлення. Реквізити й зміст (підстава, № і дата скарги, ПІБ судді, норми, узгодженість таблиці з пропозицією) '
-         'не звіряються — за контрольним списком скіла.')
+MEZHI = 'Норми, цитати, дати подій і зміст не звіряються — за контрольним списком скіла.'
+
+
+def mezhi(path, vidk=False, typ='poperednia'):
+    """Рядок у кінці звіту: що звірено, а що ні."""
+    if typ not in ('poperednia', 'vidkryttia'):
+        return 'Перевірено лише оформлення; реквізити для цього виду висновку не звіряються. ' + MEZHI
+    chomu = zvirka(docx.Document(path), vidk)[1]
+    if chomu:
+        return f'⚠ Реквізити НЕ звірено: {chomu}. Перевірено лише оформлення. ' + MEZHI
+    return ('Реквізити звірено лише всередині висновку (таблиця, пропозиція, підсумкові формули), а не зі скаргою, штампом, протоколом розподілу '
+            'чи списком ВККСУ. ' + MEZHI)
 
 
 def main():
@@ -313,6 +514,7 @@ def main():
     ap.add_argument('--vidkryttia', action='store_true'); ap.add_argument('--json')
     ap.add_argument('--typ', choices=['poperednia', 'vidkryttia', 'po-suti', 'skarga'], default='poperednia')
     a = ap.parse_args()
+    vidk = a.vidkryttia or a.typ == 'vidkryttia'
     F = check(a.docx, a.vidkryttia, a.typ)
     if a.cmd == 'fix':
         if not a.out: sys.exit('fix: потрібен вихідний файл')
@@ -329,7 +531,7 @@ def main():
     for f in F[:80]:
         print(f"  [{f['вид']}] {f['де']} — {f['що']}" + (' (автоправка)' if f['автоправка'] and a.cmd == 'check' else ''))
     if len(F) > 80: print(f'  … ще {len(F) - 80}')
-    print(MEZHI)
+    print(mezhi(a.out if a.cmd == 'fix' else a.docx, vidk, a.typ))
     if a.json: json.dump(F, open(a.json, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
 
 
