@@ -155,7 +155,7 @@ def pidhotuvaty_pib(s):
         return ' '
     bez = re.sub(r'\(([^()]*)\)', duzhky, s)
     if '(' in s and not inshi and len(re.findall(rf'{_L}+', bez)) == 1 and not _PRYMITKA_PIB.search(s):
-        bez = re.sub(r'[()]', ' ', s)               # «Вовк (С. В.)»: ініціали є лише в дужках
+        bez = re.sub(r'[()]', ' ', s)               # «Вигадько (С. В.)»: ініціали є лише в дужках
     bez = _DEFIS_PIB.sub('-', re.sub(r'-?\s*не обирати', ' ', bez))
     slova = [_TSYFRA_INITSIAL.get(t) or re.sub(r"[^\w'-]|_", '', t) for t in re.split(r'[\s.,]+', bez)]
     slova = [t for t in slova if re.search(_L, t)]
@@ -185,15 +185,15 @@ def misce_prizvyshcha(slova):
     dovhi = [i for i, t in enumerate(slova) if len(t) > 1]
     if not dovhi:
         return None
-    if len(slova[0]) == 1:                                       # «С. В. Вовк»
+    if len(slova[0]) == 1:                                       # «С. В. Вигадько»
         return dovhi[-1]
     if len(slova) > 3 and slova[2].lower() in ('огли', 'кизи'):  # «Різван Ахмед огли Ахмедов»
         return 3
-    if len(slova) > 2 and PO_BATKOVI.search(slova[1]):           # «Сергій Володимирович Вовк»
+    if len(slova) > 2 and PO_BATKOVI.search(slova[1]):           # «Сергій Володимирович Вигадько»
         return 2
     if len(slova) == 2 and len(slova[1]) > 2 and slova[1].isupper() and not slova[0].isupper():
-        return 1                                                 # «Анжеліка БАБИЧ»; «Вовк СВ» — ініціали
-    return 0                                                     # «Вовк С. В.», «Вовк Сергій Володимирович»
+        return 1                                                 # «Анжеліка БАБИЧ»; «Вигадько СВ» — ініціали
+    return 0                                                     # «Вигадько С. В.», «Вигадько Сергій Володимирович»
 
 
 def prizvyshche(s):
