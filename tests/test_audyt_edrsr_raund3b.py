@@ -59,7 +59,7 @@ class Kliuch10(unittest.TestCase):
         E = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(E)
         nomery = ["123/1/24-к"] + [f"123/1/24{t}к" for t in TYRE] + ["123/1/24 – к", "123/1/24\u00ad-ц", "10/б-711",
-                                                                       "757/28368/24-К", "990SСGС/1/24"]
+                                                                       "757/99999/24-К", "990SСGС/1/24"]
         for n in nomery[:12]:
             self.assertEqual(ks.kliuch(n), "123/1/24", n)
         for n in nomery:

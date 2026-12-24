@@ -18,7 +18,7 @@ perevir рахує записи нових місяців за .json поруч 
   stan_indeks.py build --old 'D/stan_istoriia_*.parquet' --months 'O/stan_zminy_2023-*.tsv.xz' 'O/stan_zminy_2024-*.tsv.xz' \\
         --out NEW --work TMP [--prodovzh] [--vid 2023-01-01 --misiats-do 2026-09 --intervaly-do 2026-10-30] [--khvist-folder ID]
         старі шарди + нові місячні файли → 32 нові шарди + stan_suddi_misiats.parquet + stan_suddi_intervaly.parquet
-  stan_indeks.py perevir --dir NEW [--old 'D/stan_istoriia_*.parquet'] [--months ...] [--case "757/28368/24-к"]
+  stan_indeks.py perevir --dir NEW [--old 'D/stan_istoriia_*.parquet'] [--months ...] [--case "757/99999/24-к"]
         кількість записів (стара + нові = нова), дублікати row_hash, розміри шардів, приклад справи
 Автор: В'ячеслав Плескач
 """

@@ -429,12 +429,12 @@ class Chytannia(unittest.TestCase):
         self.assertFalse(os.path.exists(c + ".peredacha_na_zvirku.tsv"))
 
     def test_suddia(self):
-        for a in ("Вовк С. В.", "Вовк С.В.", "С. В. Вовк", "С.В. Вовк", "Вовк СВ", "Вовк Сергій Володимирович", "Сергій Володимирович Вовк", "ВОВК С. В."):
+        for a in ("Вигадько С. В.", "Вигадько С.В.", "С. В. Вигадько", "С.В. Вигадько", "Вигадько СВ", "Вигадько Сергій Володимирович", "Сергій Володимирович Вигадько", "ВИГАДЬКО С. В."):
             with self.subTest(a):
-                self.assertEqual(self.U.kliuch_suddi(a), ("вовк", "св"))
+                self.assertEqual(self.U.kliuch_suddi(a), ("вигадько", "св"))
         self.assertEqual(self.U.kliuch_suddi(""), ("", ""))
         self.assertEqual(self.U.kliuch_suddi("Анжеліка БАБИЧ"), ("бабич", "а"))
-        self.assertEqual(self.U.kliuch_suddi("Вовк"), ("вовк", ""))
+        self.assertEqual(self.U.kliuch_suddi("Вигадько"), ("вигадько", ""))
         self.assertFalse(self.U.toi_samyi_suddia("", ""))
 
     def test_nomery_v_akti(self):

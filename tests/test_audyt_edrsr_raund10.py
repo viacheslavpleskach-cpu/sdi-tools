@@ -4,7 +4,7 @@
 
 ukhvaly_stan_sprav.py 1.8.0: <out>.povnyi_perelik.tsv (повний перелік актів для повтору), провадження актів після рішення,
 справи поза таблицею видів, група кандидатів слідчого судді — стан і рядок кандидата не змінюються.
-protokoly_poshuk.py 2.6.0: --judge порівнює особу, а не рядок («Вовк С. В.» давало 0 протоколів без попередження).
+protokoly_poshuk.py 2.6.0: --judge порівнює особу, а не рядок («Вигадько С. В.» давало 0 протоколів без попередження).
 """
 import contextlib
 import io
@@ -18,8 +18,8 @@ import test_audyt_edrsr_raund8 as R8
 import protokoly_poshuk as P
 
 pd = R8.pd
-SUDDIA = "Вовк С. В."
-POVNYI = "Сергій Володимирович Вовк"
+SUDDIA = "Вигадько С. В."
+POVNYI = "Сергій Володимирович Вигадько"
 
 
 @unittest.skipIf(pd is None, "немає pandas")
@@ -120,18 +120,18 @@ class SuddiaOsoba(unittest.TestCase):
 
     def test_vyd(self):
         inshyi = "Олександр Іванович Петренко"
-        for zapyt in ("Вовк С. В.", "Вовк С.В.", "С.В. Вовк", "Вовк Сергій Володимирович", POVNYI, "ВОВК Сергій Володимирович"):
+        for zapyt in ("Вигадько С. В.", "Вигадько С.В.", "С.В. Вигадько", "Вигадько Сергій Володимирович", POVNYI, "ВИГАДЬКО Сергій Володимирович"):
             with self.subTest(zapyt):
                 self.assertEqual(P.zbig_dopovidacha(POVNYI, "", zapyt)[1], "так")
-                self.assertEqual(P.zbig_dopovidacha(inshyi, self.SKLAD.format("Вовк Сергій Володимирович"), zapyt),
+                self.assertEqual(P.zbig_dopovidacha(inshyi, self.SKLAD.format("Вигадько Сергій Володимирович"), zapyt),
                                  (P.LYSHE_SKLAD, "sklad"))
-                self.assertEqual(P.zbig_dopovidacha("", self.SKLAD.format("Вовк Сергій Володимирович"), zapyt)[1], "sklad")
-                self.assertEqual(P.zbig_dopovidacha("Іван Петрович Вовк", "", zapyt)[1], "insha")
+                self.assertEqual(P.zbig_dopovidacha("", self.SKLAD.format("Вигадько Сергій Володимирович"), zapyt)[1], "sklad")
+                self.assertEqual(P.zbig_dopovidacha("Іван Петрович Вигадько", "", zapyt)[1], "insha")
         self.assertEqual(P.zbig_dopovidacha(inshyi, "Головуючий суддя: Петренко Олександр Іванович, Суддя-доповідач: "
-                                            "Петренко Олександр Іванович, Суддя-учасник колегії: Вовк Сергій Володимирович",
-                                            "Вовк С. В.")[1], "kolegiia")
-        self.assertEqual(P.zbig_dopovidacha(POVNYI, "", "Вовк"), ("лише прізвище", "так"))
-        self.assertEqual(P.zbig_dopovidacha("Вовк С.", "", "Вовк С. В."), ("неповний — перевірити", "так"))
+                                            "Петренко Олександр Іванович, Суддя-учасник колегії: Вигадько Сергій Володимирович",
+                                            "Вигадько С. В.")[1], "kolegiia")
+        self.assertEqual(P.zbig_dopovidacha(POVNYI, "", "Вигадько"), ("лише прізвище", "так"))
+        self.assertEqual(P.zbig_dopovidacha("Вигадько С.", "", "Вигадько С. В."), ("неповний — перевірити", "так"))
 
     def test_apostrof(self):
         self.assertEqual(P.like_prizvyshcha("Лук’яненко І. О."), "лук_яненко")

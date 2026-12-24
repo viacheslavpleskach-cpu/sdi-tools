@@ -34,13 +34,13 @@ class Review(unittest.TestCase):
     def test_33_return(self):
         k = 'повторного автоматизованого розподілу'
         r = self.cases([['2025-01-15','757/1/25','Петренко О.І.',k],
-                        ['2025-01-20','757/1/25','Вовк С.В.',k]])
+                        ['2025-01-20','757/1/25','Вигадько С.В.',k]])
         self.assertFalse(r.left)
         self.assertFalse(r.pending)
 
     def test_33_initials(self):
         import ukhvaly_stan_sprav as u
-        self.assertFalse(u.toi_samyi_suddia('Вовк СА','Вовк С. В.'))
+        self.assertFalse(u.toi_samyi_suddia('Вигадько СА','Вигадько С. В.'))
 
     def test_34_orphan(self):
         b = fixtures.Audyt02_03Spysok()

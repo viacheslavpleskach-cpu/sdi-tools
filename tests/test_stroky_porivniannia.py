@@ -23,7 +23,7 @@ class TestDaty(unittest.TestCase):
 
 class TestVidkryttia(unittest.TestCase):
     def test_ukhvala_pro_vidkryttia(self):
-        t = ("Справа №760/739/21 У Х В А Л А про прийняття до розгляду та відкриття провадження у справі 10 лютого 2021 року "
+        t = ("Справа №760/99999/21 У Х В А Л А про прийняття до розгляду та відкриття провадження у справі 10 лютого 2021 року "
              "Суддя … В С Т А Н О В И В: … позов про скасування постанови … " * 3 +
              "У Х В А Л И В: Прийняти позовну заяву до розгляду та відкрити провадження у справі.")
         self.assertTrue(sp.is_open(sp.norm(t)))
@@ -61,10 +61,10 @@ class TestKategoriiaIPidsumok(unittest.TestCase):
 
 class TestKliuch(unittest.TestCase):
     def test_kliuch_i_prizvyshche(self):
-        self.assertEqual(sp.kluch("760/739/21 "), "760/739/21")
-        self.assertEqual(sp.kluch("757/28368/24-к"), "757/28368/24")
+        self.assertEqual(sp.kluch("760/99999/21 "), "760/99999/21")
+        self.assertEqual(sp.kluch("757/99999/24-к"), "757/99999/24")
         self.assertEqual(sp.prizv("Жовноватюк В. С.", {"Жовноватюк": "Кицюк"}), "Кицюк")
-        self.assertEqual(sp.prizv("Аксьонова Н. М.", {}), "Аксьонова")
+        self.assertEqual(sp.prizv("Гречана Н. М.", {}), "Гречана")
 
 
 if __name__ == "__main__":

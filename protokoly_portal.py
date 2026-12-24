@@ -38,7 +38,7 @@
 Приклади:
   python3 protokoly_portal.py --case "757/30191/25-к" --around 2025-06-26 --days 3
   python3 protokoly_portal.py --case "490/13/26" --from 2026-03-09 --to 2026-03-11 --zvit-dir zvity
-  python3 protokoly_portal.py --court 2606 --judge "Вовк" --from 2025-06-23 --to 2025-06-27 --out vovk.tsv
+  python3 protokoly_portal.py --court 2606 --judge "Вигадько" --from 2025-06-23 --to 2025-06-27 --out suddia.tsv
 Швидкість: ~10–25 с на день (завантаження + відбір), 2 дні паралельно.
 """
 import argparse, csv, json, os, subprocess, sys, time, datetime as dt
@@ -325,7 +325,7 @@ def pdate(s, name):
 
 def suddia_u_skladi(pole, judge):
     """2.6: чи є суддя у полі JUDGES — за особою (той самий збіг, що й protokoly_poshuk.py), а не за частиною рядка:
-    «Вовк С. В.» знаходить «Вовк Сергій Володимирович», а «Вовк» не знаходить «Вовкотруб»."""
+    «Вигадько С. В.» знаходить «Вигадько Сергій Володимирович», а «Коваль» не знаходить «Коваленко»."""
     import protokoly_poshuk as pp                  # тут, а не вгорі: той модуль потребує fcntl (лише Linux)
     pary = pp.sklad(pole)
     if pary is None:                               # невідомий формат складу — лишити для ручної перевірки
@@ -377,7 +377,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--case', help='номер(и) справи через кому або «;»')
     ap.add_argument('--court', help='код(и) суду ЄДРСР через кому')
-    ap.add_argument('--judge', help='ПІБ судді в будь-якому записі: «Вовк С. В.», «Вовк Сергій Володимирович» чи лише прізвище (доповідач або член колегії)')
+    ap.add_argument('--judge', help='ПІБ судді в будь-якому записі: «Вигадько С. В.», «Вигадько Сергій Володимирович» чи лише прізвище (доповідач або член колегії)')
     ap.add_argument('--from', dest='dfrom'); ap.add_argument('--to', dest='dto')
     ap.add_argument('--around', help='дата, навколо якої шукати (РРРР-ММ-ДД)'); ap.add_argument('--days', type=int, default=3)
     ap.add_argument('--threads', type=int, default=2)

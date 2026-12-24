@@ -79,7 +79,7 @@ class PeredachaPislyaZvirky50(R8.Raund8_33PeredachaNaZvirku):
 
     def test_piznishyi_z_nepovnymy_initsialamy(self):
         self.assertEqual(self.zapusk(self.riadok("2025-01-10", "Петренко О. І.", "11"),
-                                     self.riadok("2025-01-20", "Вовк", "")), "не встановлено")
+                                     self.riadok("2025-01-20", "Вигадько", "")), "не встановлено")
 
     def test_ranishyi_nezvirenyi(self):
         self.assertEqual(self.zapusk(self.riadok("2025-01-05", "Сидоренко А. Б.", ""),

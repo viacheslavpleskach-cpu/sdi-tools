@@ -74,7 +74,7 @@ SPYSOK_HEAD = "date\tjudges\tcase\tcourt_name\n"
 
 
 def spysok(*spravy):
-    return (SPYSOK_HEAD + "".join(f"20.12.2026 10:00\tВовк С.В.\t{c}\tПечерський районний суд міста Києва\n"
+    return (SPYSOK_HEAD + "".join(f"20.12.2026 10:00\tВигадько С.В.\t{c}\tПечерський районний суд міста Києва\n"
                                   for c in spravy)).encode("utf-8")
 
 

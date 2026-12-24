@@ -24,7 +24,7 @@ class Sequence(unittest.TestCase):
         self.uncertain(self.first, self.row(20, '', ''))
 
     def test_partial_checked(self):
-        self.uncertain(self.first, self.row(15, 'Вовк', '11'), self.later)
+        self.uncertain(self.first, self.row(15, 'Вигадько', '11'), self.later)
 
     def test_tie(self):
         other = self.row(10, 'Коваль А. А.', '11')

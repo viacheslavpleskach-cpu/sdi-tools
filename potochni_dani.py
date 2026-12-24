@@ -28,9 +28,9 @@ stan — https://dsa.court.gov.ua/dsa/inshe/oddata/532/, spisok — …/oddata/5
 
 Приклади:
   python3 potochni_dani.py stan --case "757/30191/25-к"
-  python3 potochni_dani.py stan --court "Печерський районний суд міста Києва" --judge "Вовк" --out stan.tsv
+  python3 potochni_dani.py stan --court "Печерський районний суд міста Києва" --judge "Вигадько" --out stan.tsv
   python3 potochni_dani.py spisok --case "757/30191/25-к"
-  python3 potochni_dani.py spisok --court "Печерський" --judge "Вовк" --from 2026-11-09 --to 2026-11-13
+  python3 potochni_dani.py spisok --court "Печерський" --judge "Вигадько" --from 2026-11-09 --to 2026-11-13
 Фільтри: --case (номер справи; кілька — через кому або «;»), --court (частина назви, без урахування регістру), --judge (ПІБ у
 будь-якому записі або прізвище повністю), --from/--to (для stan — дата стадії, для spisok — дата засідання).
 """

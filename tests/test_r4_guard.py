@@ -15,7 +15,7 @@ class Guard(unittest.TestCase):
         self.other = x.INSHE
         self.selfrow = ('2025-01-01','1-кс-7/25',T.POCH,T.POVNYI,'')
 
-    def rerun(self,judge='Вовк С. В.',code=None):
+    def rerun(self,judge='Вигадько С. В.',code=None):
         x=self.x
         paths=[Path(x.t)/(n+'.tsv') for n in 'kapc']
         for path in paths[:3]:

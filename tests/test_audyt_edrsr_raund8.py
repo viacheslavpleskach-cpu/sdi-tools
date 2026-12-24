@@ -31,7 +31,7 @@ try:
 except ImportError:            # pragma: no cover
     pd = None
 
-SUDDIA = "Вовк С. В."
+SUDDIA = "Вигадько С. В."
 PROT_KOL = ["date_any", "court_code", "case_number", "proc_number", "protocol_type", "distribution_start",
             "reporting_judge"]
 

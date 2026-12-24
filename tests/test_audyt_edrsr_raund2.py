@@ -43,7 +43,7 @@ def vykonaty(fn, argv):
 class Audyt01StanSprav(unittest.TestCase):
     """№ 1: відсікання за END і пізніший акт іншого судді (ukhvaly_stan_sprav.py cases)."""
 
-    SUDDIA = "Вовк С. В."
+    SUDDIA = "Вигадько С. В."
 
     def setUp(self):
         import ukhvaly_stan_sprav
@@ -97,7 +97,7 @@ class Audyt01StanSprav(unittest.TestCase):
         self.assertEqual(str(r.zriz)[:10], "2025-01-31")
 
     def test_toi_samyi_suddia_v_inshomu_zapysi(self):
-        r = self.zapusk([("Вовк Сергій Володимирович", "2025-01-20")])
+        r = self.zapusk([("Вигадько Сергій Володимирович", "2025-01-20")])
         self.assertTrue(bool(r.pending))
         self.assertEqual(r.stan, "незавершена")
 

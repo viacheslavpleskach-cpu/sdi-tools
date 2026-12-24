@@ -15,7 +15,7 @@ import unittest
 import test_audyt_edrsr_raund8 as R8
 
 pd = R8.pd
-POVNYI = "Сергій Володимирович Вовк"
+POVNYI = "Сергій Володимирович Вигадько"
 POVT = "повторного автоматизованого розподілу судової справи між суддями"
 POCH = "автоматизованого визначення слідчого судді"
 
@@ -24,15 +24,15 @@ POCH = "автоматизованого визначення слідчого �
 class Pib(unittest.TestCase):
     def test_formaty(self):
         import ukhvaly_stan_sprav as U
-        for s, k in (("Сергій Володимирович Вовк", ("вовк", "св")), ("Вовк Сергій Володимирович", ("вовк", "св")),
-                     ("Вовк С. В.", ("вовк", "св")), ("С. В. Вовк", ("вовк", "св")), ("Вовк С.В.", ("вовк", "св")),
+        for s, k in (("Сергій Володимирович Вигадько", ("вигадько", "св")), ("Вигадько Сергій Володимирович", ("вигадько", "св")),
+                     ("Вигадько С. В.", ("вигадько", "св")), ("С. В. Вигадько", ("вигадько", "св")), ("Вигадько С.В.", ("вигадько", "св")),
                      ("Євген Євгенович ФІЛІППОВ", ("філіппов", "єє")), ("Ніколаєв Михайло Ілліч", ("ніколаєв", "мі")),
                      ("Іван Петрович Данилович", ("данилович", "іп")), ("Данилович Іван Петрович", ("данилович", "іп")),
                      ("Різван Ахмед огли Ахмедов", ("ахмедов", "ра")), ("Г . М . Гошовський", ("гошовський", "гм")),
-                     ("Валентина Дмитрівна Пироженко (В.Д.)", ("пироженко", "вд")), ("Вовк", ("вовк", "")), ("", ("", ""))):
+                     ("Валентина Дмитрівна Пироженко (В.Д.)", ("пироженко", "вд")), ("Вигадько", ("вигадько", "")), ("", ("", ""))):
             self.assertEqual(U.kliuch_suddi(s), k, s)
-        self.assertTrue(U.toi_samyi_suddia(POVNYI, "Вовк С. В."))
-        self.assertFalse(U.toi_samyi_suddia("Сергій Володимирович Вовчук", "Вовк С. В."))
+        self.assertTrue(U.toi_samyi_suddia(POVNYI, "Вигадько С. В."))
+        self.assertFalse(U.toi_samyi_suddia("Сергій Володимирович Вовчук", "Вигадько С. В."))
 
     def test_nomery_provadzhen(self):
         import ukhvaly_stan_sprav as U
@@ -64,18 +64,18 @@ class Peredacha(unittest.TestCase):
         """protokoly: (дата, провадження, вид, доповідач, zvireno); poza — doc_id актів судді поза таблицею видів."""
         p = lambda n: os.path.join(self.t, n)
         k = pd.DataFrame([dict(doc_id=i, court_code="115", cause_num="115/7/25", adjudication_date=d, kind="OPEN",
-                               judgment_form="Ухвала", category_name="", judge="Вовк С. В.", nomer_provadzhennia=n)
+                               judgment_form="Ухвала", category_name="", judge="Вигадько С. В.", nomer_provadzhennia=n)
                           for i, d, n in akty])
         if not kolonka:
             k = k.drop(columns="nomer_provadzhennia")
         k.to_csv(p("k.tsv"), sep="\t", index=False)
-        pd.DataFrame([dict(doc_id=i, judge="Вовк С. В.", cause_num="115/7/25", adjudication_date="2025-01-01")
+        pd.DataFrame([dict(doc_id=i, judge="Вигадько С. В.", cause_num="115/7/25", adjudication_date="2025-01-01")
                       for i in [a[0] for a in akty] + list(poza)]).to_csv(p("a.tsv"), sep="\t", index=False)
         pd.DataFrame([dict(date_any=d, court_code="115", case_number="115/7/25", proc_number=n, protocol_type=v,
                            distribution_start=d, reporting_judge=s, zvireno_doc_id=z)
                       for d, n, v, s, z in protokoly]).to_csv(p("p.tsv"), sep="\t", index=False)
         with contextlib.redirect_stdout(io.StringIO()):
-            self.U.run_cases([p("k.tsv"), p("a.tsv"), "Вовк С. В.", p("c.tsv"), "2025-01-31", "--protokoly", p("p.tsv")])
+            self.U.run_cases([p("k.tsv"), p("a.tsv"), "Вигадько С. В.", p("c.tsv"), "2025-01-31", "--protokoly", p("p.tsv")])
         self.r = pd.read_csv(p("c.tsv"), sep="\t", dtype=str, keep_default_na=False).iloc[0]
         return self.r.stan
 
@@ -96,7 +96,7 @@ class Peredacha(unittest.TestCase):
 
     def test_sobi_piznishe_abo_nepovni_initsialy(self):
         self.assertEqual(self.stan([("2025-01-02", "1-кс-7/25", POVT, POVNYI, "")]), "не встановлено")
-        self.assertEqual(self.stan([("2025-01-01", "1-кс-7/25", POCH, "Вовк", "")]), "не встановлено")
+        self.assertEqual(self.stan([("2025-01-01", "1-кс-7/25", POCH, "Вигадько", "")]), "не встановлено")
 
     INSHE = ("2025-01-10", "1-кп-5/25", POVT, "Олена Іванівна Петренко", "")
 

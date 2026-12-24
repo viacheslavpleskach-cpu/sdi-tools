@@ -301,14 +301,14 @@ class Pickle30(unittest.TestCase):
 
     def k(self, **zmina):
         r = dict(doc_id="1", cause_num="757/1/25", adjudication_date="2025-01-01", kind="OPEN", judgment_form="Ухвала",
-                 category_name="Цивільні", judge="Вовк С. В.")
+                 category_name="Цивільні", judge="Вигадько С. В.")
         r.update(zmina)
         return pd.DataFrame([r])
 
     def zapusk(self, kf, af):
         out = os.path.join(self.d, "c.tsv")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.U.run_cases([kf, af, "Вовк С. В.", out, "2025-01-31"])
+            self.U.run_cases([kf, af, "Вигадько С. В.", out, "2025-01-31"])
         return out
 
     def test_pickle_ne_chytaietsia(self):
@@ -325,7 +325,7 @@ class Pickle30(unittest.TestCase):
 
     def test_tsv_skhema(self):
         af = os.path.join(self.d, "a.tsv")
-        pd.DataFrame([dict(judge="Вовк С. В.", cause_num="757/1/25", adjudication_date="2025-01-01")]).to_csv(af, sep="\t", index=False)
+        pd.DataFrame([dict(judge="Вигадько С. В.", cause_num="757/1/25", adjudication_date="2025-01-01")]).to_csv(af, sep="\t", index=False)
         for zmina in (dict(doc_id="../1"), dict(adjudication_date="колись"), dict(kind="os.system")):
             kf = os.path.join(self.d, "k.tsv")
             self.k(**zmina).to_csv(kf, sep="\t", index=False)
@@ -349,7 +349,7 @@ class Zneosoblennia28Xlsx(unittest.TestCase):
             T = pathlib.Path(d)
             wb = Workbook(); ws = wb.active
             ws.append(["Справа", "Суддя", "Учасники справи", "Примітка"])
-            ws.append(["757/1/24", "Вовк С.В.", "Іваненко Петро Іванович", "свідок 01.02.1980 р.н."])
+            ws.append(["757/1/24", "Вигадько С.В.", "Іваненко Петро Іванович", "свідок 01.02.1980 р.н."])
             wb.save(T / "K7_protokoly.xlsx")
             zminy, dviikovi = A.zneosobyty(T)
             self.assertEqual(dviikovi, [])
@@ -358,7 +358,7 @@ class Zneosoblennia28Xlsx(unittest.TestCase):
             vse = " ".join(str(v) for v in vals)
             self.assertNotIn("Іваненко", vse)
             self.assertNotIn("1980", vse)
-            self.assertIn("Вовк С.В.", vse)
+            self.assertIn("Вигадько С.В.", vse)
 
 
 def _pdf(path, ryadky):

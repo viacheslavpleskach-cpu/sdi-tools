@@ -28,16 +28,16 @@ pidsumok.json — nezaversheni_usi, nezaversheni_suddi.stan_ne_vstanovleno і .p
 1) Дані (ЄДРСР — edrsr_vybirka.py; протоколи — protokoly_poshuk.py, у чаті після add_repo protokoly-indeks
    для читання; тексти — od.reyestr.court.gov.ua; ≈ 10 док/с):
     python3 -I /home/claude/sdi-tools/stroky_porivniannia.py dani --sud-kod 2609 --vyd 4 \
-        --vid 2021-01-11 --do 2025-08-06 --vykhid aksonova
-   → aksonova/docs.tsv (документи суду цього виду судочинства), vsi.tsv (усі документи суду — для навантаження),
+        --vid 2021-01-11 --do 2025-08-06 --vykhid hrechana
+   → hrechana/docs.tsv (документи суду цього виду судочинства), vsi.tsv (усі документи суду — для навантаження),
      prot.tsv (протоколи), texts/ (тексти рішень і ухвал до --do).
 
 2) Аналіз і реєстр:
-    python3 -I /home/claude/sdi-tools/stroky_porivniannia.py analiz --vykhid aksonova --sud-kod 2609 --vyd 4 \
-        --suddia "Аксьонова Н. М." --vid 2021-01-11 --do 2025-08-06 --kategoriia 286 --strok 10 \
-        --sprava 760/739/21 --periody "2021-01-14:2021-09-22,2022-07-22:2025-08-06" \
-        --suddi "Аксьонова, Букіна, Зуєвич, …" --odna-osoba "Кицюк=Жовноватюк" \
-        --sud-nazva "Солом'янський районний суд міста Києва" --nazva "Аксьонова ЄДРСР вибірка"
+    python3 -I /home/claude/sdi-tools/stroky_porivniannia.py analiz --vykhid hrechana --sud-kod 2609 --vyd 4 \
+        --suddia "Гречана Н. М." --vid 2021-01-11 --do 2025-08-06 --kategoriia 286 --strok 10 \
+        --sprava 999/99999/21 --periody "2021-01-14:2021-09-22,2022-07-22:2025-08-06" \
+        --suddi "Гречана, Перша, Друга, …" --odna-osoba "Давня=Нова" \
+        --sud-nazva "Вигаданий районний суд" --nazva "Гречана ЄДРСР вибірка"
    → <nazva>.xlsx, cases.tsv (усі справи з датами), nezaversheni.tsv, pidsumok.json; підсумок у консолі.
 
 Що рахується:
@@ -807,7 +807,7 @@ def main():
     s = sp.choices['dani']
     s.add_argument('--bez-navantazhennia', action='store_true', help='не завантажувати документи інших видів судочинства')
     s = sp.choices['analiz']
-    s.add_argument('--suddia', required=True, help='як у колонці judge ЄДРСР, напр. «Аксьонова Н. М.»')
+    s.add_argument('--suddia', required=True, help='як у колонці judge ЄДРСР, напр. «Гречана Н. М.»')
     s.add_argument('--kategoriia', default='vsi', choices=['286', 'vsi'])
     s.add_argument('--tekst', help='власна ознака категорії — регулярний вираз за текстом ухвали про відкриття і рішення')
     s.add_argument('--strok', type=int, default=0, help='строк розгляду з дня відкриття, днів (ст. 286 КАС — 10)')
