@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Аналіз руху справ судді за всіма документами ЄДРСР (рішення + ухвали).
 
-Автор: В'ячеслав Плескач. Версія 1.12.1 (23.12.2026; реєстр пропозицій № 344): той самий суддя — і за нестандартними записами ПІБ
+Автор: В'ячеслав Плескач. Версія 1.12.2 (24.12.2026; реєстр пропозицій № 374): акти зі status 0 у виводі — «без загального доступу», а
+не «вилучені»; логіка та сама. Версія 1.12.1 (23.12.2026; реєстр пропозицій № 344): той самий суддя — і за нестандартними записами ПІБ
 реєстру (латинські літери-двійники, лапка замість апострофа, дефіс із пробілами, друге прізвище в дужках); раніше такі акти
 вважалися актами іншого судді. Версія 1.12.0 (22.12.2026; рішення власника після аудиту ЄДРСР): повернення чи
 залишення без розгляду скарги, клопотання або заяви у справі без ухвали про відкриття, де є лише провадження «1-кс» або лише «2-о»,
@@ -97,7 +98,7 @@ pislia_rishennia_provadzhennia (інше / те саме / не встановл
    END — дата, станом на яку оцінюється стан (типово — сьогодні; для ОАСК — 2022-12-15). Документи після END не
    враховуються ні в справах судді, ні в документах інших суддів.
    <усі_документи_суду.tsv> — результат edrsr_vybirka.py meta --include-removed по суду (колонки judge, cause_num,
-   adjudication_date, doc_id, status): без --include-removed вилучене з доступу рішення лишиться непоміченим (№ 77).
+   adjudication_date, doc_id, status): без --include-removed рішення без загального доступу лишиться непоміченим (№ 77).
    Усі таблиці — TSV (UTF-8); з 1.4.0 pickle не читається й не пишеться.
    <протоколи.tsv> — результат protokoly_poshuk.py --case-file/--court … --out (колонки case_number, reporting_judge,
    date_any). Для передачі потрібні court_code, proc_number, distribution_start, protocol_type і zvireno_doc_id.
@@ -880,7 +881,7 @@ def akty_pislia_kintsevoho(g, start, final):
 
 
 def vylucheni_akty(v, g):
-    """№ 77: [(doc_id, форма, дата)] — вилучені з доступу акти судді (status 0), від яких може залежати, що справа не завершена:
+    """№ 77: [(doc_id, форма, дата)] — акти судді без загального доступу (status 0), від яких може залежати, що справа не завершена:
     рішення, вирок, наказ, постанова — будь-коли після відкриття; ухвала — якщо доступних актів судді після неї немає."""
     if v is None or v.empty:
         return []
@@ -932,7 +933,7 @@ def run_cases(argv):
     k = k[k.d <= END]
     allc = allc.copy()
     allc['d'] = pd.to_datetime(allc.adjudication_date, errors='coerce')
-    # № 77: вилучені з доступу документи (status 0; є лише з meta --include-removed) — окремо: тексту в них немає
+    # № 77: документи без загального доступу (status 0; є лише з meta --include-removed) — окремо: тексту в них немає
     vyluch = None
     if 'status' in allc.columns and {'doc_id', 'judgment_form'} <= set(allc.columns):
         z0 = allc.status.fillna('1').str.strip().eq('0') & ~allc.doc_id.isin(set(k.doc_id))
@@ -940,8 +941,8 @@ def run_cases(argv):
             vyluch = allc[z0 & (allc.d <= END) & allc.judge.fillna('').map(lambda v: toi_samyi_suddia(v, judge))]
             allc = allc[~z0]
     if vyluch is None:
-        print('УВАГА: у таблиці суду немає вилучених з доступу документів (status 0): їх або справді немає, або таблицю зібрано без '
-              'meta --include-removed. Вилучене рішення може означати, що «незавершена» справа розглянута.', file=sys.stderr)
+        print('УВАГА: у таблиці суду немає документів без загального доступу (status 0): їх або справді немає, або таблицю зібрано без '
+              'meta --include-removed. Рішення без доступу до тексту може означати, що «незавершена» справа розглянута.', file=sys.stderr)
     # 1.2.0 (аудит № 1): документи інших суддів — лише до END включно; той самий суддя в іншому записі ПІБ — не інший
     inshi = ~allc.judge.fillna('').map(lambda v: toi_samyi_suddia(v, judge))
     oth = allc[inshi & (allc.d <= END) & allc.cause_num.isin(k.cause_num.unique())]
@@ -1092,10 +1093,10 @@ def run_cases(argv):
         inshe = kintsevyi_v_inshomu(g, START, FINAL) if stan == 'завершена' else ''
         if inshe:
             issues.append(inshe)
-        # № 77. Акт судді є в реєстрі, але вилучений: вид його невідомий
+        # № 77. Акт судді є в реєстрі, але без загального доступу: вид його невідомий
         vyl = vylucheni_akty(vyluch[vyluch.cause_num == c], g) if vyluch is not None and stan in ('незавершена', 'без відкриття') else []
         if vyl:
-            issues.append('є вилучені з доступу акти судді, вид яких не перевірено: ' + ', '.join(f'{i} ({f}, {dd})' for i, f, dd in vyl))
+            issues.append('є акти судді без загального доступу (status 0), вид яких не перевірено: ' + ', '.join(f'{i} ({f}, {dd})' for i, f, dd in vyl))
         # № 66. Наступний акт не встановлює поновлення первісного розгляду.
         decisions = g.loc[g.kind.eq('DECISION'), 'd']
         later = g[g.d > decisions.max()] if not decisions.empty else g.iloc[:0]

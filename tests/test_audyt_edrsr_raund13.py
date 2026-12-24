@@ -159,7 +159,7 @@ class Stan(unittest.TestCase):
     def test_77_vylucheni(self):
         rish = self.doc(9, "DECISION", "2025-01-20", "0")
         self.assertEqual(self.stan([("OPEN", "2025-01-10"), ("PARTY", "2025-01-25")], [rish]), "не встановлено")
-        self.assertIn("вилучені з доступу акти судді, вид яких не перевірено: 9 (Рішення, 2025-01-20)", self.r.pidstava)
+        self.assertIn("акти судді без загального доступу (status 0), вид яких не перевірено: 9 (Рішення, 2025-01-20)", self.r.pidstava)
         self.assertEqual((self.r.vylucheni_doc_id, self.r.brakuie_doc_id, self.r.zvirka_aktiv), ("9", "", "зіставлено"))
         self.assertEqual(self.stan([("MOTION", "2025-01-10")], [self.doc(9, "X", "2025-01-10", "0")]), "не встановлено")
 

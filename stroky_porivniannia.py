@@ -204,7 +204,7 @@ def dani(a):
     y1 = dt.date.today().year
     ed = os.path.join(TUT, 'edrsr_vybirka.py')
     if run(['python3', '-I', ed, 'meta', '--years', f'{y0}-{y1}', '--court', a.sud_kod, '--kind', a.vyd, '--include-removed',
-            '--out', 'docs.tsv'], out):         # 1.4 (№ 77): вилучене рішення (status 0) теж завершує справу
+            '--out', 'docs.tsv'], out):         # 1.4 (№ 77): рішення без загального доступу (status 0) теж завершує справу
         sys.exit('Вибірку ЄДРСР не отримано (див. повідомлення edrsr_vybirka.py).')
     if not a.bez_navantazhennia:
         run(['python3', '-I', ed, 'meta', '--years', f'{y0}-{y1}', '--court', a.sud_kod, '--out', 'vsi.tsv'], out)
