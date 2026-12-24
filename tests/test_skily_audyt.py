@@ -121,7 +121,7 @@ class TestRaund3(unittest.TestCase):
             self.assertIn(f, t["sdi_tools"])
             self.assertTrue(pathlib.Path(KORIN, f).is_file(), f)
         for d in ("Аудит_ЄДРСР_раунд_2_рецензія", "Аудит_ЄДРСР_третя_черга", "Звірка_дат_стадій_ОАСК_2026-12-20",
-                  "Довідник_відкритих_даних_судів"):
+                  "Довідник_відкритих_даних_судів", "Довідник_стан_розгляду_справ"):      # розд. 4 — окремо з 24.12.2026 (№ 370)
             self.assertIn(d, t["dokumenty"])
         s = pathlib.Path(KORIN, t["shablon"]).read_text(encoding="utf-8")
         self.assertIn("{MATRYTSIA}", s)
