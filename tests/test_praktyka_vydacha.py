@@ -437,6 +437,43 @@ class SmyslVydacha(Tymchasova):
                     d = self.poshuk("строки", "--metod", metod, *argv, q=[1, 0, 0, 0, 0, 0])[1]
                     self.assertEqual({int(x["id"][1:]) for x in d["rezultaty"]}, ochik)
 
+    def test_zvirena_pidstava(self):
+        """№ 433: --kvalifikatsiia і видача — за таблицею звіреної підстави, як у praktyka_poshuk.py; кеш індексу не змінюється."""
+        self.reliz()
+        tabl = self.t / "zvirena.csv"
+        def tablytsia(*riadky):
+            polia = ["number", "date", "qual_zvirena", "obsiah", "rezultat"]
+            with open(tabl, "w", encoding="utf-8-sig", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(polia)
+                w.writerows(riadky)
+        def ids(kod):
+            o, d = self.poshuk("строки", "--metod", "slova", "--kvalifikatsiia", kod)
+            return o, d, {int(x["id"][1:]) for x in d["rezultaty"]}
+        with patch.object(self.m, "ZVIRENA", str(tabl)):
+            tablytsia()
+            bulo = {x: ids(x)[2] for x in ("п. 1", "п. 2")}
+            self.assertEqual(bulo["п. 1"], {0, 2, 3})
+            nomer, data = FRAH[0][1], FRAH[0][2]
+            tablytsia((nomer, data, "п. 2", "усі пункти", ""))
+            o, d, z = ids("п. 2")
+            self.assertEqual(z, bulo["п. 2"] | {0, 3})                                                      # обидва фрагменти акта
+            self.assertIn("кваліфікація п. 2; звірено за текстом;", o)
+            self.assertRegex(o, r"Підстава «п. 2»: в індексі \d+ актів .*звірено за текстом — 1;")
+            self.assertEqual({x["pidstava_zvirka"] for x in d["rezultaty"] if x["nomer"] == nomer}, {"звірено за текстом"})
+            self.assertEqual(d["vidtvoriuvanist"]["zvirena_pidstava"]["aktiv"], 1)
+            self.assertEqual(ids("п. 1")[2], bulo["п. 1"] - {0, 3})
+            tablytsia((nomer, data, "п. 2", "лише п. 2", ""))                                               # інші коди — з індексу і не звірені
+            o, d, z = ids("п. 1")
+            self.assertEqual(z, bulo["п. 1"])
+            self.assertIn("п. 2 звірено за текстом", o)
+            self.assertIn("звірено за текстом — 0;", o)
+            tablytsia((nomer, "01.01.2020", "п. 2", "усі пункти", ""))                                      # інша дата — інший акт
+            self.assertEqual(ids("п. 2")[2], bulo["п. 2"])
+            tabl.unlink()
+            _, d, z = ids("п. 1")
+            self.assertEqual((z, d["vidtvoriuvanist"]["zvirena_pidstava"]), (bulo["п. 1"], None))
+
     def test_metody_i_poriadok(self):
         self.reliz()
         q = [0.1, 0.9, 0.2, 0.3, 0.05, 0.05]

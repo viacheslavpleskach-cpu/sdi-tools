@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.2.4 (22.12.2026; самоперевірка після аудиту практики): meta.json не того
+Автор: В'ячеслав Плескач. Версія 1.3.0 (25.12.2026; реєстр пропозицій, № 433): підстава притягнення, звірена за текстом
+рішення (Реєстр_ВРП_звірена_підстава.csv), накладається на метадані індексу під час пошуку — тією самою функцією, що й у
+praktyka_poshuk.py: --kvalifikatsiia і --rezultat фільтрують за нею, у видачі й --json (pidstava_zvirka) — позначка, що саме
+звірено; SHA-256 таблиці — у розділі vidtvoriuvanist (тож --porivniaty з JSON старіших версій назве це поле). Індекс не
+змінюється; немає таблиці чи praktyka_poshuk.py поруч — пошук за автоматичною кваліфікацією з попередженням.
+Версія 1.2.4 (22.12.2026; самоперевірка після аудиту практики): meta.json не того
 типу (рядок, число, список; fajly чи його запис — не словник) — для SDI_POSHUK_DIR зупинка з назвою теки, для релізу — робота
 з попереднім комплектом і попередження (раніше — AttributeError чи TypeError); порожній чи обрізаний похідний кеш (pokhidne/)
 збирається знову (раніше кожен запуск падав, доки кеш не вилучать вручну). Версія 1.2.3 (22.12.2026; додаток аудитора до протоколу завершення аудиту практики): perevirky.json,
@@ -72,10 +77,10 @@ SDI_POSHUK_MODEL=<тека onnx> (файли звіряються з SHA-256 р�
   python3 -I smysl_poshuk.py --porivniaty p19_a.json p19_b.json
 """
 import tempfile
-import argparse, fcntl, gzip, hashlib, json, os, pickle, platform, re, shutil, subprocess, sys, tarfile, time
+import argparse, fcntl, gzip, hashlib, importlib.util, json, os, pickle, platform, re, shutil, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.2.4'
+VERSIIA = '1.3.0'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 # Модель запиту — фіксована ревізія (аудит № 9: раніше файли бралися з main без перевірки). SHA-256 — LFS-oid
 # huggingface.co для ревізії; Constant_7_attr__value — не LFS, сума пораховано після завантаження з тієї ж ревізії.
@@ -88,6 +93,8 @@ MODEL_FILES = {
     'tokenizer.json': '6710678b12670bc442b99edc952c4d996ae309a7020c1fa0096dd245c2faf790',
 }
 OBOVIAZKOVI = ('fragmenty.jsonl.gz', 'vektory_bge_m3.npy', 'bm25_stem.tar.gz')
+HERE = os.path.dirname(os.path.abspath(__file__))
+ZVIRENA = os.path.join(HERE, 'Реєстр_ВРП_звірена_підстава.csv')
 CACHE = os.path.expanduser(os.environ.get('SDI_POSHUK_CACHE', '~/.cache/sdi-poshuk'))
 LAMBDA, KRATKYI = 0.06, 30
 K_KANDYDATIV, K_RRF = 1000, 60
@@ -128,6 +135,36 @@ def kvalif_zbih(k, pole):
     «п. 19». Та сама умова — у praktyka_poshuk.py (аудит практики, № 6; тест — tests/test_praktyka.py)."""
     k = (k or '').strip()
     return any(c.strip() == k or c.strip().startswith(k + ' ') for c in (pole or '').split(';'))
+
+
+def naklasty_zvirku(F, tablytsia=None):
+    """№ 433: звірена за текстом підстава (і результат, якщо в реєстрі він порожній) — у метадані фрагментів. Правила — у
+    praktyka_poshuk.zvirena_pidstava(), тут лише перетворення «фрагменти → акти → фрагменти». Акт — номер разом із датою.
+    F змінюється в пам'яті, похідний кеш — ні. → {'sha256', 'aktiv'} або None (таблиці чи скрипта немає)."""
+    tablytsia = tablytsia or ZVIRENA
+    skrypt = os.path.join(HERE, 'praktyka_poshuk.py')
+    brakuie = [os.path.basename(x) for x in (tablytsia, skrypt) if not os.path.isfile(x)]
+    if brakuie:
+        log(f'УВАГА: немає {", ".join(brakuie)} — кваліфікація лише автоматична, без звірки за текстом рішень.')
+        return None
+    spec = importlib.util.spec_from_file_location('praktyka_poshuk_zvirka', skrypt)
+    pp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pp)
+    akty = {}
+    for f in F:
+        if f['organ'] != 'ВП ВС':
+            akty.setdefault((f['nomer'], f['data']), {'number': f['nomer'], 'date': f['data'], 'qual_106': f['kvalif'],
+                                                      'result': f['rezultat'], 'folder': f.get('folder') or ''})
+    pp.zvirena_pidstava(akty.values(), tablytsia)
+    n = 0
+    for r in akty.values():
+        r['poznachka'] = pp.poznachka_zvirky(r).removeprefix(' — ')
+        n += bool(r['poznachka'])
+    for f in F:
+        r = akty.get((f['nomer'], f['data'])) if f['organ'] != 'ВП ВС' else None
+        if r:
+            f['kvalif'], f['rezultat'], f['zvirka'] = r['qual_106'], r['result'], r['poznachka']
+    return {'sha256': sha(tablytsia), 'aktiv': n}
 
 
 def need(mod, pip=None):
@@ -601,6 +638,7 @@ class Indeks:
             with open(p, 'rb') as fi:
                 return pickle.load(fi)
         self.F, self.L, self.canon = pokhidnyi(pk, zibraty_pk, chytaty_pk)
+        self.zvirka = naklasty_zvirku(self.F)
         self.V = np.load(os.path.join(d, 'vektory_bge_m3.npy'), mmap_mode='r')
         if self.V.shape[0] != len(self.F):
             sys.exit('Кількість векторів не збігається з кількістю фрагментів — пошкоджений комплект, видаліть ' + d)
@@ -810,7 +848,7 @@ def versii():
     return rez
 
 
-def vidtvoriuvanist(a, meta, r):
+def vidtvoriuvanist(a, meta, r, zvirka=None):
     """Усе, від чого залежить видача (аудит № 9): без часу й шляхів."""
     return {
         'zapyt': a.zapyt, 'zapyt_normovanyi': norm(a.zapyt), 'tokeny_bm25': r.get('tokeny', []),
@@ -824,6 +862,7 @@ def vidtvoriuvanist(a, meta, r):
                    'fajly': {n: v.get('sha256') for n, v in sorted(meta.get('fajly', {}).items())}},
         'model': None if a.metod == 'slova' else {'nazva': 'BAAI/bge-m3 (ONNX, CLS + нормалізація, до 512 токенів)',
                                                    'revisiia': MODEL_REVISIIA, 'fajly': MODEL_FILES},
+        'zvirena_pidstava': zvirka,
         'tokenizatsiia': TOKENIZATSIIA, 'skrypt': VERSIIA, 'biblioteky': versii(),
         'poriadok': PORIADOK, 'tochnist': TOCHNIST, 'mezha_K': r.get('mezha', {}),
     }
@@ -934,16 +973,24 @@ def main():
     print(f'Індекс {meta["teg"]}: {meta["dokumentiv"]} актів, {meta["fragmentiv"]} фрагментів, '
           f'{meta["persha_data"]}–{meta["ostannia_data"]}; метод {a.metod}; {dt:.1f} с. '
           'Кандидати — звірити з текстом рішення перед цитуванням.')
+    if a.kvalifikatsiia:
+        vidpovidni = {(f['nomer'], f['data']): f.get('zvirka', '') for f in ix.F if kvalif_zbih(a.kvalifikatsiia, f['kvalif'])}
+        # «п. 2 звірено за текстом» — звірено лише цей пункт, тож для іншого коду акт не рахується звіреним
+        zv = sum(x == 'звірено за текстом' or (x == 'п. 2 звірено за текстом' and a.kvalifikatsiia.strip() == 'п. 2')
+                 for x in vidpovidni.values())
+        print(f'Підстава «{a.kvalifikatsiia}»: в індексі {len(vidpovidni)} актів (без інших фільтрів), із них звірено '
+              f'за текстом — {zv}; решта — автоматична кваліфікація: перевірити в мотивувальній частині.')
     rows = []
     for k, (i, pos) in enumerate(res, 1):
         f = ix.F[i]; t = f['tekst'].strip()
         ur = t if len(t) <= a.uryvok else t[:a.uryvok].rsplit(' ', 1)[0] + ' …'
         tu = ix.takozh_u(i)
         rows.append(dict(misce=k, akt=pidpys(f), organ=f['organ'], nomer=f['nomer'], data=f['data'], punkt=f['punkt'],
-                         rozdil=f['rozdil'], kvalifikatsiia=f['kvalif'], rezultat=f['rezultat'], dolia_vrp=f['dolia_vrp'],
+                         rozdil=f['rozdil'], kvalifikatsiia=f['kvalif'],
+                         pidstava_zvirka=f.get('zvirka', ''), rezultat=f['rezultat'], dolia_vrp=f['dolia_vrp'],
                          temy=f['temy'], posylannia=f['posylannia'], id=f['id'], otsinka=round(r['score'][i], 4),
                          misce_do_zghortannia=pos, takozh_u=tu, komponenty=ix.komponenty(r, i, a), tekst=t))
-        dod = '; '.join(x for x in [f['kvalif'] and 'кваліфікація ' + f['kvalif'], f['rezultat'],
+        dod = '; '.join(x for x in [f['kvalif'] and 'кваліфікація ' + f['kvalif'], f.get('zvirka'), f['rezultat'],
                                      f['dolia_vrp'] and 'доля у ВРП: ' + f['dolia_vrp']] if x)
         print(f'\n{k}. {pidpys(f)}' + (f' — {dod}' if dod else ''))
         if a.uryvok > 0:                                  # --uryvok 0 — без тексту (пакети аудиту без ПІБ)
@@ -974,7 +1021,7 @@ def main():
                       + (f'; той самий текст: {", ".join(k["takozh_u"])}' if k['takozh_u'] else ''))
     if a.json:
         rez = dict(zapyt=a.zapyt, metod=a.metod, indeks=meta['teg'], skrypt=VERSIIA,
-                   vidtvoriuvanist=vidtvoriuvanist(a, meta, r), rezultaty=rows,
+                   vidtvoriuvanist=vidtvoriuvanist(a, meta, r, ix.zvirka), rezultaty=rows,
                    nestabilne={'chas_s': round(dt, 2), 'teka_indeksu': d, 'zapushcheno': time.strftime('%Y-%m-%dT%H:%M:%S')})
         if rozbir is not None:
             rez['rozbir'] = rozbir
