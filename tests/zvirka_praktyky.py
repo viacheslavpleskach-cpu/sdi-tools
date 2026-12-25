@@ -127,7 +127,7 @@ def dobirka_cjeu():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bez-kartok", action="store_true", help="не звіряти 135 карток (найдовший крок, ≈2–4 хв)")
+    ap.add_argument("--bez-kartok", action="store_true", help="не звіряти карток позицій (найдовший крок, ≈2–4 хв)")
     a = ap.parse_args()
     print("Звірка скілів практики:")
     hudoc_lichylnyky()

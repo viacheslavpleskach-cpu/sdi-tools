@@ -5,7 +5,7 @@ description: "Резервна копія проєкту СДІ і віднов�
 
 # Резервна копія проєкту «СДІ» (sdi-backup)
 
-Версія плагіна sdi-tools: 1.115.0 (25.12.2026).
+Версія плагіна sdi-tools: 1.116.0 (26.12.2026).
 
 Автор: В'ячеслав Плескач. Скрипти — `scripts/sdi_backup.py` (знімок, маніфест GitHub, bundle, перевірка, відновлення скіла й завдання), `scripts/nas_dzerkalo.py` (дзеркало на NAS), `scripts/nas_zvit.py` (щоденний звіт NAS у sdi-backup) і `scripts/dzerkalo_tsykl.sh` (їхній щоденний цикл у контейнері NAS), лише стандартна бібліотека Python, git і gh. Теку скіла названо в рядку «Base directory for this skill» — підставляй її замість `<тека скіла>`. Запуск — з `/home/claude`, через `python3 -I`, окремими командами. Формат проміжної теки — `python3 -I <тека скіла>/scripts/sdi_backup.py opys`.
 

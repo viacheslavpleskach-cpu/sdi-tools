@@ -32,6 +32,7 @@ on:
       - 'navantazhennia_poshuk.py'
       - 'opysy_sprav.py'
       - 'perevirka_posylan.py'
+      - 'posylannia_espl.py'
       - 'potochni_dani.py'
       - 'povernennia_stroky.py'
       - 'praktyka_obshuk.py'
