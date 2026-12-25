@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.8.0 (24.12.2026; повний аудит 23.12.2026, № 10, 25): --topic, --folder і --qual, яких немає в
+Автор: В'ячеслав Плескач. Версія 1.9.0 (25.12.2026; реєстр пропозицій, № 415): кваліфікація в реєстрі ВРП визначена
+автоматично й містить також пункти, за якими справу лише відкрито чи які орган не підтвердив. Для рішень із таблиці
+«Реєстр_ВРП_звірена_підстава.csv» (номер і дата) фільтр --qual і вивід беруть підставу, звірену за текстом рішення, — з
+позначкою «звірено за текстом»; підсумок --qual називає, скільки рішень має звірену підставу. Сам реєстр не змінюється.
+Версія 1.8.0 (24.12.2026; повний аудит 23.12.2026, № 10, 25): --topic, --folder і --qual, яких немає в
 реєстрі, — зупинка з переліком наявних значень (раніше — «після фільтрів 0» і код 0); «п.4», «пункт 4», «п. 1 «а»» і «п.1 а» — та сама
 кваліфікація; літера теми — латинська чи кирилична; неправильний регулярний вираз — пояснення, а не traceback.
 Версія 1.7.0 (23.12.2026; реєстр пропозицій, № 342): рядки реєстру ВРП з
@@ -469,6 +473,24 @@ def kvalif_zbih(k, pole):
     return any(c.strip() == k or c.strip().startswith(k + ' ') for c in (pole or '').split(';'))
 
 
+def zvirena_pidstava(rows, path=None):
+    """1.9.0 (№ 415): підстава, звірена за текстом рішення, замість автоматичної qual_106 → кількість таких рядків. Рішення
+    визначають номер і дата разом. Викликати після bez_pomylkovykh(): підпис рядка (ua_dubli.csv) рахується з qual_106 реєстру."""
+    path = path or os.path.join(HERE, 'Реєстр_ВРП_звірена_підстава.csv')
+    if not os.path.exists(path):
+        return 0
+    kl = lambda x: (re.sub(r'\s+', '', x.get('number') or ''), (x.get('date') or '').strip())
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        tabl = {kl(x): x for x in csv.DictReader(f) if (x.get('qual_zvirena') or '').strip()}
+    n = 0
+    for r in rows:
+        z = tabl.get(kl(r))
+        if z:
+            r['_qual_reiestru'], r['qual_106'], r['_zvireno'] = r.get('qual_106', ''), z['qual_zvirena'].strip(), z
+            n += 1
+    return n
+
+
 def norm_kvalif(k):
     """1.8.0: «п.4», «пункт 4», «4» → «п. 4»; «п.1а», «п. 1 "а"» → «п. 1 «а»»."""
     m = re.fullmatch(r'(?:п|пункт)?\.?\s*(\d{1,2})\s*(?:[,;]?\s*(?:пп?\.?|підп\.?|підпункт)?\s*["\'«“„]?\s*([а-гґд])\s*["\'»”“]?)?', (k or '').strip(), re.I)
@@ -636,6 +658,7 @@ def main(argv=None):
         if vylucheno:
             print(f'Вилучено рядків реєстру з помилковими реквізитами: {len(vylucheno)} ('
                   + '; '.join(dict.fromkeys(f'{x} → {y}' for x, y in vylucheno)) + ').')
+        zvirena_pidstava(rows)
     perevirka_filtriv(a, rows)
     if a.folder:
         rows = [r for r in rows if a.folder.lower() in r['folder'].lower()]
@@ -656,6 +679,7 @@ def main(argv=None):
     # стале сортування: дата, далі ID — щоб сторінки --offset не губили і не повторювали акти з однаковою датою (№ 4)
     rows.sort(key=lambda r: (kliuch_daty(r), r.get('id') or edrsr_id(r) or ''), reverse=True)
     pislia_filtriv = len(rows)
+    zvireni = sum('_zvireno' in r for r in rows)
     rows = rows[a.offset:a.offset + a.limit]
     os.makedirs(CACHE, exist_ok=True)
     prefetch_edrsr(rows)
@@ -690,7 +714,9 @@ def main(argv=None):
                 found.append(i)
         if not found:
             continue
-        print(f"\n=== {cite(r)} — {r.get('about') or r.get('subject', '')} [{r['result']}; {r.get('qual_106', '')}] (id {r.get('id') or edrsr_id(r)})")
+        print(f"\n=== {cite(r)} — {r.get('about') or r.get('subject', '')} [{r['result']}; {r.get('qual_106', '')}{' — звірено за текстом' if '_zvireno' in r else ''}] (id {r.get('id') or edrsr_id(r)})")
+        if r.get('_zvireno', {}).get('prymitka'):
+            print(f"  [підстава: {r['_zvireno']['prymitka']}]")
         for x in r.get('_alt', []):
             print(f"  інший запис реєстру з тим самим ЄДРСР: справа {x.get('case')}, провадження {x.get('provadzhennia') or '—'}, файл {x.get('title')}")
         for i in found[:3]:
@@ -722,6 +748,9 @@ def main(argv=None):
     print(f"\nПідсумок: у реєстрі {vsogo}; після фільтрів {pislia_filtriv}; узято {len(rows)} "
           f"(від найновіших, зсув {a.offset}, --limit {a.limit}); прочитано {prochytano}; недоступно {len(nedostupni)}; "
           f"зі збігами {hits}; показано уривків {pokazano}.")
+    if a.qual and not a.vpvs:
+        print(f"Підстава «{a.qual}»: звірено за текстом — {zvireni} з {pislia_filtriv}; решта — автоматична колонка реєстру "
+              "(могла врахувати пункт, за яким справу лише відкрито чи який не підтверджено): перевірити в мотивувальній частині.")
     if nedostupni:
         print('Недоступні тексти: ' + '; '.join(f"{i} — {NEDOSTUPNI.get(i, 'текст не отримано')}" for i in nedostupni_id[:20])
               + (' …' if len(nedostupni) > 20 else ''))

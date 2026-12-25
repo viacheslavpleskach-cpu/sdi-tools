@@ -64,6 +64,47 @@ class PraktykaVydacha(Tymchasova):
         import re
         return re.findall(r"\(id (\w+)\)", self.zapusk(*argv, **k))
 
+    # --- звірена підстава (№ 415; дані вигадані) ---
+    def zvirena(self, *riadky):
+        f = self.t / "zvirena.csv"
+        f.write_text("number,date,qual_zvirena,stiahnennia,zakon,zvireno,prymitka\n" + "".join(x + "\n" for x in riadky), encoding="utf-8-sig")
+        sprav = P.zvirena_pidstava
+        return patch.object(P, "zvirena_pidstava", lambda rows, path=None: sprav(rows, str(f)))
+
+    def test_zvirena_pidstava_u_filtri_i_vyvodi(self):
+        with self.zvirena("20/1дп/15-24,28.12.2024,п. 2,догана,106,25.12.2026,пункт 4 не підтверджено",
+                          "10/0/15-25,04.02.2025,п. 9,догана,106,25.12.2026,"):       # інша дата — інше рішення
+            o = self.zapusk("навантаження", "--qual", "п. 2", "--max", "99")
+        self.assertIn("[притягнуто; п. 2 — звірено за текстом] (id B)\n  [підстава: пункт 4 не підтверджено]\n", o)
+        self.assertIn("[притягнуто; п. 2] (id A)", o)                                # не звірено — без позначки
+        self.assertIn("Підстава «п. 2»: звірено за текстом — 1 з 2;", o)
+
+    def test_zvirena_pidstava_vyluchaie_nepidtverdzhenyi_punkt(self):
+        with self.zvirena("20/1дп/15-24,28.12.2024,п. 2,догана,106,25.12.2026,"), self.assertRaises(SystemExit):
+            self.zapusk("навантаження", "--qual", "п. 4")                            # п. 4 був лише в рядку B
+
+    def test_zvirena_pidstava_bez_tablytsi(self):
+        rows = [{"number": "1/0/15-25", "date": "01.02.2025", "qual_106": "п. 4"}]
+        self.assertEqual(P.zvirena_pidstava(rows, str(self.t / "nemaie.csv")), 0)
+        self.assertEqual(rows[0]["qual_106"], "п. 4")
+
+    def test_zvirena_tablytsia_vidpovidaie_reiestru(self):
+        """Кожен рядок таблиці — рішення з реєстру (номер і дата), без повторів, з кодами ч. 1 ст. 106."""
+        tut = Path(__file__).resolve().parents[1]
+
+        def chyt(n):
+            with open(tut / n, encoding="utf-8-sig", newline="") as f:
+                return list(csv.DictReader(f))
+        reiestr = {(x["number"], x["date"]) for x in chyt("Реєстр_рішень_ВРП.csv")}
+        t = chyt("Реєстр_ВРП_звірена_підстава.csv")
+        kliuchi = [(x["number"], x["date"]) for x in t]
+        self.assertEqual(len(kliuchi), len(set(kliuchi)))
+        self.assertLessEqual(set(kliuchi), reiestr)
+        for x in t:
+            self.assertRegex(x["qual_zvirena"], r"^п\. (1 «[а-д]»|[2-9]|1\d)(; п\. (1 «[а-д]»|[2-9]|1\d))*$", x["number"])
+            self.assertIn(x["stiahnennia"], {"попередження", "догана", "сувора догана", "відсторонення", "звільнення", "переведення"})
+            self.assertRegex(x["zvireno"], r"^\d{2}\.\d{2}\.\d{4}$")
+
     def test_rekvizyty_i_nomer_punktu(self):
         o = self.zapusk("навантаження", "--context", "0", "--max", "99")
         self.assertIn("\n=== 3ДП, рішення від 02.03.2025 № 30/3дп/15-25 — суддя C [притягнуто; п. 1 «а»] (id C)\n  п. 12: Навантаження судді C було надмірним. Продовження рядка.\n",
