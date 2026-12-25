@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.0 (25.12.2026).
+"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.0.1 (25.12.2026).
 
 Автор: В'ячеслав Плескач. Реєстр пропозицій, № 409. Перевіряє кожне посилання на ЄДРСР (reyestr.court.gov.ua/Review/<номер>) за
 метаданими реєстру й шапкою тексту і знаходить справи, які таблиця позицій велить не цитувати. Документа не змінює.
@@ -35,7 +35,7 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 import kliuch_spravy as ks  # noqa: E402
 
-VERSIIA = '1.0'
+VERSIIA = '1.0.1'
 DAVNI = 23_900_000        # до цього номера адреса Review/<n> на сайті веде на інше рішення, ніж doc_id набору
 PACHKA = 200
 ADRESA = re.compile(r'https?://(?:www\.)?reyestr\.court\.gov\.ua/Review/(\d+)', re.I)
@@ -44,6 +44,7 @@ MISIATSI = {m: i for i, m in enumerate('січня лютого березня �
 DATA = re.compile(r'(?<!\d)(\d{1,2})\s+(' + '|'.join(MISIATSI) + r')\s+(\d{4})|(?<!\d)(\d{2})\.(\d{2})\.(\d{4})', re.I)
 DVIINYKY = str.maketrans('ABCEHIKMOPTXaceiopxy', 'АВСЕНІКМОРТХасеіорху')
 IMIA = re.compile(r"[А-ЯІЇЄҐ][а-яіїєґ'’`ʼ-]+\s+[А-ЯІЇЄҐ]\.\s*[А-ЯІЇЄҐ]\.|[А-ЯІЇЄҐ]\.\s*[А-ЯІЇЄҐ]\.\s*[А-ЯІЇЄҐ][а-яіїєґ'’`ʼ-]+")
+KINETS_SKLADU = re.compile(r'розглян|перевірив|переглян|дослідив|ознайомив|провівши|учасники\s+справи|касаційн(?:у|і)\s+скарг|за\s+участ|секретар|представник|\bВСТАНОВ')
 PALATA_V_TEKSTI = re.compile(r'судова\s+палата\s+(?:також\s+|окремо\s+)?(?:зазнача|вважа|уважа|дійшла|зауважу|не\s+вбача|вбача|відступа|виходить|наголошу)', re.I)
 RANH = {'колегія': 0, 'колегія?': 0, 'палата': 1, "об'єднана палата": 2, 'Велика Палата': 3}
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
@@ -168,7 +169,7 @@ def sklad(tekst, kod_sudu):
         return 'Велика Палата', 0
     use_ = re.sub(r'\s+', ' ', tekst.replace('\xa0', ' ')).translate(DVIINYKY)
     h = use_[:3000]
-    h = re.split(r'розглян|за\s+участ|секретар|представник|\bВСТАНОВ', h, maxsplit=1)[0]
+    h = KINETS_SKLADU.split(h, maxsplit=1)[0]                # далі названо суддів попередніх інстанцій
     suddiv = len({re.sub(r'\s', '', x) for x in IMIA.findall(h)})
     if re.search(r'об.?єднан\w+\s+палат', h, re.I):
         return "об'єднана палата", suddiv
