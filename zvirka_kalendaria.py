@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""zvirka_kalendaria.py — що нового у практиці ВС порівняно з таблицею позицій (календар КОАС). Версія 1.0 (25.12.2026).
+"""zvirka_kalendaria.py — що нового у практиці ВС порівняно з таблицею позицій (календар КОАС). Версія 1.1 (25.12.2026).
 
-Автор: В'ячеслав Плескач. Реєстр пропозицій, № 397. Таблиця «Календар норм і практики ВС» застаріває непомітно: чотири питання,
+Автор: В'ячеслав Плескач. Реєстр пропозицій, № 397, 408. Таблиця «Календар норм і практики ВС» застаріває непомітно: чотири питання,
 яких у ній бракувало, знайшлися лише після перегляду всіх постанов КАС ВС за 2026 рік. Скрипт переглядає постанови, оприлюднені
 від заданої дати, і дає перелік для читання. Таблиці він не змінює.
 
   python3 -I zvirka_kalendaria.py --tablytsia kalendar.xlsx --vid 2026-12-25 [--do 2027-01-31] [--teka zvirka] [--out zvirka]
   python3 -I zvirka_kalendaria.py --tablytsia kalendar.xlsx --vid 2026-01-01 --in vybirka.tsv --dir texts        # готова вибірка
+  python3 -I zvirka_kalendaria.py --tablytsia kalendar.xlsx --dokumenty kartky.docx shablony.docx --vid 2026-12-25   # і документи з посиланнями
 
   --tablytsia  таблиця у форматі .xlsx (експорт Sheets); номери справ беруться зі стовпців «Справа №» і з тексту всіх клітинок
   --vid, --do  дата ОПРИЛЮДНЕННЯ в ЄДРСР (не ухвалення): постанови, надіслані із запізненням, не губляться
+  --dokumenty  документи Word, які посилаються на рішення (картки, шаблони): відступ від справи, названої лише в них, теж видно
   --in, --dir  готова вибірка edrsr_vybirka.py meta і тека текстів; без них скрипт завантажує все сам
 Результат: <out>.md (звіт), <out>.tsv (усі знахідки) і той самий звіт у консолі.
 
@@ -26,18 +28,20 @@
 - нові позиції колегій суддів, якщо вони не стосуються справ із таблиці;
 - передачі на розгляд палати, про які не згадано в переглянутих постановах (самі ухвали, форма 5, не завантажуються: їх тисячі на місяць);
 - зміни норм — для них архів npa-redaktsii;
+- чи правильні реквізити рішень у документах — для цього perevirka_posylan.py;
 - документи без загального доступу й тексти, які не завантажилися: їх кількість — у звіті.
 Склад суду визначено за шапкою тексту. Кожну постанову прочитати повністю, перш ніж змінювати таблицю.
 Перевірено 25.12.2026 на 4 733 постановах КАС ВС за 2026 рік: 11 справ, розглянутих палатою чи об'єднаною палатою (у базі lpd на той день — 7);
 справа, передана на об'єднану палату й ще не вирішена, — одна (№ 240/401/26).
 """
-import argparse, csv, datetime as dt, json, os, re, subprocess, sys
+import argparse, csv, datetime as dt, json, os, re, subprocess, sys, zipfile
+import xml.etree.ElementTree as ET
 
 TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 import kliuch_spravy as ks  # noqa: E402
 
-VERSIIA = '1.0'
+VERSIIA = '1.1'
 KAS, VP = '9921', '9951'
 NE_AKTY = {'1', '4', '5', '6', '7', '10'}      # вироки, накази, ухвали, окремі ухвали, додаткові рішення, окремі думки; решта кодів, зокрема нові, береться
 # справи, які ВС розглядає як суд першої інстанції (ВРП, ВККС, Президент, Верховна Рада): адмінсудам не підсудні
@@ -92,6 +96,28 @@ def z_tablytsi(shliakh):
                         kudy = osnovni if i == stovpets and not ws.title.lower().startswith('не цитувати') else zhadani
                         kudy.setdefault(ks.kliuch(s), f'{ws.title}, рядок {n}')
     return osnovni, zhadani
+
+
+def z_dokumenta(shliakh):
+    """Справи, названі в документі Word (зокрема в таблицях): ключ справи → «документ», розділ першої згадки."""
+    W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+    with zipfile.ZipFile(shliakh) as z:
+        dokument = ET.fromstring(z.read('word/document.xml'))
+        nazvy = {}
+        if 'word/styles.xml' in z.namelist():
+            for st in ET.fromstring(z.read('word/styles.xml')).iter(W + 'style'):
+                im = st.find(W + 'name')
+                nazvy[st.get(W + 'styleId')] = im.get(W + 'val', '') if im is not None else ''
+    nazva, rozdily, spr = os.path.splitext(os.path.basename(shliakh))[0], {}, {}
+    for p in dokument.iter(W + 'p'):
+        t = re.sub(r'\s+', ' ', ''.join(x.text or '' for x in p.iter(W + 't'))).strip()
+        styl = p.find(f'{W}pPr/{W}pStyle')
+        riven = styl is not None and t and re.match(r'(?:heading|заголовок)\s*(\d)', nazvy.get(styl.get(W + 'val'), ''), re.I)
+        if riven:                                     # вищий заголовок закриває нижчі: «Картка 2 / Доводи відповідача»
+            rozdily = {**{k: v for k, v in rozdily.items() if k < int(riven[1])}, int(riven[1]): t[:80]}
+        for s in spravy(t):
+            spr.setdefault(ks.kliuch(s), f'«{nazva}»' + (f", розділ «{' / '.join(rozdily[k] for k in sorted(rozdily)[-2:])}»" if rozdily else ''))
+    return spr
 
 
 def sklad(tekst, kod_sudu, forma='2'):
@@ -151,8 +177,12 @@ def vysnovok(rr):
     return ''
 
 
-def analiz(dokumenty, chytaty, osnovni, zhadani):
-    """dokumenty — рядки meta; chytaty(doc_id) → текст або None. Повертає (нові, відступи, доводи, лічильники)."""
+def analiz(dokumenty, chytaty, osnovni, zhadani, u_dokumentakh=None):
+    """dokumenty — рядки meta; chytaty(doc_id) → текст або None. Повертає (нові, відступи, доводи, лічильники, передані).
+
+    Відступи й доводи — щодо справ таблиці й документів; «немає в таблиці» — лише щодо таблиці."""
+    u_dok = u_dokumentakh or {}
+    usi = {k: '; '.join(x[k] for x in (osnovni, u_dok) if k in x) for k in {**osnovni, **u_dok}}
     hrupy, bez = {}, []
     for d in dokumenty:
         t = chytaty(d['doc_id'])
@@ -181,31 +211,32 @@ def analiz(dokumenty, chytaty, osnovni, zhadani):
         if skl not in ('колегія', 'перша інстанція'):
             for nomery, r in s_sud:
                 for s in nomery:
-                    if ks.kliuch(s) in osnovni:
-                        vidst.append(dict(spilne, vid='відступ', vid_spravy=s, de=osnovni[ks.kliuch(s)], tekst=r[:600]))
-            nash = str(d.get('justice_kind')) == '4' or any(ks.kliuch(s) in osnovni for s in spravy(t) if ks.kliuch(s) != k)
+                    if ks.kliuch(s) in usi:
+                        vidst.append(dict(spilne, vid='відступ', vid_spravy=s, de=usi[ks.kliuch(s)], tekst=r[:600]))
+            nash = str(d.get('justice_kind')) == '4' or any(ks.kliuch(s) in usi for s in spravy(t) if ks.kliuch(s) != k)
             if PERSHA.match(d['cause_num']) and (skl == 'зразкова справа' or not s_sud):
                 lich['persha'] += k not in osnovni
             elif k not in osnovni and nash:
-                novi.append(dict(spilne, vid='нова', vid_spravy='; '.join(dict.fromkeys(s for n, _ in s_sud for s in n)), de=zhadani.get(k, ''), tekst=vysnovok(rr)))
+                novi.append(dict(spilne, vid='нова', vid_spravy='; '.join(dict.fromkeys(s for n, _ in s_sud for s in n)), de='; '.join(x[k] for x in (zhadani, u_dok) if k in x), tekst=vysnovok(rr)))
         else:
             for nomery, r in s_dov + s_sud:
                 for s in nomery:
-                    if ks.kliuch(s) in osnovni:
-                        dovody.append(dict(spilne, vid='довід', vid_spravy=s, de=osnovni[ks.kliuch(s)], tekst=r[:300]))
+                    if ks.kliuch(s) in usi:
+                        dovody.append(dict(spilne, vid='довід', vid_spravy=s, de=usi[ks.kliuch(s)], tekst=r[:300]))
     odyn = lambda rr: list({(r['sprava'], r['data'], ks.kliuch(r['vid_spravy'])): r for r in reversed(rr)}.values())[::-1]
     return novi, odyn(vidst), odyn(dovody), lich, pered
 
 
-def zvit(novi, vidst, dovody, lich, vid, do, uvahy, tablytsia, osnovnykh, pered=()):
+def zvit(novi, vidst, dovody, lich, vid, do, uvahy, tablytsia, osnovnykh, pered=(), dokumenty=()):
     o = [f"# Звірка таблиці позицій з новою практикою ВС: оприлюднено {vid} – {do}", '',
          f"zvirka_kalendaria.py {VERSIIA}, {dt.date.today():%d.%m.%Y}. Таблиця: {os.path.basename(tablytsia)}, справ у стовпцях «Справа №»: {osnovnykh}. "
+         + (f"Документи: {'; '.join(dokumenty)}. " if dokumenty else '') +
          f"Постанов у вибірці: {lich['dokumentiv']}, актів без повторних публікацій: {lich['aktiv']}, з них палат: {lich['palat']}, Великої Палати: {lich['vp']}, рішень у зразкових справах: {lich['zrazkovykh']}. Без тексту: {lich['bez_tekstu']}.", '',
          f"## 1. Постанови палат і Великої Палати, рішення у зразкових справах, яких немає в таблиці: {len(novi)}", '']
     for r in novi:
         o += [f"- **№ {r['sprava']}** від {r['data']}, {r['sklad']}; {r['katehoriia']}. {r['posylannia']}" + (f" Згадано: {r['de']}." if r['de'] else ''),
               *([f"  Відступлено від: {r['vid_spravy']}."] if r['vid_spravy'] else []), *([f"  «{r['tekst']}»"] if r['tekst'] else [])]
-    o += ['', f"## 2. Відступи від постанов із таблиці: {len(vidst)}", '']
+    o += ['', f"## 2. Відступи від постанов із таблиці{' і документів' if dokumenty else ''}: {len(vidst)}", '']
     o += [f"- **№ {r['vid_spravy']}** ({r['de']}) — № {r['sprava']} від {r['data']}, {r['sklad']}. {r['posylannia']}\n  «{r['tekst']}»" for r in vidst]
     o += ['', f"## 3. Сторони просили відступити (практики це не змінює): {len(dovody)}", '']
     za_spravoiu = {}
@@ -277,6 +308,7 @@ def nevyrisheni(pered, osnovni, zhadani, teka):
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('--tablytsia', required=True)
+    a.add_argument('--dokumenty', nargs='+', default=[])
     a.add_argument('--vid', required=True, type=dt.date.fromisoformat)
     a.add_argument('--do', type=dt.date.fromisoformat, default=dt.date.today())
     a.add_argument('--teka', default='zvirka_dani')
@@ -292,6 +324,13 @@ def main(argv=None):
     osnovni, zhadani = z_tablytsi(x.tablytsia)
     if not osnovni:
         sys.exit('У таблиці немає стовпця «Справа №» з номерами справ: звіряти немає з чим.')
+    u_dok = {}
+    for d in x.dokumenty:
+        spr = z_dokumenta(d)
+        if not spr:
+            sys.exit(f'У документі «{os.path.basename(d)}» немає жодного номера справи: перевірити, чи це той файл.')
+        for k, de in spr.items():
+            u_dok[k] = '; '.join(filter(None, (u_dok.get(k), de)))
     if x.vkhid:
         dok, texts, uvahy, nepovnyi = chytaty_tsv(x.vkhid), x.teksty, ['вибірку надано файлом: її повноту скрипт не перевіряв, період --vid / --do до неї не застосовано'], None
     else:
@@ -304,19 +343,19 @@ def main(argv=None):
         with open(p, encoding='utf-8', errors='replace') as f:
             return f.read()
 
-    novi, vidst, dovody, lich, pered = analiz(dok, chytaty, osnovni, zhadani)
+    novi, vidst, dovody, lich, pered = analiz(dok, chytaty, osnovni, zhadani, u_dok)
     na_rozghliadi = []
     if x.vkhid:
         if pered:
             uvahy.append(f'справ, переданих на розгляд палати, у текстах: {len(pered)}; чи їх уже вирішено, у режимі --in не перевірено: ' + ', '.join(r['sprava'] for r in pered.values()))
     else:
-        na_rozghliadi = nevyrisheni(pered, osnovni, zhadani, x.teka)
+        na_rozghliadi = nevyrisheni(pered, osnovni, {**u_dok, **zhadani}, x.teka)
         # межі включні: останній неповний день переглянути ще раз, а якщо повні всі — почати з наступного
         nast = min(x.do, dt.date.fromisoformat(nepovnyi)) if nepovnyi else x.do
         uvahy.append(f'наступний запуск — з --vid {nast.isoformat()}' + (' (за цей день дані ще неповні, можливі повтори)' if nepovnyi else ' (можливі повтори за цей день)'))
         if not dok:
             uvahy.insert(0, 'ЖОДНОЇ постанови за період: перевірити дати й доступність даних, а не вважати, що змін немає')
-    z = zvit(novi, vidst, dovody, lich, x.vid, x.do, uvahy, x.tablytsia, len(osnovni), na_rozghliadi)
+    z = zvit(novi, vidst, dovody, lich, x.vid, x.do, uvahy, x.tablytsia, len(osnovni), na_rozghliadi, [os.path.basename(d) for d in x.dokumenty])
     with open(x.out + '.md', 'w', encoding='utf-8') as f:
         f.write(z)
     polia = ['vid', 'data', 'sprava', 'sklad', 'katehoriia', 'vid_spravy', 'de', 'posylannia', 'tekst', 'doc_id']

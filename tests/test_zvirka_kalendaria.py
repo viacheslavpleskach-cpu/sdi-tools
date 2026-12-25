@@ -1,4 +1,5 @@
-"""Офлайн-тести zvirka_kalendaria.py (реєстр пропозицій СДІ, № 397): нові постанови палат і відступи порівняно з таблицею позицій.
+"""Офлайн-тести zvirka_kalendaria.py (реєстр пропозицій СДІ, № 397, 408): нові постанови палат і відступи порівняно з таблицею позицій
+і документами Word.
 
 Автор: В'ячеслав Плескач. Номери справ, дати й обставини вигадані; звороти — за зразком постанов ВС.
 """
@@ -10,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -28,6 +30,16 @@ KIN = "\nПОСТАНОВИВ:\nКасаційну скаргу залишити
 
 def dok(i, sprava, data="2026-05-05", sud="9921", vyd="4", forma="2"):
     return dict(judgment_code=forma, doc_id=str(i), cause_num=sprava, adjudication_date=data, receipt_date=data, date_publ=data, court_code=sud, justice_kind=vyd, category_name="пенсії")
+
+
+def word(shliakh, *abzatsy):
+    """Документ Word: абзац — рядок або (рівень заголовка, текст)."""
+    tilo = "".join(f'<w:p><w:pPr><w:pStyle w:val="H{a[0]}"/></w:pPr><w:r><w:t>{a[1]}</w:t></w:r></w:p>' if isinstance(a, tuple)
+                   else f"<w:p><w:hyperlink><w:r><w:t>{a}</w:t></w:r></w:hyperlink></w:p>" for a in abzatsy)
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    with zipfile.ZipFile(shliakh, "w") as f:
+        f.writestr("word/document.xml", f"<w:document {w}><w:body>{tilo}</w:body></w:document>")
+        f.writestr("word/styles.xml", f'<w:styles {w}>' + "".join(f'<w:style w:styleId="H{n}"><w:name w:val="heading {n}"/></w:style>' for n in (1, 2)) + "</w:styles>")
 
 
 def run(dokumenty, teksty, osnovni=("999/10/20",), zhadani=()):
@@ -147,6 +159,27 @@ class TestAnaliz(unittest.TestCase):
         self.assertEqual(run([dok(1, "999/77/25")], {})[3]["bez_tekstu"], 1)
 
 
+class TestDokumenty(unittest.TestCase):
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.addCleanup(self.t.cleanup)
+        self.d = os.path.join(self.t.name, "Картки.docx")
+
+    def test_vidstup_vid_spravy_z_dokumenta(self):
+        k = z.ks.kliuch
+        t = {"1": PAL + "Судова палата відступає від висновків у справах № 999/10/20 і № 999/40/21." + KIN, "2": PAL + KIN}
+        u_dok = {k("999/40/21"): "«Картки», розділ «Картка 1»", k("999/78/25"): "«Картки»", k("999/10/20"): "«Картки»"}
+        novi, v, _, _, _ = z.analiz([dok(1, "999/77/25"), dok(2, "999/78/25")], lambda i: t.get(str(i)), {k("999/10/20"): "Пенсії, рядок 2"}, {}, u_dok)
+        self.assertEqual({r["vid_spravy"]: r["de"] for r in v}, {"999/10/20": "Пенсії, рядок 2; «Картки»", "999/40/21": "«Картки», розділ «Картка 1»"})
+        self.assertEqual({r["sprava"]: r["de"] for r in novi}, {"999/77/25": "", "999/78/25": "«Картки»"})     # документ таблиці не замінює
+
+    def test_z_dokumenta(self):
+        word(self.d, "Вступ, № 999/1/20.", (1, "Картка 1"), "№ 999/40/21 від 01.02.2026", (2, "Доводи"), "№ 999/41/21; № 999/40/21", (1, "Картка 2"), "№ 999/42/21")
+        self.assertEqual(z.z_dokumenta(self.d), {z.ks.kliuch(s): de for s, de in (
+            ("999/1/20", "«Картки»"), ("999/40/21", "«Картки», розділ «Картка 1»"),
+            ("999/41/21", "«Картки», розділ «Картка 1 / Доводи»"), ("999/42/21", "«Картки», розділ «Картка 2»"))})
+
+
 @unittest.skipUnless(openpyxl, "немає openpyxl")
 class TestZapusk(unittest.TestCase):
     def setUp(self):
@@ -209,6 +242,22 @@ class TestZapusk(unittest.TestCase):
         self.assertIn("наступний запуск — з --vid 2026-05-20", o)
         self.assertEqual(o.count("останній день неповний"), 1)
         self.assertEqual({r["vid"] for r in z.chytaty_tsv(os.path.join(self.t.name, "o.tsv"))}, {"нова", "відступ"})
+
+    def test_zapusk_z_dokumentom(self):
+        d = os.path.join(self.t.name, "Картки.docx")
+        word(d, (1, "Картка 1"), "Див. № 999/10/20.")
+        with self._merezha():
+            o = self.main("--vid", "2026-05-01", "--do", "2026-05-21", "--dokumenty", d)
+        self.assertIn("Документи: Картки.docx.", o)
+        self.assertIn("## 2. Відступи від постанов із таблиці і документів: 1", o)
+        self.assertIn("(Пенсії, рядок 2; «Картки», розділ «Картка 1»)", o)
+
+    def test_dokument_bez_sprav(self):
+        d = os.path.join(self.t.name, "Інший.docx")
+        word(d, "Тут немає номерів справ.")
+        with self.assertRaises(SystemExit) as e:
+            self.main("--vid", "2026-05-01", "--dokumenty", d)
+        self.assertIn("Інший.docx", str(e.exception))
 
     def test_pomylka_zavantazhennia_ne_nul(self):
         with mock.patch.object(z.subprocess, "run", return_value=mock.Mock(returncode=2, stderr="недоступно", stdout="")):
