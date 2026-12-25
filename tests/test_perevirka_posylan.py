@@ -1,0 +1,182 @@
+"""Офлайн-тести perevirka_posylan.py (реєстр пропозицій СДІ, № 409): реквізити рішень біля посилань на ЄДРСР.
+
+Автор: В'ячеслав Плескач. Номери справ, дати й прізвища вигадані; звороти шапок — за зразком постанов ВС.
+"""
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import perevirka_posylan as p  # noqa: E402
+
+try:
+    import openpyxl
+except ImportError:
+    openpyxl = None
+
+URL = "https://reyestr.court.gov.ua/Review/"
+TROIE = "судді-доповідача Іваненка І.І., суддів: Петренка П.П., Сидоренка С.С., розглянувши справу"
+SIM = "суддів: Іваненка І.І., Петренка П.П., Сидоренка С.С., Коваля К.К., Шевця Ш.Ш., Бондаря Б.Б., Мельника М.М., розглянувши справу"
+KOL = "ПОСТАНОВА Верховний Суд у складі колегії суддів Касаційного адміністративного суду: " + TROIE
+
+
+def riadok(i="140000001", sprava="999/10/25", data="2026-03-05", sud="9921"):
+    return dict(doc_id=i, cause_num=sprava, adjudication_date=data + " 00:00:00", court_code=sud)
+
+
+def pos(napys="", kontekst="", i="140000001"):
+    return dict(doc_id=i, napys=napys, kontekst=kontekst or napys, de="рядок 1", fail="d.md")
+
+
+def stan(napys, r=None, tekst=KOL, zab=None, kontekst=""):
+    x = p.zvirka(pos(napys, kontekst), r or riadok(), tekst, zab or {})
+    return x["stan"], x["prymitka"]
+
+
+class TestSklad(unittest.TestCase):
+    def test_shapky(self):
+        for t, s in ((KOL, "колегія"),
+                     (KOL.replace("колегії суддів", "колегії суддів першої палати"), "колегія"),
+                     (KOL.replace("колегії суддів Касаційного адміністративного", "колегії суддів Першої судової палати Касаційного цивільного"), "колегія"),
+                     ("справа № 999/10/25 " + TROIE, "колегія"),                                              # шапка без слів «у складі»
+                     (KOL.replace("колегії суддів", "судової палати з розгляду справ щодо податків"), "палата"),
+                     (KOL.replace("колегії суддів", "судoвoї палати з рoзгляду справ щoдo пoдатків"), "палата"),   # «o» латинська
+                     (KOL.replace("Верховний Суд у складі колегії суддів", "Колегія суддів судової палати з розгляду справ"), "палата"),
+                     (KOL.replace("колегії суддів", "колегії суддів об`єднаної палати"), "об'єднана палата"),
+                     (KOL.replace(TROIE, SIM), "колегія?"),
+                     (KOL.replace(TROIE, SIM) + " Ухвалою справу передано на розгляд судової палати. Судова палата зазначає таке.", "палата")):
+            self.assertEqual(p.sklad(t, "9921")[0], s, t)
+        self.assertEqual(p.sklad("", "9951")[0], "Велика Палата")
+        self.assertEqual(p.sklad(KOL, "4855"), ("", 0))
+
+    def test_palata_lyshe_v_motyvakh(self):
+        self.assertEqual(p.sklad(KOL + " Верховний Суд у складі судової палати зазначив. На розгляд судової палати справу передано.", "9921")[0], "колегія")
+
+    def test_nazvanyi(self):
+        self.assertEqual([p.nazvanyi_sklad(x) for x in ("Велика Палата, 05.03.2026", "ВП, № 1", "ОП КАС ВС", "судова палата", "колегія", "№ 999/10/25")],
+                         ["Велика Палата", "Велика Палата", "об'єднана палата", "палата", "колегія", ""])
+
+
+class TestZvirka(unittest.TestCase):
+    def test_zbih(self):
+        for n in ("05.03.2026, № 999/10/25", "колегія, 5 березня 2026 року, № 999/10/25-а"):
+            self.assertEqual(stan(n), ("збіг", ""), n)
+        self.assertEqual(stan("№ 999/10/25"), ("збіг", "дату не названо"))
+
+    def test_rozbizhnosti(self):
+        for n, slovo in (("05.03.2026, № 999/11/25", "номер справи"), ("06.03.2026, № 999/10/25", "дата"), ("палата, 05.03.2026, № 999/10/25", "склад суду")):
+            s, u = stan(n)
+            self.assertEqual(s, "РОЗБІЖНІСТЬ", n)
+            self.assertTrue(u.startswith(slovo), u)
+        self.assertEqual(stan("колегія, 05.03.2026, № 999/10/25", tekst=KOL.replace("колегії суддів", "судової палати"))[0], "РОЗБІЖНІСТЬ")
+
+    def test_uvaha(self):
+        self.assertIn("ухвалила палата", stan("05.03.2026, № 999/10/25", tekst=KOL.replace("колегії суддів", "судової палати"))[1])
+        s, u = stan("палата, 05.03.2026, № 999/10/25", tekst=KOL.replace(TROIE, SIM))
+        self.assertEqual(s, "увага")
+        self.assertIn("суддів у шапці — 7", u)
+
+    def test_kontekst(self):
+        self.assertEqual(stan("тут", kontekst="Див. постанову від 5 березня 2026 року у справі № 999/10/25 (тут)")[0], "збіг")
+        self.assertEqual(stan("тут", kontekst="Див. постанову у справі № 999/12/25 (тут)")[0], "РОЗБІЖНІСТЬ")
+        self.assertEqual(stan("тут", kontekst="Див. постанову (тут)")[0], "увага")
+
+    def test_ne_tsytuvaty(self):
+        zab = {p.ks.kliuch("999/10/25"): [("2026-03-05", "№ 999/20/25", "Не цитувати, рядок 2")]}
+        s, u = stan("05.03.2026, № 999/10/25", zab=zab)
+        self.assertEqual(s, "НЕ ЦИТУВАТИ")
+        self.assertIn("999/20/25", u)
+        self.assertEqual(stan("06.04.2026, № 999/10/25", r=riadok(data="2026-04-06"), zab=zab)[0], "увага")       # пізніше рішення в тій самій справі
+
+    def test_ne_perevireno(self):
+        self.assertEqual(p.zvirka(pos("№ 999/10/25"), None, "", {})["stan"], "не перевірено")
+        self.assertEqual(p.zvirka(pos("№ 999/10/25", i="20000000"), riadok(), KOL, {})["stan"], "не перевірено")
+        self.assertEqual(stan("05.03.2026, № 999/10/25", tekst="")[0], "не перевірено")
+
+
+class TestVkhid(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.t = t.name
+
+    def fail_(self, nazva, tekst):
+        f = os.path.join(self.t, nazva)
+        with open(f, "w", encoding="utf-8") as h:
+            h.write(tekst)
+        return f
+
+    def test_md_i_html(self):
+        md = p.posylannia(self.fail_("a.md", f"Так ([палата, № 999/10/25]({URL}140000001) \\*; № 999/11/25, {URL}140000002).\n"))[0]
+        self.assertEqual([(x["doc_id"], x["napys"]) for x in md], [("140000001", "палата, № 999/10/25"), ("140000002", "")])
+        h = p.posylannia(self.fail_("a.html", f'<p>Див. <a class="x" href="{URL}140000001">№ <b>999/10/25</b></a></p>'))[0]
+        self.assertEqual([(x["doc_id"], x["napys"]) for x in h], [("140000001", "№ 999/10/25")])
+
+    def test_docx(self):
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        run = "<w:r><w:t>%s</w:t></w:r>"
+        dokument = (f"<w:document {w}><w:body><w:p>{run % 'Див. '}<w:hyperlink r:id='r1'>{run % '№ 999/'}{run % '10/25'}</w:hyperlink></w:p>"
+                    f"<w:p><w:r><w:instrText> HYPERLINK \"{URL}140000002\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r>{run % '№ 999/11/25'}<w:r><w:fldChar w:fldCharType='end'/></w:r>{run % ' далі'}</w:p>"
+                    f"<w:tbl><w:tr><w:tc><w:p>{run % '№ 999/12/25'}</w:p></w:tc><w:tc><w:p><w:hyperlink r:id='r2'>{run % 'текст'}</w:hyperlink></w:p></w:tc></w:tr></w:tbl></w:body></w:document>")
+        rel = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>" + "".join(f"<Relationship Id='r{k}' Target='{URL}{i}' TargetMode='External'/>" for k, i in ((1, 140000001), (2, 140000003))) + "</Relationships>"
+        f = os.path.join(self.t, "a.docx")
+        with zipfile.ZipFile(f, "w") as z:
+            z.writestr("word/document.xml", dokument)
+            z.writestr("word/_rels/document.xml.rels", rel)
+        x = p.posylannia(f)[0]
+        self.assertEqual([(y["doc_id"], y["napys"]) for y in x], [("140000001", "№ 999/10/25"), ("140000002", "№ 999/11/25"), ("140000003", "текст")])
+        self.assertIn("999/12/25", x[2]["kontekst"])
+
+    def test_format(self):
+        with self.assertRaises(SystemExit):
+            p.posylannia(self.fail_("a.pdf", ""))
+
+    @unittest.skipUnless(openpyxl, "немає openpyxl")
+    def test_povnyi_zapusk(self):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Податки"
+        ws.append(["№", "Дата", "Справа №", "Склад суду", "Посилання", "Ризик"])
+        ws.append([1, "05.03.2026", "999/10/25", "палата", URL + "140000001", "Раніше інакше: № 999/30/20"])
+        n = wb.create_sheet("Не цитувати – решта")
+        n.append(["Справа №", "Дата", "Чим замінено"])
+        n.append(["999/30/20; 999/31/20", "01.02.2021; 02.02.2021", "№ 999/40/22"])
+        f = os.path.join(self.t, "k.xlsx")
+        wb.save(f)
+
+        def zapusk(argy):
+            if argy[0] == "doc":
+                self.assertEqual(argy[argy.index("--id") + 1], "140000001")
+                with open(argy[argy.index("--out") + 1], "w", encoding="utf-8") as h:
+                    h.write("doc_id\tcause_num\tadjudication_date\tcourt_code\n140000001\t999/10/25\t2026-03-05 00:00:00\t9921\n")
+            else:
+                t = argy[argy.index("--dir") + 1]
+                os.makedirs(t)
+                with open(os.path.join(t, "140000001.txt"), "w", encoding="utf-8") as h:
+                    h.write(KOL)
+        with mock.patch.object(p, "zapusk", zapusk), contextlib.redirect_stdout(io.StringIO()) as o:
+            p.main(["--dokument", f, "--tablytsia", f, "--teka", os.path.join(self.t, "d"), "--out", os.path.join(self.t, "o")])
+        o = o.getvalue()
+        self.assertIn("РОЗБІЖНІСТЬ: 1", o)
+        self.assertIn("за шапкою — колегія, у документі — палата", o)
+        self.assertIn("№ 999/30/20 (k.xlsx)", o)
+        self.assertEqual(p.ne_tsytuvaty(f)[p.ks.kliuch("999/31/20")][0][:2], ("2021-02-02", "№ 999/40/22"))
+
+    def test_bez_posylan_ne_nul(self):
+        with self.assertRaises(SystemExit) as e:
+            p.main(["--dokument", self.fail_("a.md", "Без посилань, № 999/10/25")])
+        self.assertIn("не означає", str(e.exception))
+
+    def test_zbii_ne_nul(self):
+        with mock.patch.object(p.subprocess, "run", return_value=mock.Mock(returncode=2, stderr="недоступно", stdout="")), self.assertRaises(SystemExit) as e:
+            p.main(["--dokument", self.fail_("a.md", f"[№ 999/10/25]({URL}140000001)"), "--teka", os.path.join(self.t, "d")])
+        self.assertIn("не означає", str(e.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
