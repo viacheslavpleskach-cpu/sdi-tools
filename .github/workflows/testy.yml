@@ -57,6 +57,7 @@ on:
       - 'stan_zvirka.py'
       - 'statystyka_sud.py'
       - 'stenohrama.py'
+      - 'strok_apeliatsii.py'
       - 'stroky_porivniannia.py'
       - 'stroky_sudu.py'
       - 'suddi_poshuk.py'
