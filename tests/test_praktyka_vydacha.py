@@ -67,21 +67,48 @@ class PraktykaVydacha(Tymchasova):
     # --- звірена підстава (№ 415; дані вигадані) ---
     def zvirena(self, *riadky):
         f = self.t / "zvirena.csv"
-        f.write_text("number,date,qual_zvirena,stiahnennia,zakon,zvireno,prymitka\n" + "".join(x + "\n" for x in riadky), encoding="utf-8-sig")
+        f.write_text("number,date,qual_zvirena,stiahnennia,zakon,zvireno,prymitka,obsiah,rezultat\n" + "".join(x + "\n" for x in riadky), encoding="utf-8-sig")
         sprav = P.zvirena_pidstava
         return patch.object(P, "zvirena_pidstava", lambda rows, path=None: sprav(rows, str(f)))
 
     def test_zvirena_pidstava_u_filtri_i_vyvodi(self):
-        with self.zvirena("20/1дп/15-24,28.12.2024,п. 2,догана,106,25.12.2026,пункт 4 не підтверджено",
-                          "10/0/15-25,04.02.2025,п. 9,догана,106,25.12.2026,"):       # інша дата — інше рішення
+        with self.zvirena("20/1дп/15-24,28.12.2024,п. 2,догана,106,25.12.2026,пункт 4 не підтверджено,усі пункти,",
+                          "10/0/15-25,04.02.2025,п. 9,догана,106,25.12.2026,,усі пункти,"):       # інша дата — інше рішення
             o = self.zapusk("навантаження", "--qual", "п. 2", "--max", "99")
         self.assertIn("[притягнуто; п. 2 — звірено за текстом] (id B)\n  [підстава: пункт 4 не підтверджено]\n", o)
         self.assertIn("[притягнуто; п. 2] (id A)", o)                                # не звірено — без позначки
         self.assertIn("Підстава «п. 2»: звірено за текстом — 1 з 2;", o)
 
     def test_zvirena_pidstava_vyluchaie_nepidtverdzhenyi_punkt(self):
-        with self.zvirena("20/1дп/15-24,28.12.2024,п. 2,догана,106,25.12.2026,"), self.assertRaises(SystemExit):
+        with self.zvirena("20/1дп/15-24,28.12.2024,п. 2,догана,106,25.12.2026,,усі пункти,"), self.assertRaises(SystemExit):
             self.zapusk("навантаження", "--qual", "п. 4")                            # п. 4 був лише в рядку B
+
+    def test_lyshe_punkt_2(self):
+        """№ 425: звірено тільки п. 2 — інші коди лишаються з реєстру."""
+        def kod(kval, z):
+            with self.zvirena(f"1/3дп/15-25,01.02.2025,{z},,,25.12.2026,,лише п. 2,"):
+                r = [{"number": "1/3дп/15-25", "date": "01.02.2025", "qual_106": kval, "folder": "рішення_3дп"}]
+                P.zvirena_pidstava(r)
+            return r[0]["qual_106"], P.poznachka_zvirky(r[0])
+        self.assertEqual(kod("п. 1 «а»; п. 4", "п. 2"), ("п. 1 «а»; п. 2; п. 4", " — п. 2 звірено за текстом"))
+        self.assertEqual(kod("п. 2; п. 3; п. 12", "п. 2"), ("п. 2; п. 3; п. 12", " — п. 2 звірено за текстом"))
+        self.assertEqual(kod("п. 2; п. 3; п. 12", "не п. 2"), ("п. 3; п. 12", " — п. 2 за текстом не підтверджено"))
+
+    def test_lyshe_punkt_2_ne_ie_zvirkoiu_inshykh(self):
+        with self.zvirena("30/3дп/15-25,02.03.2025,п. 2,,,25.12.2026,,лише п. 2,"):
+            self.assertIn("Підстава «п. 1»: звірено за текстом — 0 з 1;", self.zapusk("навантаження", "--qual", "п. 1"))
+            self.assertIn("Підстава «п. 2»: звірено за текстом — 1 з 2;", self.zapusk("навантаження", "--qual", "п. 2"))
+
+    def test_porozhnii_rezultat_i_okrema_dumka(self):
+        """№ 426: результат — лише замість порожнього; окрема думка з тим самим номером не змінюється."""
+        def r(result, folder="рішення_3дп", date="01.02.2025"):
+            return {"number": "1/3дп/15-25", "date": date, "qual_106": "п. 3", "result": result, "folder": folder}
+        with self.zvirena("1/3дп/15-25,01.02.2025,,,,25.12.2026,,,притягнуто"):
+            rows = [r(""), r("відмовлено у притягненні"), r("", "рішення_3дп/Окремі думки"), r("", date="")]
+            self.assertEqual(P.zvirena_pidstava(rows), 0)
+        self.assertEqual([x["result"] for x in rows], ["притягнуто", "відмовлено у притягненні", "", ""])
+        self.assertEqual({x["qual_106"] for x in rows}, {"п. 3"})
+        self.assertFalse(any("_zvireno" in x for x in rows))
 
     def test_zvirena_pidstava_bez_tablytsi(self):
         rows = [{"number": "1/0/15-25", "date": "01.02.2025", "qual_106": "п. 4"}]
@@ -95,15 +122,22 @@ class PraktykaVydacha(Tymchasova):
         def chyt(n):
             with open(tut / n, encoding="utf-8-sig", newline="") as f:
                 return list(csv.DictReader(f))
-        reiestr = {(x["number"], x["date"]) for x in chyt("Реєстр_рішень_ВРП.csv")}
+        reiestr = {(x["number"], x["date"]): x for x in chyt("Реєстр_рішень_ВРП.csv") if "Окремі" not in x["folder"]}
         t = chyt("Реєстр_ВРП_звірена_підстава.csv")
         kliuchi = [(x["number"], x["date"]) for x in t]
         self.assertEqual(len(kliuchi), len(set(kliuchi)))
-        self.assertLessEqual(set(kliuchi), reiestr)
+        self.assertEqual(set(kliuchi) - set(reiestr), set())        # рядок окремої думки (без дати) — не рішення
         for x in t:
-            self.assertRegex(x["qual_zvirena"], r"^п\. (1 «[а-д]»|[2-9]|1\d)(; п\. (1 «[а-д]»|[2-9]|1\d))*$", x["number"])
-            self.assertIn(x["stiahnennia"], {"попередження", "догана", "сувора догана", "відсторонення", "звільнення", "переведення"})
-            self.assertRegex(x["zvireno"], r"^\d{2}\.\d{2}\.\d{4}$")
+            with self.subTest(x["number"]):
+                self.assertTrue(x["qual_zvirena"] or x["rezultat"])
+                self.assertRegex(x["zvireno"], r"^\d{2}\.\d{2}\.\d{4}$")
+                if x["obsiah"] == "усі пункти":
+                    self.assertRegex(x["qual_zvirena"], r"^п\. (1 «[а-д]»|[2-9]|1\d)(; п\. (1 «[а-д]»|[2-9]|1\d))*$")
+                    self.assertIn(x["stiahnennia"], {"попередження", "догана", "сувора догана", "відсторонення", "звільнення", "переведення"})
+                else:
+                    self.assertIn((x["obsiah"], x["qual_zvirena"]), {("лише п. 2", "п. 2"), ("лише п. 2", "не п. 2"), ("", "")})
+                if x["rezultat"]:
+                    self.assertEqual(reiestr[x["number"], x["date"]]["result"], "")
 
     def test_rekvizyty_i_nomer_punktu(self):
         o = self.zapusk("навантаження", "--context", "0", "--max", "99")

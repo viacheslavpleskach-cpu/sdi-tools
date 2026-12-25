@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Пошук позицій у рішеннях ВРП і Дисциплінарних палат та в постановах ВП ВС.
 
-Автор: В'ячеслав Плескач. Версія 1.9.0 (25.12.2026; реєстр пропозицій, № 415): кваліфікація в реєстрі ВРП визначена
+Автор: В'ячеслав Плескач. Версія 1.10.0 (25.12.2026; реєстр пропозицій, № 425, 426): таблиця звіреної підстави охоплює й рішення
+палат про притягнення за п. 2 ч. 1 ст. 106 — у них звірено лише цей пункт (obsiah «лише п. 2»), решта кодів — з реєстру; якщо
+результат у реєстрі порожній, його взято з таблиці (rezultat). Версія 1.9.0 (25.12.2026; реєстр пропозицій, № 415): кваліфікація в реєстрі ВРП визначена
 автоматично й містить також пункти, за якими справу лише відкрито чи які орган не підтвердив. Для рішень із таблиці
 «Реєстр_ВРП_звірена_підстава.csv» (номер і дата) фільтр --qual і вивід беруть підставу, звірену за текстом рішення, — з
 позначкою «звірено за текстом»; підсумок --qual називає, скільки рішень має звірену підставу. Сам реєстр не змінюється.
@@ -475,20 +477,45 @@ def kvalif_zbih(k, pole):
 
 def zvirena_pidstava(rows, path=None):
     """1.9.0 (№ 415): підстава, звірена за текстом рішення, замість автоматичної qual_106 → кількість таких рядків. Рішення
-    визначають номер і дата разом. Викликати після bez_pomylkovykh(): підпис рядка (ua_dubli.csv) рахується з qual_106 реєстру."""
+    визначають номер і дата разом. Викликати після bez_pomylkovykh(): підпис рядка (ua_dubli.csv) рахується з полів реєстру.
+    1.10.0: obsiah «лише п. 2» — звірено тільки цей пункт («п. 2» чи «не п. 2»), інші коди лишаються з реєстру; rezultat —
+    лише для рядків, де результат у реєстрі порожній. Окремі думки мають той самий номер — їх не змінювати."""
     path = path or os.path.join(HERE, 'Реєстр_ВРП_звірена_підстава.csv')
     if not os.path.exists(path):
         return 0
     kl = lambda x: (re.sub(r'\s+', '', x.get('number') or ''), (x.get('date') or '').strip())
     with open(path, encoding='utf-8-sig', newline='') as f:
-        tabl = {kl(x): x for x in csv.DictReader(f) if (x.get('qual_zvirena') or '').strip()}
+        tabl = {kl(x): x for x in csv.DictReader(f)}
     n = 0
     for r in rows:
         z = tabl.get(kl(r))
-        if z:
-            r['_qual_reiestru'], r['qual_106'], r['_zvireno'] = r.get('qual_106', ''), z['qual_zvirena'].strip(), z
-            n += 1
+        if not z or 'окремі' in (r.get('folder') or '').lower():
+            continue
+        if not (r.get('result') or '').strip() and (z.get('rezultat') or '').strip():
+            r['result'] = z['rezultat'].strip()
+        q = (z.get('qual_zvirena') or '').strip()
+        if not q:
+            continue
+        r['_qual_reiestru'], r['_zvireno'] = r.get('qual_106', ''), z
+        if z.get('obsiah') == 'лише п. 2':
+            kody = [c.strip() for c in (r.get('qual_106') or '').split(';') if c.strip() and c.strip() != 'п. 2']
+            if q == 'п. 2':
+                nom = lambda c: int(re.search(r'\d+', c)[0]) if re.search(r'\d', c) else 99
+                kody = sorted(kody + ['п. 2'], key=nom)
+            q = '; '.join(kody)
+        r['qual_106'] = q
+        n += 1
     return n
+
+
+def poznachka_zvirky(r):
+    """1.10.0: що саме звірено за текстом рішення — для виводу поряд із кваліфікацією."""
+    z = r.get('_zvireno')
+    if not z:
+        return ''
+    if z.get('obsiah') != 'лише п. 2':
+        return ' — звірено за текстом'
+    return ' — п. 2 звірено за текстом' if z['qual_zvirena'].strip() == 'п. 2' else ' — п. 2 за текстом не підтверджено'
 
 
 def norm_kvalif(k):
@@ -679,7 +706,7 @@ def main(argv=None):
     # стале сортування: дата, далі ID — щоб сторінки --offset не губили і не повторювали акти з однаковою датою (№ 4)
     rows.sort(key=lambda r: (kliuch_daty(r), r.get('id') or edrsr_id(r) or ''), reverse=True)
     pislia_filtriv = len(rows)
-    zvireni = sum('_zvireno' in r for r in rows)
+    zvireni = sum(r.get('_zvireno', {}).get('obsiah', 'усі пункти') == 'усі пункти' or a.qual == 'п. 2' for r in rows if '_zvireno' in r)
     rows = rows[a.offset:a.offset + a.limit]
     os.makedirs(CACHE, exist_ok=True)
     prefetch_edrsr(rows)
@@ -714,7 +741,7 @@ def main(argv=None):
                 found.append(i)
         if not found:
             continue
-        print(f"\n=== {cite(r)} — {r.get('about') or r.get('subject', '')} [{r['result']}; {r.get('qual_106', '')}{' — звірено за текстом' if '_zvireno' in r else ''}] (id {r.get('id') or edrsr_id(r)})")
+        print(f"\n=== {cite(r)} — {r.get('about') or r.get('subject', '')} [{r['result']}; {r.get('qual_106', '')}{poznachka_zvirky(r)}] (id {r.get('id') or edrsr_id(r)})")
         if r.get('_zvireno', {}).get('prymitka'):
             print(f"  [підстава: {r['_zvireno']['prymitka']}]")
         for x in r.get('_alt', []):
