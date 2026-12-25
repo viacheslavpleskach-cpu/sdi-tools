@@ -114,6 +114,24 @@ class PeredPush(unittest.TestCase):
         self.assertEqual(g(self.a, "status", "--porcelain"), "")
         self.assertEqual(g(self.a, "rev-list", "--count", "origin/main..HEAD").strip(), "1")
 
+    def test_krok_pislia_dvokh_perenesen(self):
+        # 1.9 (№ 427): main зрушив двічі — крок своєї версії (patch чи minor) лишається тим самим
+        def chuzhyi(n, krok):
+            g(self.b, "pull", "-q", "--rebase", "origin", "main")
+            self.zmina(self.b, {"y.py": f"y = {n}\n"}, f"чужий {n}", krok=krok)
+            g(self.b, "push", "-q", "origin", "main")
+        for svii, ochikuvani in (("patch", ("1.1.1", "1.2.1", "1.2.2")), ("minor", ("2.1.0", "2.2.0", "2.3.0"))):
+            with self.subTest(krok=svii):
+                d = self.klon("c_" + svii)
+                self.zmina(d, {"x.py": f"a = '{svii}'\nb = 2\nc = 3\n"}, f"свій {svii}", krok=svii)
+                for n, (krok, nova) in enumerate(zip((("minor", "minor", "patch") if svii == "patch" else ("major", "minor", "minor")), ochikuvani)):
+                    chuzhyi(f"'{svii}{n}'", krok)
+                    r = self.pp(d)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    v = json.loads((d / ".claude-plugin" / "plugin.json").read_text())["version"]
+                    self.assertEqual(v, nova, r.stdout)
+                    self.assertIn(f"- Плагін {nova}. свій {svii}", (d / "CHANGELOG.md").read_text(encoding="utf-8"))
+
     def test_nomer_u_povidomlenni_komitu(self):
         # 1.6: версію піднято заново від main — новий номер і в повідомленні коміту
         self.zmina(self.b, {"y.py": "y = 2\n"}, "чужий запис")
