@@ -1,5 +1,5 @@
-"""Офлайн-тести zvirka_kalendaria.py (реєстр пропозицій СДІ, № 397, 408): нові постанови палат і відступи порівняно з таблицею позицій
-і документами Word.
+"""Офлайн-тести zvirka_kalendaria.py (реєстр пропозицій СДІ, № 397, 408, 410): нові постанови палат і відступи порівняно з таблицею позицій
+і документами Word, склад суду, згадки справ з аркушів «Не цитувати» після відступу.
 
 Автор: В'ячеслав Плескач. Номери справ, дати й обставини вигадані; звороти — за зразком постанов ВС.
 """
@@ -56,8 +56,22 @@ class TestSklad(unittest.TestCase):
         self.assertEqual(z.sklad(KOL.replace("Касаційного", "Касаційного адміністративного суду: Верховний Суд у складі судової палати"), "9921"), "палата")
 
     def test_palata_lyshe_v_motyvakh(self):
-        t = KOL + "x" * 1600 + "\nВерховний Суд у складі судової палати у постанові зазначив."
+        t = KOL + "розглянувши касаційну скаргу," + "x" * 1600 + "\nВерховний Суд у складі судової палати у постанові зазначив."
         self.assertEqual(z.sklad(t, "9921"), "колегія")
+
+    def test_palata_z_latynskymy_literamy(self):               # як у № 240/3843/24: «cудoвoї пaлaти» з латинськими c, o, a
+        self.assertEqual(z.sklad("ПОСТАНОВА\nВерховний Суд у склaдi cудoвoї пaлaти з розгляду справ щодо податків:\nрозглянув", "9921"), "палата")
+
+    def test_palata_nazvana_kolehiieiu(self):                  # як у № 520/2941/24: шапка — «колегія суддів», розглянула палата
+        suddi = ", ".join(f"{p}а А.А." for p in ("Іванов", "Петров", "Сидоров", "Коваль", "Мельник", "Ткач", "Бондар"))
+        shapka = f"ПОСТАНОВА\nВерховний Суд у складі колегії суддів: {suddi},\nрозглянувши справу\n"
+        palata = shapka + "Справу передано на розгляд судової палати.\nСудова палата зазначає, що строк пропущено." + KIN
+        self.assertEqual(z.sklad(palata, "9921"), "палата")
+        self.assertEqual(z.sklad(shapka + KIN, "9921"), "колегія")       # у шапці названо й суддів апеляційного суду
+        self.assertEqual([r["sprava"] for r in run([dok(1, "999/77/25")], {"1": palata})[0]], ["999/77/25"])
+
+    def test_bez_skladu_v_shaptsi(self):
+        self.assertEqual(z.sklad("ПОСТАНОВА\nрозглянувши касаційну скаргу" + KIN, "9921"), "колегія")
 
 
 class TestSpravy(unittest.TestCase):
@@ -180,6 +194,67 @@ class TestDokumenty(unittest.TestCase):
             ("999/41/21", "«Картки», розділ «Картка 1 / Доводи»"), ("999/42/21", "«Картки», розділ «Картка 2»"))})
 
 
+def ryadok(sprava, data="2025-02-01", vidstup="2026-03-01", nova="999/50/24", de="Не цитувати, рядок 2"):
+    k = z.ks.kliuch
+    return {k(sprava): [dict(data=data, vidstup=vidstup, zamina=f"№ {nova}", novi={k(nova)} - {k(sprava)}, de=de)]}
+
+
+class TestPisliaVidstupu(unittest.TestCase):
+    """Справа 999/5/19 — на аркуші «Не цитувати», від неї відступлено 01.03.2026 у справі № 999/50/24."""
+    ZGADKA = "Аналогічний висновок викладено у постанові Верховного Суду від 01.02.2025 у справі № 999/5/19."
+
+    def stan(self, tekst, data="2026-05-05", zab=None, **k):
+        out, inshi = z.pislia_vidstupu(z.zibraty([dok(1, "999/77/25", data, **k)], lambda i: KOL + tekst + KIN)[0], zab or ryadok("999/5/19"))
+        return [r["stan"] for r in out], inshi
+
+    def test_motyvy(self):
+        self.assertEqual(self.stan(self.ZGADKA), (["мотиви"], 0))
+        self.assertEqual(self.stan("12. Колегія суддів відхиляє посилання скаржника на постанову у справі № 999/5/19."), (["мотиви"], 0))
+
+    def test_do_vidstupu_i_toho_dnia(self):
+        self.assertEqual(self.stan(self.ZGADKA, "2026-02-28"), ([], 0))
+        self.assertEqual(self.stan(self.ZGADKA, "2026-03-01"), ([], 0))
+
+    def test_dovody(self):
+        for r in ("Скаржник посилається на постанову від 01.02.2025 у справі № 999/5/19.",
+                  "Також відповідач зазначив, що у справі № 999/5/19 вирішено інакше.",
+                  "8. Суд апеляційної інстанції керувався висновком у справі № 999/5/19.",
+                  "10. Задовольняючи позов, суд першої інстанції виходив з того, що у справі № 999/5/19 строк не застосовано."):
+            self.assertEqual(self.stan(r), (["доводи"], 0), r)
+            self.assertEqual(self.stan(r + "\n" + self.ZGADKA), (["мотиви"], 0), r)
+
+    def test_vidstup_nazvano(self):
+        self.assertEqual(self.stan(self.ZGADKA + "\nСудова палата у справі № 999/50/24 відступила від цього висновку."), (["відступ названо"], 0))
+        self.assertEqual(self.stan("У постанові від 01.03.2026 палата відступила від висновку у справі № 999/5/19."), (["відступ названо"], 0))  # описка в номері новішої
+
+    def test_novishu_nazvala_lyshe_storona(self):
+        self.assertEqual(self.stan("Скаржник посилається на постанову у справі № 999/50/24.\n" + self.ZGADKA), (["мотиви"], 0))
+
+    def test_inshe_rishennia_tiiei_spravy(self):
+        self.assertEqual(self.stan("Ухвалою від 12 серпня 2022 року у справі №999/5/19 строк поновлено."), ([], 1))
+        self.assertEqual(self.stan("У постановах від 3 січня, 1 лютого та 10 жовтня 2025 року (справи №№ 999/4/19, 999/5/19) сказано те саме."), (["мотиви"], 0))
+
+    def test_zamineno_v_tii_samii_spravi(self):
+        zab = ryadok("999/5/19", nova="999/5/19")
+        self.assertEqual(self.stan("Рішенням окружного адміністративного суду від 01.02.2025 у справі № 999/5/19 норму визнано нечинною. Суд погоджується.", zab=zab)[0], ["доводи"])
+        self.assertEqual(self.stan("Отже, рішення у справі № 999/5/19 було чинним.", zab=zab), (["мотиви"], 0))
+        self.assertEqual(self.stan("Отже, рішення у справі № 999/5/19 було чинним.\nПостановою Верховного Суду від 01.03.2026 у справі № 999/5/19 його скасовано.", zab=zab),
+                         (["відступ названо"], 0))
+
+    def test_vlasna_sprava_i_ukhvala(self):
+        a = z.zibraty([dok(1, "999/5/19")], lambda i: KOL + self.ZGADKA + KIN)[0]
+        self.assertEqual(z.pislia_vidstupu(a, ryadok("999/5/19")), ([], 0))
+        a = z.zibraty([dok(1, "999/77/25", forma="15")], lambda i: "УХВАЛА\n" + self.ZGADKA)[0]
+        self.assertEqual(z.pislia_vidstupu(a, ryadok("999/5/19")), ([], 0))
+
+    def test_dvi_spravy_odnoho_riadka(self):
+        zab = {**ryadok("999/5/19"), **ryadok("999/6/19")}
+        a = z.zibraty([dok(1, "999/77/25")], lambda i: KOL + "Скаржник посилається на справу № 999/5/19.\nТак само вирішено справу № 999/6/19." + KIN)[0]
+        out, _ = z.pislia_vidstupu(a, zab)
+        self.assertEqual([(r["stan"], r["vid_spravy"]) for r in out], [("мотиви", "999/5/19; 999/6/19")])
+        self.assertIn("Так само вирішено", out[0]["tekst"])
+
+
 @unittest.skipUnless(openpyxl, "немає openpyxl")
 class TestZapusk(unittest.TestCase):
     def setUp(self):
@@ -192,8 +267,9 @@ class TestZapusk(unittest.TestCase):
         ws.append(["№", "Питання", "Справа №", "Що змінилося"])
         ws.append([1, "Строк", "999/10/20", "Так само № 999/12/21"])
         n = wb.create_sheet("Не цитувати – решта")
-        n.append(["Категорія", "Справа №"])
-        n.append(["Пенсії", "999/5/19; 999/6/19"])
+        n.append(["Категорія", "Справа №", "Дата", "Чим замінено"])
+        n.append(["Пенсії", "999/5/19; 999/6/19", "01.02.2025; 03.02.2025", "№ 999/50/24 від 01.03.2026"])
+        n.append(["Пенсії", "999/7/19", "04.02.2025", "Норму змінено"])
         wb.save(self.x)
 
     def main(self, *a):
@@ -204,7 +280,18 @@ class TestZapusk(unittest.TestCase):
     def test_tablytsia(self):
         o, zh = z.z_tablytsi(self.x)
         self.assertEqual(o, {z.ks.kliuch("999/10/20"): "Пенсії, рядок 2"})
-        self.assertEqual(sorted(zh), sorted(map(z.ks.kliuch, ("999/12/21", "999/5/19", "999/6/19"))))
+        self.assertEqual(sorted(zh), sorted(map(z.ks.kliuch, ("999/12/21", "999/5/19", "999/6/19", "999/7/19", "999/50/24"))))
+
+    def test_zaborony(self):
+        zab, uv = z.zaborony(self.x)
+        self.assertEqual({k: [(r["data"], r["vidstup"]) for r in v] for k, v in zab.items()},
+                         {z.ks.kliuch("999/5/19"): [("2025-02-01", "2026-03-01")], z.ks.kliuch("999/6/19"): [("2025-02-03", "2026-03-01")]})
+        self.assertIn("рядок 3", uv[0])                                             # рядок без дати відступу не губиться мовчки
+        wb = openpyxl.load_workbook(self.x)
+        del wb["Не цитувати – решта"]
+        wb.save(self.x)
+        zab, uv = z.zaborony(self.x)
+        self.assertEqual((zab, len(uv)), ({}, 1))
 
     def test_tablytsia_bez_stovptsia(self):
         openpyxl.Workbook().save(self.x)
@@ -229,7 +316,7 @@ class TestZapusk(unittest.TestCase):
                 teka = argy[argy.index("--dir") + 1]
                 os.makedirs(teka)
                 with open(os.path.join(teka, "1.txt"), "w", encoding="utf-8") as f:
-                    f.write(PAL + "Судова палата відступає від висновків у справі № 999/10/20." + KIN)
+                    f.write(PAL + "Судова палата відступає від висновків у справі № 999/10/20.\nТак само вирішено справу № 999/6/19." + KIN)
         return mock.patch.object(z, "zapusk", zapusk)
 
     def test_povnyi_zapusk(self):
@@ -241,7 +328,9 @@ class TestZapusk(unittest.TestCase):
         self.assertIn("документів без загального доступу (разом з ухвалами) — 3", o)
         self.assertIn("наступний запуск — з --vid 2026-05-20", o)
         self.assertEqual(o.count("останній день неповний"), 1)
-        self.assertEqual({r["vid"] for r in z.chytaty_tsv(os.path.join(self.t.name, "o.tsv"))}, {"нова", "відступ"})
+        self.assertIn("без згадки про відступ: 1", o)
+        self.assertIn("**№ 999/77/25** від 2026-04-01, палата: названо № 999/6/19", o)
+        self.assertEqual({r["vid"] for r in z.chytaty_tsv(os.path.join(self.t.name, "o.tsv"))}, {"нова", "відступ", "після відступу: мотиви"})
 
     def test_zapusk_z_dokumentom(self):
         d = os.path.join(self.t.name, "Картки.docx")

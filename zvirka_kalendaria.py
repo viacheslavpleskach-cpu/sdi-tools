@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""zvirka_kalendaria.py — що нового у практиці ВС порівняно з таблицею позицій (календар КОАС). Версія 1.1 (25.12.2026).
+"""zvirka_kalendaria.py — що нового у практиці ВС порівняно з таблицею позицій (календар КОАС). Версія 1.2 (25.12.2026).
 
-Автор: В'ячеслав Плескач. Реєстр пропозицій, № 397, 408. Таблиця «Календар норм і практики ВС» застаріває непомітно: чотири питання,
+Автор: В'ячеслав Плескач. Реєстр пропозицій, № 397, 408, 410. Таблиця «Календар норм і практики ВС» застаріває непомітно: чотири питання,
 яких у ній бракувало, знайшлися лише після перегляду всіх постанов КАС ВС за 2026 рік. Скрипт переглядає постанови, оприлюднені
 від заданої дати, і дає перелік для читання. Таблиці він не змінює.
 
@@ -23,16 +23,25 @@
   3. Доводи про відступ: сторони просять відступити від постанови з таблиці; за справами, з кількістю. Це не зміна практики,
      але багато таких прохань — знак, що питання може дійти до палати.
   4. Справи, передані на розгляд палати, об'єднаної палати чи Великої Палати, у яких постанови ще немає: за згадками в переглянутих текстах.
+  5. Згадки після відступу: постанови, ухвалені ПІЗНІШЕ за відступ, у яких названо справу з аркушів «Не цитувати …» (стовпці «Справа №»,
+     «Дата», «Чим замінено»; дата відступу — зі стовпця «Чим замінено»). Докладно — лише ті, де справу названо в мотивах, а про відступ не
+     сказано: колегія могла й далі спертися на стару позицію. Згадки лише в доводах сторін чи історії справи, постанови,
+     у мотивах яких є й новіша постанова, та інше рішення в тій самій справі (біля номера стоїть інша дата) полічено; номери перших двох — у .tsv.
 
 Чого НЕ показує:
 - нові позиції колегій суддів, якщо вони не стосуються справ із таблиці;
 - передачі на розгляд палати, про які не згадано в переглянутих постановах (самі ухвали, форма 5, не завантажуються: їх тисячі на місяць);
 - зміни норм — для них архів npa-redaktsii;
+- відступи, яких немає на аркушах «Не цитувати»: розділ 5 бачить лише справи з них;
 - чи правильні реквізити рішень у документах — для цього perevirka_posylan.py;
 - документи без загального доступу й тексти, які не завантажилися: їх кількість — у звіті.
-Склад суду визначено за шапкою тексту. Кожну постанову прочитати повністю, перш ніж змінювати таблицю.
+Склад суду визначає sklad() з perevirka_posylan.py: за шапкою тексту, а якщо вона називає колегію, але суддів більше п'яти, — ще й за мотивами.
+Розділ 5 не каже, чи правильно вирішено справу: суд міг послатися на іншу, чинну частину старої постанови або відхилити посилання на неї. Кожну постанову прочитати повністю, перш ніж змінювати таблицю.
 Перевірено 25.12.2026 на 4 733 постановах КАС ВС за 2026 рік: 11 справ, розглянутих палатою чи об'єднаною палатою (у базі lpd на той день — 7);
 справа, передана на об'єднану палату й ще не вирішена, — одна (№ 240/401/26).
+Склад суду й розділ 5 перевірено того ж дня на 5 068 актах КАС ВС і Великої Палати за 2026 рік: палат стало 12 (додалася № 240/3843/24 — латинські
+літери в шапці), решта складу без змін; у розділі 5 — 29 постанов, усі прочитано за наведеним абзацом: зайва одна (№ 990/205/25 — справу названо
+не як практику), у двох суд посилання на стару справу відхилив або обмежив (№ 320/9322/20, 420/15712/26).
 """
 import argparse, csv, datetime as dt, json, os, re, subprocess, sys, zipfile
 import xml.etree.ElementTree as ET
@@ -40,16 +49,16 @@ import xml.etree.ElementTree as ET
 TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 import kliuch_spravy as ks  # noqa: E402
+import motyvy_vytiah as mv  # noqa: E402
+import perevirka_posylan as pp  # noqa: E402
 
-VERSIIA = '1.1'
+VERSIIA = '1.2'
 KAS, VP = '9921', '9951'
 NE_AKTY = {'1', '4', '5', '6', '7', '10'}      # вироки, накази, ухвали, окремі ухвали, додаткові рішення, окремі думки; решта кодів, зокрема нові, береться
 # справи, які ВС розглядає як суд першої інстанції (ВРП, ВККС, Президент, Верховна Рада): адмінсудам не підсудні
 PERSHA = re.compile(r'^(?:П/)?(?:990\d?|800)(?:[SЅ][CС]G[CС])?/', re.I)
 ZAPAS_DNIV = 120          # постанову оприлюднюють пізніше, ніж ухвалюють: на стільки днів раніше беремо дату ухвалення
 SPRAVA = re.compile(r'(?<![\d/])(?:[НнHh]/)?\d{1,4}(?:\.\d{3}\.\d{4}\.\d{6}|/\d{1,6}/\d{2})(?:-[а-яіїєґa-z]{1,2})?(?![\d/])')
-PALATA = re.compile(r"у\s+складі:?\s+(?:суддів\s+|колегії\s+суддів\s+)?.{0,12}?[СсCc]удов\w+\s+палат|у\s+складі\s+палати", re.I)
-OP = re.compile(r"у\s+складі:?\s+(?:колегії\s+)?(?:суддів\s+)?об.єднаної\s+палати", re.I)
 VIDSTUP = re.compile(r"\bвідступ(?:ити|ає|ила|ив|аючи)\b|\bвідступ\w*\s+від\s+(?:\w+\s+){0,3}виснов", re.I)
 # речення суду, а не переказ доводів, історії справи чи чужої постанови
 SUD = re.compile(r"[ув]важа\w+\s+за\s+(?:необхідне|потрібне|доцільне)[^.]{0,40}?відступ|(?:судова\s+палата|об.єднана\s+палата|велика\s+палата|верховний\s+суд|колегія\s+суддів)[^.;]{0,260}?відступа(?:є|ючи)"
@@ -125,10 +134,8 @@ def sklad(tekst, kod_sudu, forma='2'):
         return 'Велика Палата'
     if str(forma) != '2':                             # 3 — рішення; 13 — рішення у зразковій справі (код без назви, вперше 11.02.2026)
         return 'зразкова справа' if re.search(r'зразков\w+\s+справ', tekst, re.I) else 'перша інстанція'
-    shapka = re.sub(r'\s+', ' ', tekst)[:1500]
-    if OP.search(shapka):
-        return "об'єднана палата"
-    return 'палата' if PALATA.search(shapka) else 'колегія'
+    s = pp.sklad(tekst, kod_sudu)[0]                  # «колегія?» — понад п'ять прізвищ без ознак палати: це судді апеляційного суду в шапці
+    return s if s in ('палата', "об'єднана палата") else 'колегія'
 
 
 def vidstupy(rr, svoia):
@@ -177,12 +184,8 @@ def vysnovok(rr):
     return ''
 
 
-def analiz(dokumenty, chytaty, osnovni, zhadani, u_dokumentakh=None):
-    """dokumenty — рядки meta; chytaty(doc_id) → текст або None. Повертає (нові, відступи, доводи, лічильники, передані).
-
-    Відступи й доводи — щодо справ таблиці й документів; «немає в таблиці» — лише щодо таблиці."""
-    u_dok = u_dokumentakh or {}
-    usi = {k: '; '.join(x[k] for x in (osnovni, u_dok) if k in x) for k in {**osnovni, **u_dok}}
+def zibraty(dokumenty, chytaty):
+    """({(справа, дата, суд, форма): (рядок, текст)}, [doc_id без тексту]): скорочена й повна публікації одного акта — лишається повна."""
     hrupy, bez = {}, []
     for d in dokumenty:
         t = chytaty(d['doc_id'])
@@ -190,21 +193,39 @@ def analiz(dokumenty, chytaty, osnovni, zhadani, u_dokumentakh=None):
             bez.append(d['doc_id'])
             continue
         k = (ks.kliuch(d['cause_num']), d['adjudication_date'][:10], str(d['court_code']), str(d.get('judgment_code') or 2))
-        if k not in hrupy or len(t) > len(hrupy[k][1]):         # скорочена й повна публікації одного акта — лишається повна
+        if k not in hrupy or len(t) > len(hrupy[k][1]):
             hrupy[k] = (d, t)
+    return hrupy, bez
+
+
+def ukhvala(tekst):
+    return bool(re.match(r'\W*(?:\w\s)?У\s?Х\s?В\s?А\s?Л\s?А\b', tekst[:300]))      # відмова у відкритті зразкового провадження має власний код форми (15)
+
+
+def adresa(d):
+    return d.get('web_url') or f"https://reyestr.court.gov.ua/Review/{d['doc_id']}"
+
+
+def analiz(dokumenty, chytaty, osnovni, zhadani, u_dokumentakh=None):
+    """dokumenty — рядки meta; chytaty(doc_id) → текст або None. Повертає (нові, відступи, доводи, лічильники, передані).
+
+    Відступи й доводи — щодо справ таблиці й документів; «немає в таблиці» — лише щодо таблиці."""
+    u_dok = u_dokumentakh or {}
+    usi = {k: '; '.join(x[k] for x in (osnovni, u_dok) if k in x) for k in {**osnovni, **u_dok}}
+    hrupy, bez = zibraty(dokumenty, chytaty)
     novi, vidst, dovody, pered = [], [], [], {}
     lich = dict(dokumentiv=len(dokumenty), aktiv=len(hrupy), bez_tekstu=len(bez), palat=0, vp=0, zrazkovykh=0, persha=0, ukhval=0)
     for (k, data, sud, forma), (d, t) in sorted(hrupy.items(), key=lambda z: z[0][1], reverse=True):
         rr = riadky(t)
         for s, (kol, kudy, abz) in peredachi(rr, d['cause_num']).items():
             pered.setdefault(ks.kliuch(s), dict(sprava=s, koly=kol, kudy=kudy, tekst=abz, dzherelo=d['cause_num'], posylannia=d.get('web_url') or ''))
-        if re.match(r'\W*(?:\w\s)?У\s?Х\s?В\s?А\s?Л\s?А\b', t[:300]):        # відмова у відкритті зразкового провадження має власний код форми (15)
+        if ukhvala(t):
             lich['ukhval'] += 1
             continue
         skl = sklad(t, sud, forma)
         s_sud, s_dov = vidstupy(rr, d['cause_num'])
         spilne = dict(data=data, sprava=d['cause_num'], doc_id=d['doc_id'], sklad=skl, katehoriia=d.get('category_name') or d.get('justice_kind_name', ''),
-                      posylannia=d.get('web_url') or f"https://reyestr.court.gov.ua/Review/{d['doc_id']}")
+                      posylannia=adresa(d))
         lich['palat'] += skl in ('палата', "об'єднана палата")
         lich['vp'] += skl == 'Велика Палата'
         lich['zrazkovykh'] += skl == 'зразкова справа' and not PERSHA.match(d['cause_num'])
@@ -227,7 +248,101 @@ def analiz(dokumenty, chytaty, osnovni, zhadani, u_dokumentakh=None):
     return novi, odyn(vidst), odyn(dovody), lich, pered
 
 
-def zvit(novi, vidst, dovody, lich, vid, do, uvahy, tablytsia, osnovnykh, pered=(), dokumenty=()):
+def zaborony(shliakh):
+    """({ключ справи: [рядок аркуша «Не цитувати»]}, застереження). Рядок: справа, її дата, дата відступу, чим замінено, де."""
+    try:
+        zapysy = pp.ne_tsytuvaty(shliakh)
+    except SystemExit:
+        return {}, ['аркушів «Не цитувати …» зі стовпцем «Справа №» у таблиці немає: розділ 5 порожній, бо шукати не було чого']
+    out, bez = {}, []
+    for k, rr in zapysy.items():
+        for data, zam, de in rr:
+            if daty(zam):
+                out.setdefault(k, []).append(dict(data=data, vidstup=min(daty(zam)), zamina=zam, novi={ks.kliuch(s) for s in spravy(zam)} - {k}, de=de))
+            else:
+                bez.append(de)
+    return out, [f"{'; '.join(dict.fromkeys(bez))}: у стовпці «Чим замінено» немає дати, тому згадок після відступу не шукали"] if bez else []
+
+
+# дата, що стоїть просто перед номером: «від 16 липня 2026 року у справі № …»
+DATA_PERED = re.compile(r'(?:' + DATA.pattern + r')\s*(?:року|р\.)?,?\s*(?:(?:у|в|по)\s+)?(?:\w+\s+)?(?:справ\w+\s*)?№?\s*$', re.I)
+OTSINKA = re.compile(r'^\W*(?:\d+(?:\.\d+)*\.?\s*)?(?:(?:Отже|Водночас|Разом\s+з\s+тим|При\s+цьому|Крім\s+того|Також|Тому),?\s+)?(?:Колегія\s+суддів|Верховний\s+Суд|(?:Судова|Велика|Об.єднана)\s+палата|Суд\s+(?!(?:перш|апеляц|попередн|виходив)))', re.I)
+# доповнення до mv.STORONA і mv.PEREKAZ: минулий час і «суд апеляційної інстанції … керувався»
+STORONA = re.compile(r'(?:позивач|відповідач|скаржни|заявни|касатор|третя\s+особа)\w*\s+(?:(?:також|окремо|додатково)\s+)?(?:зазнач|вказ|посла|посила|наголо|наполяг|стверд|вваж|проси|поясн)'
+                     r'|^\W*(?:\d+(?:\.\d+)*\.?\s*)?Суд\w*\s+(?:перш|апеляц|попередн)\w+[^.]{0,200}?(?:керував|виходи|дійш|зазнач|посла|врахув|вважа|застосув)', re.I)
+# акт самого Верховного Суду — не переказ нижчої інстанції: «Постановою Верховного Суду від … скасовано», «Верховний Суд виходив з того»
+AKT_VS = re.compile(r'(?:Верховн\w+\s+Суд|палат)\w*[^.]{0,250}?виходи(?:в|ла)\b|^\W*(?:\d+(?:\.\d+)*\.?\s*)?(?:Водночас\s+)?(?:Рішенням|Постановою|Ухвалою)\s+(?:Верховн|Велик|(?:судової|об.єднаної)\s+палат)', re.I)
+VAHA = {'доводи': 0, 'відступ названо': 1, 'мотиви': 2}
+
+
+def ne_motyvy(r):
+    """Абзац переказує доводи сторін, рішення попередніх інстанцій чи історію справи, а не викладає мотиви суду."""
+    if OTSINKA.match(r):
+        return False
+    return bool(mv.STORONA.search(r[:220]) or STORONA.search(r[:220]) or mv.PEREKAZ.search(r) and not AKT_VS.search(r))
+
+
+def pislia_vidstupu(akty, zab):
+    """(знахідки, скільки актів згадують лише інше рішення тієї самої справи). Знахідка — акт, ухвалений після відступу, і рядок аркуша.
+
+    stan: «мотиви» — справу названо в мотивах, а новішу постанову — ніде або лише в доводах сторін; «доводи» — справу названо лише в
+    доводах сторін чи історії справи; «відступ названо» — новіша постанова є в мотивах (її номер або, поруч зі справою, дата)."""
+    out, inshi = {}, 0
+    for (svoia, data, sud, forma), (d, t) in akty.items():
+        rr = [(r, {ks.kliuch(s) for s in spravy(r)}) for r in riadky(t)]
+        usi = set().union(*(s for _, s in rr))
+        if not usi & zab.keys() or ukhvala(t):
+            continue
+        for k in sorted((usi & zab.keys()) - {svoia}):
+            zz = [z for z in zab[k] if z['vidstup'] < data]
+            if not zz:
+                continue
+            novi = set().union(*(z['novi'] for z in zz))
+            abz, nazvano, inshe = [], any(s & novi and not ne_motyvy(r) for r, s in rr), 0
+            for r, s in rr:
+                if k not in s:
+                    continue
+                zhadky, dd = [m for m in SPRAVA.finditer(r) if ks.kliuch(m[0]) == k], daty(r)
+                nazvano = nazvano or any(z['vidstup'] in dd for z in zz) and not ne_motyvy(r)
+                if all(z['data'] and z['data'] not in dd for z in zz) and all(DATA_PERED.search(r[:m.start()]) for m in zhadky):
+                    inshe += 1
+                else:
+                    abz.append((r, zhadky[0]))
+            if not abz:
+                inshi += bool(inshe)
+                continue
+            motyvy = [x for x in abz if not ne_motyvy(x[0])]
+            stan = 'доводи' if not motyvy else 'відступ названо' if nazvano else 'мотиви'
+            r, m = (motyvy or abz)[0]
+            vid = max(m.start() - 300, 0)
+            de = '; '.join(dict.fromkeys(f"{z['de']}, замінено: {z['zamina']}" for z in zz))
+            zap = dict(vid=f'після відступу: {stan}', stan=stan, data=data, sprava=d['cause_num'], doc_id=d['doc_id'], sklad=sklad(t, sud, forma), posylannia=adresa(d),
+                       katehoriia=d.get('category_name') or '', vid_spravy=m[0], de=de, tekst='…' * bool(vid) + r[vid:vid + 600])
+            bulo = out.get((d['doc_id'], de))                    # дві справи одного рядка аркуша — один запис, за вагомішою згадкою
+            if bulo:
+                holovnyi = zap if VAHA[stan] > VAHA[bulo['stan']] else bulo
+                zap = dict(holovnyi, vid_spravy=f"{bulo['vid_spravy']}; {m[0]}")
+            out[d['doc_id'], de] = zap
+    return sorted(out.values(), key=lambda r: r['data'], reverse=True), inshi
+
+
+def rozdil5(pislia, inshi):
+    za = {}
+    for r in pislia:
+        za.setdefault(r['de'], {}).setdefault(r['stan'], []).append(r)
+    skilky = lambda s: sum(r['stan'] == s for r in pislia)
+    o = ['', f"## 5. Ухвалено після відступу, а в мотивах — справа з аркушів «Не цитувати» без згадки про відступ: {skilky('мотиви')}", '']
+    if pislia or inshi:
+        o += [f"Не показано докладно (номери — у .tsv): справу названо лише в доводах сторін чи історії справи — {skilky('доводи')}; "
+              f"у мотивах є й новіша постанова — {skilky('відступ названо')}; названо інше рішення в тій самій справі — {inshi}.", '']
+    for de, st in sorted(za.items(), key=lambda x: -len(x[1].get('мотиви', []))):
+        if 'мотиви' in st:
+            o.append(f"- {de}. Без згадки про відступ: {len(st['мотиви'])}, з новішою постановою: {len(st.get('відступ названо', []))}")
+            o += [f"  - **№ {r['sprava']}** від {r['data']}, {r['sklad']}: названо № {r['vid_spravy']}. {r['posylannia']}\n    «{r['tekst']}»" for r in st['мотиви']]
+    return o
+
+
+def zvit(novi, vidst, dovody, lich, vid, do, uvahy, tablytsia, osnovnykh, pered=(), dokumenty=(), pislia=(), inshi=0):
     o = [f"# Звірка таблиці позицій з новою практикою ВС: оприлюднено {vid} – {do}", '',
          f"zvirka_kalendaria.py {VERSIIA}, {dt.date.today():%d.%m.%Y}. Таблиця: {os.path.basename(tablytsia)}, справ у стовпцях «Справа №»: {osnovnykh}. "
          + (f"Документи: {'; '.join(dokumenty)}. " if dokumenty else '') +
@@ -246,6 +361,7 @@ def zvit(novi, vidst, dovody, lich, vid, do, uvahy, tablytsia, osnovnykh, pered=
         o.append(f"- № {s} ({de}): {len(rr)}; найновіша — № {rr[0]['sprava']} від {rr[0]['data']}, {rr[0]['posylannia']}")
     o += ['', f"## 4. На розгляді палати чи Великої Палати (за згадками в постановах, рішення ще немає): {len(pered)}", '']
     o += [f"- **№ {r['sprava']}** — {r['kudy']}" + (f", передано {r['koly']}" if r['koly'] else '') + (f" ({r['de']})" if r.get('de') else '') + f"; згадано у справі № {r['dzherelo']}, {r['posylannia']}\n  «{r['tekst']}»" for r in pered]
+    o += rozdil5(pislia, inshi)
     o += ['', '## Межі перевірки', '', '- Нові позиції колегій суддів не показано; самі ухвали про передачу на розгляд палати не переглянуто, розділ 4 — лише за згадками.',
           *([f"- Не показано {lich['persha']} актів у справах, які ВС розглядає як суд першої інстанції (ВРП, ВККС, Президент, Верховна Рада) і в яких немає відступу."] if lich['persha'] else []), *[f'- {u}' for u in uvahy]]
     return '\n'.join(o) + '\n'
@@ -344,6 +460,9 @@ def main(argv=None):
             return f.read()
 
     novi, vidst, dovody, lich, pered = analiz(dok, chytaty, osnovni, zhadani, u_dok)
+    zab, zast = zaborony(x.tablytsia)
+    pislia, inshi = pislia_vidstupu(zibraty(dok, chytaty)[0], zab) if zab else ([], 0)
+    uvahy += zast
     na_rozghliadi = []
     if x.vkhid:
         if pered:
@@ -355,14 +474,14 @@ def main(argv=None):
         uvahy.append(f'наступний запуск — з --vid {nast.isoformat()}' + (' (за цей день дані ще неповні, можливі повтори)' if nepovnyi else ' (можливі повтори за цей день)'))
         if not dok:
             uvahy.insert(0, 'ЖОДНОЇ постанови за період: перевірити дати й доступність даних, а не вважати, що змін немає')
-    z = zvit(novi, vidst, dovody, lich, x.vid, x.do, uvahy, x.tablytsia, len(osnovni), na_rozghliadi, [os.path.basename(d) for d in x.dokumenty])
+    z = zvit(novi, vidst, dovody, lich, x.vid, x.do, uvahy, x.tablytsia, len(osnovni), na_rozghliadi, [os.path.basename(d) for d in x.dokumenty], pislia, inshi)
     with open(x.out + '.md', 'w', encoding='utf-8') as f:
         f.write(z)
     polia = ['vid', 'data', 'sprava', 'sklad', 'katehoriia', 'vid_spravy', 'de', 'posylannia', 'tekst', 'doc_id']
     with open(x.out + '.tsv', 'w', encoding='utf-8', newline='') as f:
         w = csv.DictWriter(f, fieldnames=polia, delimiter='\t', extrasaction='ignore')
         w.writeheader()
-        w.writerows(novi + vidst + dovody + [dict(vid='на розгляді', data=r['koly'], sprava=r['sprava'], sklad=r['kudy'], de=r['de'], vid_spravy=r['dzherelo'], posylannia=r['posylannia'], tekst=r['tekst']) for r in na_rozghliadi])
+        w.writerows(novi + vidst + dovody + pislia + [dict(vid='на розгляді', data=r['koly'], sprava=r['sprava'], sklad=r['kudy'], de=r['de'], vid_spravy=r['dzherelo'], posylannia=r['posylannia'], tekst=r['tekst']) for r in na_rozghliadi])
     print(z)
 
 
