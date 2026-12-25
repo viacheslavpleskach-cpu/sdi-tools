@@ -106,6 +106,16 @@ class TestRozbir(unittest.TestCase):
         r = perevirka('рішення у справах «Чужа проти Іспанії», від 9 грудня 1994 року, пункт 29, та «Олдман проти Іспанії», заява № 600/80, пункт 26, і «Дальша та інші проти Іспанії», пункти 421–424')
         self.assertEqual([(x['nazva'], x['daty'], x['punkty'], x['stan'], x['prymitka']) for x in r], [('Олдман проти Іспанії', [], [26], 'увага', 'дати немає')])
 
+    def test_nomery_skarh_u_vysnovku(self):
+        # № 438: вхідний номер скарги чи номер справи після назви — не заява до ЄСПЛ
+        for t in ('у справі «Олдман проти Іспанії» (рішення від 01.05.1987, заява № 600/80, § 23) Суд зазначив, що скарга (вх. № 12345/26 від 01.10.2026) обґрунтована',
+                  '«Олдман проти Іспанії», 01.05.1987, № 600/80, пункт 23; скарга, вх. № 12345/26'):
+            self.assertEqual([(x['zaiavy'], x['stan']) for x in perevirka(t)], [(['600/80'], 'збіг')], t)
+        for t in ('позиція у справі «Олдман проти Іспанії» і скарга (вх. № 12345/26)', '«Олдман проти Іспанії», справа № 757/26'):
+            self.assertEqual(perevirka(t), [], t)
+        self.assertIn('якщо це заява до ЄСПЛ', odne('заява № 12/25 про відвід')[1])
+        self.assertEqual(p.nomery_punktiv('п. 14 ч. 2 ст. 3'), [])
+
     def test_nazva(self):
         for u, d, o in (('зубач', 'CASE OF ZUBAC v. CROATIA', True), ('шекс', 'CASE OF ŠEKS v. CROATIA', True), ('чужак', 'CASE OF OLDMAN v. SPAIN', False),
                         ('олдман', 'AFFAIRE OLDMAN c. ESPAGNE', True), ('центр соціальних і політичних технологій', 'CASE OF PUBLIC RELATIONS v. UKRAINE', True)):

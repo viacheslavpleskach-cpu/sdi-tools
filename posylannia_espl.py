@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""posylannia_espl.py — чи правильні реквізити рішень ЄСПЛ у готовому документі: дата, номер заяви, пункти, остаточність. Версія 1.0 (26.12.2026).
+"""posylannia_espl.py — чи правильні реквізити рішень ЄСПЛ у готовому документі: дата, номер заяви, пункти, остаточність. Версія 1.0.1 (26.12.2026).
 
 Автор: В'ячеслав Плескач. Реєстр пропозицій, № 434. Перевіряє за HUDOC кожне посилання на рішення чи ухвалу ЄСПЛ. Документа не змінює.
 Для рішень ЄДРСР — perevirka_posylan.py.
@@ -31,7 +31,7 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 from perevirka_posylan import MISIATSI, R, W, daty, ua  # noqa: E402
 
-VERSIIA = '1.0'
+VERSIIA = '1.0.1'
 _s = importlib.util.spec_from_file_location('hudoc', os.path.join(TUT, 'skills', 'praktyka-espl', 'scripts', 'hudoc.py'))
 H = importlib.util.module_from_spec(_s)
 _s.loader.exec_module(H)
@@ -44,8 +44,8 @@ KINETS = re.compile(r'(?<!\sv)(?<!\svs)(?<!\sр)(?<!\sп)(?<!\sст)(?<![\s.][А
 _MIS = '|'.join(MISIATSI)
 _N = rf'\d+(?![\d/])(?!\.\d)(?!\s+(?:{_MIS}))(?:\s*[–—-]\s*\d+(?![\d/]))?'
 PUNKTY = re.compile(rf'(?:\bпункт(?:ами|ах|ів|ом|и|а|у|і)?|\bпп?\.|§§?)\s*({_N}(?:\s*(?:,|і|й|та)\s*(?:пункт\w*\s+|§§?\s*)?{_N})*+)'
-                    r'(?!\s+(?:частин|стат|ст\.|резолютив|розділ|Порядк|Положен|Протокол|Закон|Конвенц|постанов|Правил|Регламент))', re.I)
-PISLIA_NAZVY = re.compile(r'(?:\s*\([^()«»]*\))?[^«»;\n]{0,60}?(№\s*№?\s*\d{1,5}/\d{2}(?![\d/]))')      # «… проти України» (2021, № 66885/10)
+                    r'(?!\s+(?:частин|ч\.|стат|ст\.|резолютив|розділ|Порядк|Положен|Протокол|Закон|Конвенц|постанов|Правил|Регламент))', re.I)
+PISLIA_NAZVY = re.compile(r'(?:\s*\([^()«»№]*\))?[^«»;\n№]{0,60}?(?<!вх\. )(?<!вих\. )(?<!справа )(?<!справі )(?<!справи )(№\s*№?\s*\d{1,5}/\d{2}(?![\d/]))')      # «… проти України» (2021, № 66885/10)
 INSHI = re.compile(r'\bінш|\bта ін\.', re.I)
 NE_OST = re.compile(r'не\s+(?:є\s+)?(?:\w+\s+)?остаточн|не\s+набул\w*\s+(?:статусу\s+)?остаточн|ще\s+ні\b', re.I)
 UKHVALY = {'HEDEC', 'HFDEC'}
@@ -256,7 +256,7 @@ def posylannia(blok):
         mitky = [(a, b, i) for a, b, i in pos]
         zaiavy = [m.span() for m in ZAIAVA.finditer(t)]
         for n in NAZVA.finditer(t):                          # номер без слова «заява» одразу після назви справи
-            m = PISLIA_NAZVY.match(t, n.end())
+            m = PISLIA_NAZVY.match(t, n.end())               # лише перший «№» після назви: далі — вхідні номери скарг, справи тощо
             if m and not any(x < m.end(1) and m.start(1) < y for x, y in zaiavy):
                 zaiavy.append(m.span(1))
         for zp, zk in sorted(zaiavy):
@@ -408,7 +408,7 @@ def zvirka(x, sohodni=None):
             aa = {a['itemid']: a for z in x['zaiavy'] for a in akty_zaiavy(z)}
             aa = sorted(aa.values(), key=lambda a: a.get('kpdate') or '')
             if not aa:
-                ne.append(f"рішень чи ухвал за заявою № {', '.join(x['zaiavy'])} у HUDOC не знайдено: перевірити номер і назву, до того не цитувати")
+                ne.append(f"рішень чи ухвал за заявою № {', '.join(x['zaiavy'])} у HUDOC не знайдено: " + ('перевірити номер і назву, до того не цитувати' if x['nazva'] else 'якщо це заява до ЄСПЛ, а не до суду чи органу в Україні, — перевірити номер'))
                 return hotovo()
             zd = [a for a in aa if (a.get('kpdate') or '')[:10] in x['daty']]
             if len(zd) == 1 or len(aa) == 1:
