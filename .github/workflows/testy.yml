@@ -23,6 +23,7 @@ on:
       - 'judex_audyt.py'
       - 'judex_audyt_instruktsiia.md'
       - 'kartka.py'
+      - 'kasatsiia_ukhvaly.py'
       - 'kesh_perevirka.py'
       - 'kliuch_spravy.py'
       - 'linebreak_nbsp.py'
