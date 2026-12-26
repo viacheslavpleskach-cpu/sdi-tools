@@ -52,6 +52,40 @@ class TestVrRanishe(unittest.TestCase):
         self.assertNotIn("vrr", p["dg1"])
 
 
+class TestNemaieZapysiv(unittest.TestCase):
+    """Файла записів немає — зупинка, а не «нових записів 0» (до 26.12.2026 записи дайджесту губилися мовчки)."""
+
+    def test_ua_dodatky(self):
+        with tempfile.TemporaryDirectory() as t:
+            with self.assertRaises(SystemExit) as e:
+                UD.cmd_dajdzhest(types.SimpleNamespace(zapysy=os.path.join(t, "nemaie.json"), hub=t))
+            self.assertIn("файла немає", str(e.exception.code))
+            self.assertFalse(os.path.exists(os.path.join(t, "vpvs")))
+
+    def zbir(self, t, zapysy):
+        """main() із zbir: шлях, який дійшов до cmd_zbir, або код зупинки."""
+        otrymano, bulo, tut, argv = [], S.cmd_zbir, os.getcwd(), sys.argv
+        S.cmd_zbir = lambda a: otrymano.append(a)
+        sys.argv = ["ua_sait.py", "zbir", "--hub", "hub", "--vpvs-repo", "repo", "--zapysy", zapysy]
+        os.chdir(t)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                S.main()
+        except SystemExit as e:
+            return e.code
+        finally:
+            os.chdir(tut); S.cmd_zbir, sys.argv = bulo, argv
+        return otrymano[0]
+
+    def test_ua_sait(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = os.path.realpath(t)
+            self.assertEqual(self.zbir(t, "nemaie.json"), 2)
+            open(os.path.join(t, "z.json"), "w").close()
+            a = self.zbir(t, "z.json")
+            self.assertEqual([a.zapysy, a.vpvs_repo], [os.path.join(t, "z.json"), os.path.join(t, "repo")])
+
+
 class TestAvtorOkremoiDumky(unittest.TestCase):
     """PROMT.md, розд. 3: автора окремої думки в rez не називати — С5 зупиняє коміт на будь-якому «Прізвище І. Б.»."""
 

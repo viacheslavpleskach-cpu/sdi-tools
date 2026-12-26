@@ -806,6 +806,8 @@ def iso_d(s):
 
 
 def cmd_dajdzhest(a):
+    if not os.path.isfile(a.zapysy):          # з 26.12.2026: раніше — «нових записів 0» і код 0
+        sys.exit(f"zapysy.json: файла немає — {a.zapysy}")
     zap = load(a.zapysy, [])
     if not isinstance(zap, list):
         sys.exit("zapysy.json: очікується список записів")

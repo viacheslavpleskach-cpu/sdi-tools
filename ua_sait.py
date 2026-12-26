@@ -176,7 +176,7 @@ def cmd_zbir(a):
             raise SystemExit(f"ПОМИЛКА підкроку «{nazva}» (код {kod}): {ostannii(v, 6)}")
         return v
 
-    if a.zapysy and os.path.exists(a.zapysy):
+    if a.zapysy:
         krok("а дайджест", [os.path.join(HERE, "ua_dodatky.py"), "dajdzhest", "--zapysy", a.zapysy, "--hub", a.hub])
     krok("б ua_dysc", dysc)
     stan["dodatky_pislia_dysc"] = open(os.path.join(H, "dodatky.json"), encoding="utf-8").read()
@@ -672,6 +672,12 @@ def main():
     if getattr(a, "test_bez_publikatsii", False) and (a.commit or a.push):
         ap.error("--test-bez-publikatsii несумісний із --commit і --push")
     a.hub, a.robota = os.path.abspath(a.hub), os.path.abspath(a.robota)
+    # підкроки виконуються з теки robota, тож відносні шляхи — від теки запуску (з 26.12.2026)
+    for k in ("vpvs_repo", "vpvs_teksty", "zapysy"):
+        if getattr(a, k, ""):
+            setattr(a, k, os.path.abspath(getattr(a, k)))
+    if getattr(a, "zapysy", "") and not os.path.isfile(a.zapysy):
+        ap.error(f"--zapysy: файла немає — {a.zapysy}")
     {"zbir": cmd_zbir, "zavershennia": cmd_zavershennia}[a.cmd](a)
 
 
