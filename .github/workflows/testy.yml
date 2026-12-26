@@ -87,6 +87,7 @@ on:
       - 'vpvs_docx_zvirka.py'
       - 'vrp_lint.py'
       - 'vrp_vidkryti_dani.py'
+      - 'vyprobuvannia_naoslip.py'
       - 'vysnovok_lint.py'
       - 'zaholovky_akta.py'
       - 'zvedennia_koas.py'
