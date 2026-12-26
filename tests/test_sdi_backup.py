@@ -215,6 +215,57 @@ class TestZnimok(Seredovyshche):
         self.assertEqual(param["cron_expression"], "13 21 * * *")
         self.assertEqual(param["prompt"], "Перевір усе.")
 
+    def zavdannia(self, *zav):
+        zapysaty(self.st / "zavdannia.json", json.dumps([{"enabled": True, "updated_at": "2026-12-20", "derived_state": {"prompt": "П"}, **x} for x in zav], ensure_ascii=False))
+        self.zibraty()
+
+    def vidnovyty(self, nazva, *dod):
+        o, e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+            kod = sb.main(["zavdannia", nazva, "--znimok", str(self.znimok), *dod])
+        return kod, o.getvalue(), e.getvalue()
+
+    def test_zavdannia_arkhivne(self):
+        """Зовнішній аудит 26.12.2026, № 8: вимкнене чи прострочене завдання друкувалося як чинне."""
+        self.zavdannia({"id": "trig_a", "name": "Вимкнене", "enabled": False, "run_once_at": "2099-01-01T08:00:00Z"},
+                       {"id": "trig_b", "name": "Прострочене", "run_once_at": "2020-01-01T08:00:00Z"},
+                       {"id": "trig_c", "name": "Чинне", "run_once_at": "2099-01-01T08:00:00Z"})
+        for n, slovo in (("Вимкнене", "вимкнено"), ("Прострочене", "минув")):
+            kod, o, e = self.vidnovyty(n)
+            self.assertEqual((kod, o), (1, ""), n)
+            self.assertIn("АРХІВНЕ", e)
+            self.assertIn(slovo, e)
+            kod, o, e = self.vidnovyty(n, "--arkhivne")
+            self.assertEqual(json.loads(o)["name"], n)
+            self.assertIn("АРХІВНЕ", e)
+        kod, o, e = self.vidnovyty("Чинне")
+        self.assertEqual((kod, json.loads(o)["name"]), (0, "Чинне"))
+        self.assertNotIn("АРХІВНЕ", e)
+
+    def test_zavdannia_kompiuter_i_chat(self):
+        self.zavdannia({"id": "trig_a", "name": "З комп'ютером", "cron_expression": "1 1 * * *", "bound_device": {"id": "u", "display_name": "WIN-1"},
+                        "persist_session": True, "persistent_session_id": "session_1"},
+                       {"id": "trig_b", "name": "З текою", "cron_expression": "1 1 * * *", "derived_state": {"prompt": "П", "folders": ["C:\\Т"]}},
+                       {"id": "trig_c", "name": "Просте", "cron_expression": "1 1 * * *"})
+        _, o, e = self.vidnovyty("З комп'ютером")
+        self.assertNotIn("requires_local_device", json.loads(o))
+        self.assertIn("WIN-1", e)
+        self.assertIn("session_1", e)
+        self.assertTrue(json.loads(self.vidnovyty("З текою")[1])["requires_local_device"])
+        self.assertNotIn("комп'ютер", self.vidnovyty("Просте")[2])
+
+    def test_znyklo_bez_khybnykh(self):
+        """№ 468: скіл Anthropic, перестворене й перейменоване завдання — не втрати; справді видалене — втрата."""
+        x = {"cron_expression": "1 1 * * *"}
+        self.zavdannia({"id": "trig_000001", "name": "Копія", **x}, {"id": "trig_000002", "name": "Стара назва", **x}, {"id": "trig_000003", "name": "Видалене", **x})
+        for f in ("SKILL.md", "references/a.md"):
+            zapysaty(self.znimok / "skily" / "korystuvacha" / "google-workspace" / f, "anthropic\n")
+        self.zavdannia({"id": "trig_000009", "name": "Копія", **x}, {"id": "trig_000002", "name": "Нова назва", **x})
+        t = (self.znimok / "ZMINY.md").read_text(encoding="utf-8")
+        self.assertIn("## Зникло: 1\n- **zavdannia** (1): `zavdannia/prompty/Видалене__000003.md`", t)
+        self.assertIn("## Не втрати: 4", t)
+        self.assertEqual(json.loads((self.znimok / "MANIFEST.json").read_text(encoding="utf-8"))["zminy"]["vydaleno"], 1)
+
     def test_rozibraty(self):
         dump = pathlib.Path(self.tmp.name) / "dump.txt"
         zapysaty(dump, "=== /projects/u1/a.md ===\n[updated: 2026] [size: 1]\n---\nname: a\n---\n- рядок\n\n=== trig_9 ===\nПромт\nдругий рядок\n")

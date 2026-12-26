@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Перебудова індексу історії «Стан розгляду справ» для stan_poshuk.py (додавання нових місячних файлів).
 
+Версія 1.4 (26.12.2026; зовнішній аудит, № 13): perevir --case приймає «№ …», «справа № …»; кілька номерів чи жодного — зупинка
+(раніше — інший ключ і порожня історія).
 Версія 1.3 (02.12.2026): --months приймає й тижневі файли приросту (stan_zminy_<день>_<день>.tsv.xz з stan_backfill.py
 tyzhden): проміжні файли названо за повною назвою, а не за місяцем (раніше другий файл того самого місяця пропускався);
 build пише stan_indeks_meta.json (період індексу, вхідні файли, тека «хвоста») — його читає stan_poshuk.py 1.8.
@@ -64,6 +66,16 @@ def con_for(work, db=None):
 def key(case):  # те саме, що в stan_poshuk.py
     s = re.sub(r'\s+', '', (case or '')).lower()
     return re.sub(r'-[^/0-9-]{1,4}$', '', s)
+
+
+def kliuch_zapytu(zapyt):
+    """1.4: ключ однієї справи із запиту користувача; розбір номера — спільний (kliuch_spravy.nomery_zapytu)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import kliuch_spravy as ks
+    nomery, _ = ks.nomery_zapytu(zapyt)
+    if len(nomery) != 1 or not re.search(r'\d', nomery[0]):
+        sys.exit(f'--case «{zapyt}»: потрібен номер однієї справи' + (f' (названо {len(nomery)})' if len(nomery) > 1 else ''))
+    return key(nomery[0])
 
 
 def shard(k):
@@ -188,7 +200,7 @@ def cmd_build(a):
                         "where change<>'знімок'").fetchall()[0]
     meta = {'vid': lo, 'do': hi, 'misiats_do': mdo, 'intervaly_do': ido, 'zibrano': time.strftime('%Y-%m-%d %H:%M'),
             'stari_shardy': len(old), 'novi_faily': [os.path.basename(f) for f in months], 'khvist_folder': a.khvist_folder,
-            'skrypt': 'stan_indeks.py 1.3'}
+            'skrypt': 'stan_indeks.py 1.4'}
     json.dump(meta, open(os.path.join(a.out, 'stan_indeks_meta.json'), 'w'), ensure_ascii=False, indent=1)
     say('meta', json.dumps(meta, ensure_ascii=False))
     shutil.rmtree(os.path.join(a.work, 'tmp_duck'), ignore_errors=True)
@@ -220,7 +232,7 @@ def cmd_perevir(a):
     rng = c.execute(f"select min(snapshot_date), max(snapshot_date) from read_parquet({new}) where change<>'знімок'").fetchall()[0]
     print(f'записів не у своєму шарді: {bad}; повторів row_hash: {dup}; snapshot_date ретроархіву: {rng[0]} … {rng[1]}')
     if a.case:
-        k = key(a.case); f = os.path.join(a.dir, f'stan_istoriia_{shard(k):02d}.parquet')
+        k = kliuch_zapytu(a.case); f = os.path.join(a.dir, f'stan_istoriia_{shard(k):02d}.parquet')
         print(c.execute(f"""select snapshot_date, change, court_name, stage_date, stage_name, cause_result from '{f}'
                           where k=? order by snapshot_date, stage_date""", [k]).fetchdf().to_string(index=False, max_colwidth=40))
 

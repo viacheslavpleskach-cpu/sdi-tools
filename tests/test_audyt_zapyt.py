@@ -28,6 +28,8 @@ def dzherela(manifest, holova=lambda v, o, k: ("abcdef0", ""), sdi=SDI, edr=EDR)
 class TestZapyt(unittest.TestCase):
     def setUp(self):
         self.cfg = json.loads(Z.KONFIG.read_text(encoding="utf-8"))
+        for x in self.cfg["zhurnaly"]:                                 # межі — під вигадані журнали вище: у конфігу вони зростають з кожним аудитом
+            x["pislia_versii"] = {"sdi-tools": "1.100.0", "edrsr-tool": "6.13.0"}[x["nazva"]]
         self.shablon = Z.SHABLON.read_text(encoding="utf-8")
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)

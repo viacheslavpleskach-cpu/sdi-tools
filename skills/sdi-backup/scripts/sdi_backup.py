@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.2.0 (26.12.2026): `zibraty --pryznachennia "…"` — для чого зроблено позаплановий знімок
+Автор: В'ячеслав Плескач. Версія 1.3.0 (26.12.2026; реєстр пропозицій, № 468, 473): `zavdannia` — вимкнене чи прострочене завдання названо
+архівним, параметри друкуються лише з --arkhivne; окремо — прив'язка до комп'ютера й до чату. ZMINY.md — скіли Anthropic, перестворені
+(та сама назва) й перейменовані завдання не в «Зникло», а в «Не втрати».
+Версія 1.2.0 (26.12.2026): `zibraty --pryznachennia "…"` — для чого зроблено позаплановий знімок
 (напр. зовнішній аудит); рядок у README_ВІДНОВЛЕННЯ.md і MANIFEST.json, наступний знімок без параметра його прибирає.
 1.1.1 (22.12.2026): документи проєкту з крапками в назві (у /mnt/project «14-19.12.2026.md» →
 «14-19_12_2026.md») знаходяться в `zibraty` і `perevirka`; скіл Anthropic «google-workspace» і будь-який скіл, дослівно
@@ -32,7 +35,7 @@ README_ВІДНОВЛЕННЯ.md, MANIFEST.json, SHA256SUMS.txt і ZMINY.md (щ�
   perevirka --znimok DIR    живий стан (проміжна тека + маніфест GitHub) проти знімка: що зникло чи змінилося
   porivniaty A B            різниця двох знімків (теки чи zip)
   skil NAME --znimok DIR    ZIP скіла зі знімка, готовий до Customize → Skills → Upload a skill
-  zavdannia ID --znimok DIR параметри create_trigger для відновлення завдання
+  zavdannia ID --znimok DIR параметри create_trigger для відновлення завдання (вимкнене чи прострочене — лише з --arkhivne)
 
 Коди виходу: 0 — гаразд; 1 — є втрати чи помилки (perevirka, zibraty); 2 — помилка запуску.
 """
@@ -50,7 +53,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSIIA = "1.2.0"
+VERSIIA = "1.3.0"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -618,7 +621,6 @@ def zibraty_zavdannia(znimok, staging, nedostupno):
         shutil.rmtree(md)
     for z in rez:
         ds = z["derived_state"]
-        slug = re.sub(r"[^\w-]+", "_", z.get("name") or z["id"]).strip("_")[:60]
         rozklad = z.get("cron_expression") or (("один раз " + z["run_once_at"]) if z.get("run_once_at") else "без розкладу")
         holova = [f"# {z.get('name')}", "",
                   f"- id: `{z['id']}`", f"- розклад: `{rozklad}`", f"- увімкнено: {z.get('enabled')}",
@@ -628,7 +630,7 @@ def zibraty_zavdannia(znimok, staging, nedostupno):
                   f"- прив'язка до комп'ютера: {(z.get('bound_device') or {}).get('display_name') or '—'}; теки: {', '.join(ds.get('folders') or []) or '—'}",
                   f"- постійна сесія: {z.get('persist_session')} ({z.get('persistent_session_id') or '—'})",
                   f"- створено: {z.get('created_at')}; змінено: {z.get('updated_at')}", "", "## Промт", "", ds.get("prompt") or "(промту немає)"]
-        pysaty(md / f"{slug}__{z['id'][-6:]}.md", "\n".join(holova))
+        pysaty(md / nazva_promtu(z), "\n".join(holova))
 
 
 def zibraty_infrastrukturu(znimok, staging, nedostupno):
@@ -666,6 +668,28 @@ def zibraty_infrastrukturu(znimok, staging, nedostupno):
     pysaty(teka / "dysk_zghadky.md", "\n".join(riadky))
     if (staging / "nedostupno.txt").exists():
         nedostupno.extend(l.strip() for l in (staging / "nedostupno.txt").read_text(encoding="utf-8").splitlines() if l.strip())
+
+
+def nazva_promtu(z):
+    return re.sub(r"[^\w-]+", "_", z.get("name") or z["id"]).strip("_")[:60] + f"__{z['id'][-6:]}.md"
+
+
+def ne_vtraty(vydaleno, anthropic, stari_zav, novi_zav):
+    """Файли, що зникли зі знімка, але не є втратою (№ 468): {файл: пояснення}. anthropic — теки скілів Anthropic у попередньому знімку."""
+    rez = {}
+    novi_id, novi_nazvy = {z["id"] for z in novi_zav}, {z.get("name") for z in novi_zav if z["id"] not in {x["id"] for x in stari_zav}}
+    prompty = {"zavdannia/prompty/" + nazva_promtu(z): z for z in stari_zav}
+    for f in vydaleno:
+        ch = f.split("/")
+        if ch[:2] == ["skily", "korystuvacha"] and len(ch) > 2 and ch[2] in anthropic:
+            rez[f] = "скіл Anthropic"
+        elif f in prompty:
+            z = prompty[f]
+            if z["id"] in novi_id:
+                rez[f] = "завдання перейменовано"
+            elif z.get("name") in novi_nazvy:
+                rez[f] = "завдання перестворено з тією самою назвою"
+    return rez
 
 
 def zminy(stari, novi):
@@ -708,6 +732,9 @@ def cmd_zibraty(a):
         pomylka(f"немає проміжної теки {staging}")
     znimok.mkdir(parents=True, exist_ok=True)
     stari = fail_index_znimka(znimok)
+    kor = znimok / "skily" / "korystuvacha"
+    anthropic = {p.name for p in kor.iterdir() if p.is_dir() and ye_anthropic(p)} if kor.exists() else set()
+    stari_zav = chytaty_json(znimok / "zavdannia" / "zavdannia.json", [])
     nedostupno = []
     zibraty_proekt(znimok, staging, a.dokumenty, nedostupno)
     zibraty_pamiat(znimok, staging, nedostupno)
@@ -759,7 +786,9 @@ def cmd_zibraty(a):
         stari.pop(s, None)
         novi.pop(s, None)
     dodano, vydaleno, zmineno = zminy(stari, novi)
-    manifest["zminy"] = {"dodano": len(dodano), "vydaleno": len(vydaleno), "zmineno": len(zmineno)}
+    ne_vtr = ne_vtraty(vydaleno, anthropic, stari_zav, chytaty_json(znimok / "zavdannia" / "zavdannia.json", []))
+    vydaleno = [f for f in vydaleno if f not in ne_vtr]
+    manifest["zminy"] = {"dodano": len(dodano), "vydaleno": len(vydaleno), "ne_vtraty": len(ne_vtr), "zmineno": len(zmineno)}
     riadky = [f"# Зміни знімка {manifest['data']} порівняно з попереднім", ""]
     if not stari:
         riadky.append("Перший знімок.")
@@ -769,6 +798,8 @@ def cmd_zibraty(a):
             for rozdil, fails in sorted(zhrupuvaty(spysok).items()):
                 riadky.append(f"- **{rozdil}** ({len(fails)}): " + ", ".join(f"`{f}`" for f in fails[:25]) + (" …" if len(fails) > 25 else ""))
             riadky.append("")
+        if ne_vtr:
+            riadky += [f"## Не втрати: {len(ne_vtr)}"] + [f"- `{f}` — {p}" for f, p in ne_vtr.items()] + [""]
     if nedostupno:
         riadky += ["## Неповно", ""] + [f"- {n}" for n in nedostupno]
     pysaty(znimok / "ZMINY.md", "\n".join(riadky))
@@ -1062,6 +1093,22 @@ def cmd_skil(a):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def arkhivne(z, zaraz=None):
+    """Чому завдання зі знімка не можна просто створити знову; '' — чинне."""
+    prychyny = []
+    if z.get("enabled") is False:
+        prychyny.append("вимкнено" + (f" ({z['ended_reason']})" if z.get("ended_reason") else ""))
+    if z.get("run_once_at"):
+        try:
+            t = datetime.datetime.fromisoformat(z["run_once_at"].replace("Z", "+00:00"))
+            t = t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+            if t < (zaraz or datetime.datetime.now(datetime.timezone.utc)):
+                prychyny.append(f"час разового запуску минув ({z['run_once_at']})")
+        except ValueError:
+            prychyny.append(f"час разового запуску не розібрано ({z['run_once_at']})")
+    return "; ".join(prychyny)
+
+
 def cmd_zavdannia(a):
     znimok, tmp = zavantazhyty_znimok(a.znimok)
     try:
@@ -1070,6 +1117,12 @@ def cmd_zavdannia(a):
         if z is None:
             pomylka(f"завдання {a.id} у знімку немає; є: " + "; ".join(f"{x['id']} «{x.get('name')}»" for x in vsi))
         ds = z["derived_state"]
+        prychyna = arkhivne(z)
+        if prychyna:
+            print(f"⚠ АРХІВНЕ завдання «{z.get('name')}» ({z['id']}): {prychyna}. Перевірити, чи його не замінено іншим.", file=sys.stderr)
+            if not a.arkhivne:
+                print("Параметрів не надруковано; якщо відновити все ж треба — повторити з --arkhivne.", file=sys.stderr)
+                return 1
         param = {"name": z.get("name"), "prompt": ds.get("prompt"), "initiation": "human_request"}
         if z.get("cron_expression"):
             param["cron_expression"] = z["cron_expression"]
@@ -1085,6 +1138,12 @@ def cmd_zavdannia(a):
               ", ".join(c["name"] for c in z.get("mcp_connections") or []) or "—",
               "; репозиторії, у які завдання пише, підключити через add_repo в чаті ДО створення (завдання успадковує їх).",
               file=sys.stderr)
+        if (z.get("bound_device") or z.get("bound_device_uuid")) and not ds.get("folders"):
+            print(f"⚠ Було прив'язане до комп'ютера {(z.get('bound_device') or {}).get('display_name') or '(назви немає)'} без тек: якщо запускам потрібен "
+                  "комп'ютер (Chrome, файли) — додати requires_local_device до створення.", file=sys.stderr)
+        if z.get("persist_session"):
+            print(f"⚠ Приходило в чат {z.get('persistent_session_id') or '(чату вже немає)'}: create_trigger створить окремий чат; щоб приходило в той самий — "
+                  "створити з нього нагадуванням (send_later).", file=sys.stderr)
         return 0
     finally:
         if tmp:
@@ -1152,6 +1211,7 @@ def main(argv=None):
     x = sp.add_parser("zavdannia")
     x.add_argument("id")
     x.add_argument("--znimok", required=True)
+    x.add_argument("--arkhivne", action="store_true", help="надрукувати параметри вимкненого чи простроченого завдання")
     a = p.parse_args(argv)
     if a.cmd == "opys":
         print(OPYS)

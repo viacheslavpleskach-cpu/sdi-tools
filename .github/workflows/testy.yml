@@ -60,6 +60,7 @@ on:
       - 'skily_audyt_zapyt.json'
       - 'smysl_poshuk.py'
       - 'spisok_poshuk.py'
+      - 'stan_indeks.py'
       - 'stan_poshuk.py'
       - 'stan_zvirka.py'
       - 'statystyka_sud.py'

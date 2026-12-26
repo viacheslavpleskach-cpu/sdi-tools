@@ -5,7 +5,7 @@ description: "Резервна копія проєкту СДІ і віднов�
 
 # Резервна копія проєкту «СДІ» (sdi-backup)
 
-Версія плагіна sdi-tools: 1.124.0 (26.12.2026).
+Версія плагіна sdi-tools: 1.125.0 (26.12.2026).
 
 Автор: В'ячеслав Плескач. Скрипти — `scripts/sdi_backup.py` (знімок, маніфест GitHub, bundle, перевірка, відновлення скіла й завдання), `scripts/nas_dzerkalo.py` (дзеркало на NAS), `scripts/nas_zvit.py` (щоденний звіт NAS у sdi-backup) і `scripts/dzerkalo_tsykl.sh` (їхній щоденний цикл у контейнері NAS), лише стандартна бібліотека Python, git і gh. Теку скіла названо в рядку «Base directory for this skill» — підставляй її замість `<тека скіла>`. Запуск — з `/home/claude`, через `python3 -I`, окремими командами. Формат проміжної теки — `python3 -I <тека скіла>/scripts/sdi_backup.py opys`.
 
@@ -62,7 +62,7 @@ python3 -I $B perevirka --znimok /home/claude/sdi-backup --staging $S --dokument
 cd /home/claude/sdi-backup && git add -A && git commit -q -m "Знімок РРРР-ММ-ДД: <рядок з ZMINY.md>" && git push origin main
 python3 -I $B zip --znimok /home/claude/sdi-backup --out /home/claude/SDI_znimok_РРРР-ММ-ДД.zip
 ```
-Перевірка перед комітом: `git diff --cached --stat` — лише теки знімка (`proekt pamiat skily zavdannia github konektory infrastruktura`) і службові файли; `git diff --cached --diff-filter=D --name-only` — видалення лише там, де щось справді зникло (назвати у звіті). Якщо «Зникло» в ZMINY.md більше 10 файлів — не комітити, а з'ясувати (найімовірніше, неповна проміжна тека).
+Перевірка перед комітом: `git diff --cached --stat` — лише теки знімка (`proekt pamiat skily zavdannia github konektory infrastruktura`) і службові файли; `git diff --cached --diff-filter=D --name-only` — видалення лише там, де щось справді зникло (назвати у звіті). Якщо «Зникло» в ZMINY.md більше 10 файлів — не комітити, а з'ясувати (найімовірніше, неповна проміжна тека). Скіли Anthropic, перестворені з тією самою назвою і перейменовані завдання до «Зникло» не входять — вони в розділі «Не втрати» (`sdi_backup.py` 1.3.0+); `git diff` їх усе одно показує.
 Push відхилено, бо гілка зрушила (NAS щодня комітить `nas/`), — `git pull --rebase origin main` (для неглибокого клону спершу `git fetch --unshallow`) і один повтор; без force-push.
 Zip — у теку Диска «СДІ — резервні копії» (`create_file`, `disableConversionToGoogleType: true`, файл-посилання `sha256:<хеш>:<шлях>`); лишити 8 найновіших `SDI_znimok_*.zip`, старші — `trash_file` (лише ті, що створив конектор).
 
@@ -87,7 +87,7 @@ python3 -I $B perevirka --znimok /home/claude/sdi-backup --staging $S --dokument
 ## Відновлення
 Порядок і команди — `shablon_vidnovlennia.md`, розд. 2–3. Коротко:
 - скіл: `python3 -I $B skil <назва> --znimok /home/claude/sdi-backup --out /home/claude/<назва>.zip` → надіслати файл, власник завантажує (Customize → Skills → Upload a skill);
-- завдання: `python3 -I $B zavdannia <id або назва> --znimok /home/claude/sdi-backup` → параметри `create_trigger` (спершу `add_repo` потрібних репозиторіїв; після — оновити реєстр завдань);
+- завдання: `python3 -I $B zavdannia <id або назва> --znimok /home/claude/sdi-backup` → параметри `create_trigger`; для вимкненого чи простроченого завдання — код 1 і рядок «АРХІВНЕ» без параметрів (друкувати їх — `--arkhivne`, лише якщо власник просить відновити саме його); примітки про прив'язку до комп'ютера й до чату врахувати до створення (спершу `add_repo` потрібних репозиторіїв; після — оновити реєстр завдань);
 - документ проєкту: `project_write` з `local_path` файлу знімка;
 - пам'ять: `memory_write` (if_version `new`) лише для файлів, яких немає;
 - репозиторій: дзеркало NAS `/Volume1/backup/github/` або, якщо в ньому вже повторено руйнівну зміну, bundle з `_bundli/РРРР-ММ/` (спершу `git bundle verify`) → новий порожній репозиторій → `git push --all/--tags`. Примусовий push у наявний — лише з окремого дозволу власника.
