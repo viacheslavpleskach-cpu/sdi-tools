@@ -1,4 +1,4 @@
-"""Офлайн-тести zvedennia_koas.py (реєстр пропозицій, № 459): добір матеріалу для щомісячного зведення КОАС.
+"""Офлайн-тести zvedennia_koas.py (реєстр пропозицій, № 459, 471): добір матеріалу для щомісячного зведення КОАС.
 Справи, позиції й картки вигадані. Перевірка справжнього переліку актів — лише там, де поруч є клон npa-redaktsii.
 
 Автор: В'ячеслав Плескач. З 26.12.2026. Запуск: python3 -I -m unittest discover -s tests (з кореня репозиторію).
@@ -187,6 +187,56 @@ class TestSpravzhniiPerelik(unittest.TestCase):
     @unittest.skipUnless(os.path.isdir(os.path.join(NPA, "akty")), "поруч немає клону npa-redaktsii")
     def test_nomery_za_arkhivom(self):
         self.assertEqual(Z.perevirka_aktiv(NPA, Z.kartky(NPA))[1], [])
+
+
+class Dokazy(Baza):
+    """Команда dokazy: чого бракувало суду першої інстанції (№ 471). Тексти вигадані."""
+    SHAPKA = "ПОСТАНОВА\nВСТАНОВИВ:\n" + "Виклад обставин справи, який нічого не вирішує і займає місце на початку.\n" * 4
+
+    def tekst(self, i, *abz):
+        os.makedirs(os.path.join(self.teka, "ap", "texts"), exist_ok=True)
+        with open(os.path.join(self.teka, "ap", "texts", f"{i}.txt"), "w", encoding="utf-8") as f:
+            f.write(self.SHAPKA + "\n".join(abz) + "\nПОСТАНОВИВ:\nРішення скасувати.\n")
+
+    def ozn(self):
+        with open(os.path.join(self.teka, "dokazy.tsv"), encoding="utf-8") as f:
+            return sorted((x["doc_id"], x["oznaka"]) for x in csv.DictReader(f, delimiter="\t"))
+
+    def test_oznaky(self):
+        self.tekst("1", "Ухвалою Шостого апеляційного адміністративного суду від 01.02.2026 витребувано у відповідача розрахунок пенсії позивача.",
+                   "Таким чином, позовна вимога про виплату без обмеження є передчасною, оскільки перерахунку ще немає.")
+        self.tekst("2", "Колегія суддів не погоджується, що ця вимога є передчасною, адже пенсію вже виплачують з обмеженням.")
+        self.tekst("7", "Ухвалою Шостого апеляційного адміністративного суду від 01.02.2026 відкрито провадження та витребувано справу із суду першої інстанції.")
+        kod, o, _ = self.zapusk("dokazy", "--teka", self.teka)
+        self.assertEqual(kod, 0)
+        self.assertEqual(self.ozn(), [("1", "апеляція витребувала докази"), ("1", "передчасність"), ("2", "передчасність: суд помилився")])
+        self.assertIn("скасовані чи змінені: 3, прочитано: 3", o)      # ухвала, «без змін», інший суд і повтор не рахуються
+        self.assertIn("передчасність: 2 (66,7 %)", o)
+
+    def test_ne_vytrebuvannia(self):
+        for s in ("Ухвалою Шостого апеляційного адміністративного суду витребувано із Київського окружного адміністративного суду матеріали адміністративної справи № 000/1/26.",
+                  "Ухвалою Шостого апеляційного адміністративного суду у задоволенні клопотання про витребування доказів відмовлено повністю.",
+                  "Суд першої інстанції витребував у відповідача копію пенсійної справи, проте не дослідив її.",
+                  "Колегія суддів зазначає, що обов'язок щодо витребування додаткових документів покладено на пенсійний орган."):
+            self.assertIsNone(Z.znaity_vytrebuvannia([s]), s)
+
+    def test_dovody_storony_ne_rakhuiutsia(self):
+        ps = ["Виклад справи."] * 5 + ["Апелянт зазначає, що позовна вимога є передчасною, бо права не порушено."]
+        self.assertIsNone(Z.znaity_peredchasnist(ps))
+        self.assertIsNone(Z.znaity_peredchasnist(["Позовна вимога є передчасною, бо права не порушено."] + ["Далі."] * 9))
+
+    def test_bez_tekstu_i_skorocheni(self):
+        self.tekst("1", "Мотивів немає, лише загальний виклад без жодної ознаки, яку шукає скрипт.")
+        self.tekst("2", "Позовна вимога є передчасною, оскільки права ще не порушено.")
+        tsv(os.path.join(self.teka, "ap", "texts", "_publikatsii.tsv"), [{"doc_id": "2", "publikatsiia": "скорочена"}])
+        _, o, _ = self.zapusk("dokazy", "--teka", self.teka)
+        self.assertIn("прочитано: 1; без тексту: 1; скорочені публікації: 1", o)
+        self.assertEqual(self.ozn(), [])
+
+    def test_inshyi_sud(self):
+        kod, o, _ = self.zapusk("dokazy", "--teka", self.teka, "--sud", "Немає такого")
+        self.assertEqual(kod, 0)
+        self.assertIn("УВАГА", o)
 
 
 if __name__ == "__main__":
