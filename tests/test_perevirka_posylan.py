@@ -170,7 +170,9 @@ class TestParaNomerData(unittest.TestCase):
         self.assertIn("кількох актів цієї справи", p_)
 
     def test_odna_sprava(self):
-        self.assertEqual(self.u(f"Рішення від 01.02.2025 скасовано постановою від {self.D} у справі {self.A}"), ("збіг", ""))
+        k = f"Рішення від 01.02.2025 скасовано постановою від {self.D} у справі {self.A}"
+        self.assertEqual(self.u(k)[0], "увага")              # 1.6.0: два акти справи, а місця посилання не видно
+        self.assertEqual(p.zvirka(dict(doc_id="140000001", napys="тут", kontekst=k + " (тут)", pered=k + " (", pislia=")", de=""), riadok(), KOL, {})["stan"], "збіг")
 
 
 class TestRolDaty(unittest.TestCase):
@@ -372,6 +374,71 @@ class TestKilkaAktivSpravy(unittest.TestCase):
             self.assertIn("не видно, що це дата рішення", pr)
         for k in ("Ухвалою про відмову в задоволенні заяви у справі № 123/1/26 від 02.01.2026 (", "За заявою сторони постановлено ухвалу від 02.01.2026 у справі № 123/1/26 ("):
             self.assertEqual(self.zvir(self.docx([[k, ("тут", "r2"), ")."]]))[0], ("збіг", ""), k)
+
+
+class TestChyiaData(unittest.TestCase):
+    """1.6.0 (зовнішній аудит, четвертий раунд): дата перед номером справи — заяви чи ухвали; посилання без власної дати."""
+    N, A, R, U = "№ 123/1/26", TestKilkaAktivSpravy.A, TestKilkaAktivSpravy.R, TestKilkaAktivSpravy.U
+    zvir, docx = TestKilkaAktivSpravy.zvir, TestKilkaAktivSpravy.docx
+
+    def stany(self, *shm, chast="document", tablytsia=False):
+        k = [shm] if not tablytsia else list(shm)
+        k = [[s if isinstance(s, str) else (s[0], {"X": "r1", "Y": "r2"}[s[1]]) for s in a] for a in k]
+        return self.zvir(self.docx(k, chast, tablytsia))
+
+    def test_data_zaiavy_pered_nomerom(self):
+        for n in ("заяву", "скаргу", "клопотання", "податкове повідомлення-рішення", "рішення ГУ ПФУ", "рішення податкового органу", "постанову державного виконавця",
+                  "рішення Конституційного Суду України"):
+            for poch in ("Ухвалою", "Ухвалою від 01.01.2026"):
+                k = f"{poch} розглянуто {n} від 02.01.2026 у справі {self.N} ("
+                with self.subTest(k):
+                    s, pr = self.stany(k, ("тут", "Y"), ").")[0]
+                    self.assertEqual(s, "увага", pr)
+            self.assertEqual(self.stany(k, ("тут", "X"), ").")[0], ("збіг", ""), n)       # дата самої ухвали не губиться
+        s, pr = self.stany(f"Заява у справі {self.N} від 02.01.2026 (", ("тут", "Y"), ").")[0]
+        self.assertEqual(s, "увага", pr)
+        self.assertEqual(self.stany(f"Ухвала про відмову в задоволенні заяви у справі {self.N} від 02.01.2026 (", ("тут", "Y"), ").")[0], ("збіг", ""))
+
+    def test_insha_sprava(self):
+        """Дата ухвали з того самого речення — цієї справи; дата після іншого номера, зокрема старого формату, — ні."""
+        k = f"№ 456/2/26 від 05.05.2026, ухвалою від 01.01.2026 розглянуто заяву від 02.01.2026 у справі {self.N} ("
+        self.assertEqual(self.stany(k, ("тут", "X"), ").")[0], ("збіг", ""))
+        for k in (f"у постановах від 01.01.2026 у справі № 6-58цс11, від 02.01.2026 у справі {self.N}", f"постанова від 01.01.2026 у справі № 456/2/26, постанова від 02.01.2026 у справі {self.N}"):
+            self.assertEqual(p.daty_spravy(k, p.kliuch_porivniannia("123/1/26")), ([("2026-01-02", 2)], True), k)
+
+    def test_spilnyi_nomer(self):
+        k = "Рішення від 01.01.2026 (", ") і ухвала від 02.01.2026 (", f") у справі {self.N}."
+        self.assertEqual(self.stany(k[0], ("тут", "X"), k[1], ("тут", "Y"), k[2]), [("збіг", "")] * 2)
+        self.assertEqual([s for s, _ in self.stany(k[0], ("тут", "Y"), k[1], ("тут", "X"), k[2])], ["увага"] * 2)
+
+    def test_lystopad(self):
+        k = f"у постановах Верховного Суду від 7 листопада 2025 року у справі № 456/2/26 та від 2 січня 2026 року у справі {self.N}"
+        self.assertEqual(p.daty_spravy(k, p.kliuch_porivniannia("123/1/26"))[0], [("2026-01-02", 2)])
+
+    def test_bez_vlasnoi_daty(self):
+        N, R = self.N, f"Рішення у справі {self.N} від 01.01.2026 ("
+        for chast in ("document", "footnotes"):
+            for druhe in (f"). Ухвала у справі {N} (", "), ухвала (", f"). Ухвала у справі {N}, якою розглянуто заяву від 02.01.2026 ("):      # інший вид акта без дати
+                with self.subTest(druhe, chast=chast):
+                    a, b = self.stany(R, ("тут", "X"), druhe, ("тут", "X"), ").", chast=chast)
+                    self.assertEqual(a, ("збіг", ""))
+                    self.assertEqual(b[0], "увага")
+                    self.assertIn("без дати", b[1])
+                    self.assertEqual(self.stany(R, ("тут", "X"), druhe, ("тут", "Y"), ").", chast=chast)[1][0], "увага")      # правильна адреса: дати в тексті немає
+        a, b = self.stany(f"Ухвала у справі {N} (", ("тут", "X"), "). " + R, ("тут", "X"), ").")      # посилання без дати — перше
+        self.assertEqual((a[0], b), ("увага", ("збіг", "")))
+        a, b = self.stany(R, ("тут", "X"), f"). Рішення у справі {N} (", ("тут", "X"), ").")          # той самий вид акта: лише примітка
+        self.assertEqual((a, b[0]), (("збіг", ""), "збіг"))
+        self.assertIn("дату не названо", b[1])
+        rr = self.stany([f"{N}"], ["рішення від 01.01.2026 (", ("тут", "X"), ")"], ["ухвала (", ("тут", "X"), ")"], tablytsia=True)
+        self.assertEqual([s for s, _ in rr], ["збіг", "увага"])
+
+    def test_pravomirne_povtorennia(self):
+        R = f"Рішення у справі {self.N} від 01.01.2026 ("
+        for druhe in ("). У цьому рішенні суд виснував (", "; див. також ", "). Суд у зазначеному рішенні вказав (", "). Там само ("):
+            with self.subTest(druhe):
+                self.assertEqual(self.stany(R, ("тут", "X"), druhe, ("тут", "X"), ")."), [("збіг", "")] * 2)
+        self.assertEqual(self.stany(f"Ухвала у справі {self.N} (", ("тут", "X"), "), 01.01.2026.")[0], ("збіг", ""))
 
 
 class TestVersiia11(unittest.TestCase):
