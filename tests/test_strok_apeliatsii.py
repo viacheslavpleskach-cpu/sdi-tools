@@ -1,4 +1,4 @@
-"""Офлайн-тести strok_apeliatsii.py (реєстр пропозицій, № 421): строк апеляції в рішенні проти спеціальної норми КАС.
+"""Офлайн-тести strok_apeliatsii.py (реєстр пропозицій, № 421, 453): строк апеляції в рішенні проти спеціальної норми КАС.
 Усі тексти вигадані, імен і справжніх номерів справ немає.
 
 Автор: В'ячеслав Плескач. З 25.12.2026. Запуск: python3 -I -m unittest discover -s tests (з кореня репозиторію).
@@ -72,6 +72,13 @@ class Stany(unittest.TestCase):
         self.assertEqual(stan("РІШЕННЯ за заявою податкового органу" + n + D30), "розбіжність")
         self.assertEqual(stan("РІШЕННЯ у порядку спрощеного позовного провадження за позовом податкового органу" + n + D30), "загальний порядок")
 
+    def test_likarski_zasoby(self):
+        n = "Заяву про зупинення торгівлі лікарськими засобами розглянуто за статтею 284-1 КАС. "
+        z = S.perevirka("РІШЕННЯ за заявою органу державного контролю до ТОВ «Вигадка» про зупинення торгівлі. " + n + D30)
+        self.assertEqual((z["stan"], z["stattia"], z["treba"]), ("розбіжність", "284-1", "10"))
+        self.assertEqual(stan("РІШЕННЯ за заявою органу державного контролю. " + n + D10), "збігається")
+        self.assertFalse(S.stattia_u_teksti("стаття 284-1 КАС", "284"))
+
     def test_kilka_norm(self):
         t = "Вступ без ознак. " * 200 + "Статті 283, 289-4 КАС: адміністративний арешт, медіа. "
         self.assertEqual(stan(t + D30), "кілька норм")
@@ -132,23 +139,29 @@ class Komandy(unittest.TestCase):
     def test_vybirka_bez_kolonky(self):
         self.assertEqual(zapusk("vybirka", "--in", self.shliakh("p.tsv", "id\n1\n"), "--dir", self.t.name)[0], 2)
 
-    def kodeks(self, zamina=None, dodaty=""):
+    def kodeks(self, zamina=None, dodaty="", bez=(), nazva="kas.txt"):
         uryvky = {"280": "подається не пізніше дня, наступного за днем", "281": "подається не пізніше дня, наступного за днем",
                   "282": "у дводенний строк з дня їх проголошення", "283-2": "протягом 15 днів з дня їх проголошення",
-                  "284": "протягом десяти днів з дня їх постановлення", "286": "протягом десяти днів з дня його проголошення",
+                  "284": "протягом десяти днів з дня їх постановлення", "284-1": "протягом 10 днів з дня їх проголошення", "286": "протягом десяти днів з дня його проголошення",
                   "288": "в десятиденний строк з дня їх проголошення", "289": "в десятиденний строк з дня проголошення",
                   "289-1": "у десятиденний строк з дня їх проголошення", "289-2": "в десятиденний строк із дня їх проголошення",
                   "289-4": "протягом двадцяти днів з дня проголошення"}
         uryvky.update(zamina or {})
-        r = [f"Стаття {n}. Назва\n{uryvky.get(n, 'протягом десяти днів з дня їх проголошення')}" for n in S.NORMY]
+        r = [f"Стаття {n}. Назва\n{uryvky.get(n, 'протягом десяти днів з дня їх проголошення')}" for n in S.NORMY if n not in bez]
         r.append("Стаття 278. Назва\nможуть бути подані у дводенний строк з дня їх проголошення")
-        return self.shliakh("kas.txt", "\n".join(r) + "\n" + dodaty)
+        return self.shliakh(nazva, "\n".join(r) + "\n" + dodaty)
 
     def test_norma(self):
         self.assertEqual(zapusk("norma", "--tekst", self.kodeks())[0], 0)
         kod, o = zapusk("norma", "--tekst", self.kodeks({"287": "протягом п'яти днів з дня їх проголошення"}))
         self.assertEqual(kod, 1)
         self.assertIn("ст. 287: у тексті немає строку", o)
+
+    def test_norma_stattia_shche_ne_chynna(self):
+        kod, o = zapusk("norma", "--tekst", self.kodeks(bez=("284-1",), nazva="2747-15_20261023.txt"))
+        self.assertEqual(kod, 0)
+        self.assertIn("ст. 284-1: набирає чинності 2027-01-01", o)
+        self.assertEqual(zapusk("norma", "--tekst", self.kodeks(bez=("284-1",), nazva="2747-15_20270101.txt"))[0], 1)
 
     def test_norma_nova_stattia(self):
         kod, o = zapusk("norma", "--tekst", self.kodeks(dodaty="Стаття 289-11. Нова\nАпеляційні скарги подаються протягом трьох днів\n"))

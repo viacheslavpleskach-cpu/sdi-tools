@@ -21,6 +21,7 @@ on:
       - 'datagov.py'
       - 'dovidnyk_zminy.py'
       - 'edrsr_vybirka.py'
+      - 'elementy_rishennia.py'
       - 'judex_audyt.py'
       - 'judex_audyt_instruktsiia.md'
       - 'kartka.py'
