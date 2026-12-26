@@ -51,6 +51,7 @@ on:
       - 'protokoly_zriz.py'
       - 'publichni_indeksy.py'
       - 'pytannia_spivbesida.py'
+      - 'rezoliutyvna_lint.py'
       - 'rishennia_dp.py'
       - 'skills/praktyka-*/scripts/**'
       - 'skills/sdi-backup/scripts/**'
