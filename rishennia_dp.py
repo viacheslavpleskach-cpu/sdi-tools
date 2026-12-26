@@ -2,6 +2,8 @@
 """Проєкт рішення Дисциплінарної палати ВРП на основі висновку дисциплінарного інспектора
 за результатами підготовки дисциплінарної справи до розгляду, а також проєкт ухвали про відкриття
 дисциплінарної справи на основі висновку за результатами попередньої перевірки (kind "vidkryttia").
+Версія 1.13 (26.12.2026; зовнішній аудит, другий раунд, № 7): ім'я лише з невидимих символів (U+200B тощо), та сама особа двічі
+у складі (зокрема головуючий серед членів) і явний "composition": null — помилка до збирання; типовий склад — лише коли поля немає.
 Версія 1.12 (26.12.2026; зовнішній аудит, № 7): порожнє ім'я в "composition", порожній перелік членів або порожній об'єкт —
 помилка до збирання (раніше — документ без складу палати або з типовим складом).
 Версія 1.11 (24.12.2026; повний аудит 23.12.2026, № 16): в ухвалі про відкриття — «Перевірку та дослідження наведених обставин
@@ -60,6 +62,8 @@
    {"p": 40, "delete": true}, {"after": 55, "text": "…", "like": 54}]}
 """
 import argparse, copy, datetime, difflib, io, json, os, re, sys, zipfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # під python3 -I тека скрипта не в sys.path
+import sklad_palaty as sp
 from lxml import etree
 
 W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -937,10 +941,11 @@ def validate(data):
     comp = data.get('composition')
     if pal in (1, 2) and not comp:
         bad.append(f'для палати {pal} потрібне поле "composition": типовий склад є лише в Третьої Дисциплінарної палати')
-    imia = lambda x: isinstance(x, str) and bool(x.strip())
-    if comp is not None and not (isinstance(comp, dict) and imia(comp.get('chair')) and isinstance(comp.get('members'), list)
-                                 and comp['members'] and all(map(imia, comp['members']))):
+    if 'composition' in data and not (isinstance(comp, dict) and sp.vydyme(comp.get('chair')) and isinstance(comp.get('members'), list)
+                                      and comp['members'] and all(map(sp.vydyme, comp['members']))):
         bad.append('"composition": {"chair": "Ім’я ПРІЗВИЩЕ", "members": ["…", "…"]}, усі імена непорожні; без поля — типовий склад Третьої палати')
+    elif 'composition' in data and sp.povtory([comp['chair'], *comp['members']]):
+        bad.append(f'"composition": та сама особа названа двічі — {", ".join(sp.povtory([comp["chair"], *comp["members"]]))}; уточнити склад палати')
     if 'zakl' in data and data['zakl'] is not None:
         num(data, 'zakl')
     if not isinstance(data.get('edits', []), list):

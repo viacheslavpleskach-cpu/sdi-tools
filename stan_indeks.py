@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Перебудова індексу історії «Стан розгляду справ» для stan_poshuk.py (додавання нових місячних файлів).
 
+Версія 1.5 (26.12.2026; другий раунд, № 13): --case зі словами замість номера («звернення 2026 року») — зупинка, а не ключ пошуку.
 Версія 1.4 (26.12.2026; зовнішній аудит, № 13): perevir --case приймає «№ …», «справа № …»; кілька номерів чи жодного — зупинка
 (раніше — інший ключ і порожня історія).
 Версія 1.3 (02.12.2026): --months приймає й тижневі файли приросту (stan_zminy_<день>_<день>.tsv.xz з stan_backfill.py
@@ -75,6 +76,8 @@ def kliuch_zapytu(zapyt):
     nomery, _ = ks.nomery_zapytu(zapyt)
     if len(nomery) != 1 or not re.search(r'\d', nomery[0]):
         sys.exit(f'--case «{zapyt}»: потрібен номер однієї справи' + (f' (названо {len(nomery)})' if len(nomery) > 1 else ''))
+    if re.search(r'[^\W\d_]{5,}|№', key(nomery[0])) or re.search(r'(?:^|\s)[^\W\d_]{3,}(?=\s|$)', nomery[0]):
+        sys.exit(f'--case «{zapyt}»: це не схоже на номер справи — уточнити')        # 1.5: «немає номера, звернення 2026 року»
     return key(nomery[0])
 
 
@@ -200,7 +203,7 @@ def cmd_build(a):
                         "where change<>'знімок'").fetchall()[0]
     meta = {'vid': lo, 'do': hi, 'misiats_do': mdo, 'intervaly_do': ido, 'zibrano': time.strftime('%Y-%m-%d %H:%M'),
             'stari_shardy': len(old), 'novi_faily': [os.path.basename(f) for f in months], 'khvist_folder': a.khvist_folder,
-            'skrypt': 'stan_indeks.py 1.4'}
+            'skrypt': 'stan_indeks.py 1.5'}
     json.dump(meta, open(os.path.join(a.out, 'stan_indeks_meta.json'), 'w'), ensure_ascii=False, indent=1)
     say('meta', json.dumps(meta, ensure_ascii=False))
     shutil.rmtree(os.path.join(a.work, 'tmp_duck'), ignore_errors=True)

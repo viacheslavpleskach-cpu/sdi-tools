@@ -101,6 +101,25 @@ class Stany(unittest.TestCase):
         # «суд, який ухвалив рішення» в останньому абзаці — не початок резолютивної частини
         self.assertEqual(stan(VYK + NOR + D10 + " Скарга подається через суд, який ухвалив оскаржуване рішення."), "збігається")
 
+    def test_mynula_podiia_i_porozhnia_chastyna(self):
+        """Другий раунд, № 3: строк з опису події не підтверджує роз'яснення — ні з порожньою резолютивною частиною, ні без «вирішив»."""
+        for t in ("Апеляційну скаргу подано протягом 10 днів. ВИРІШИВ:", "Суд установив, що апеляційну скаргу подано протягом 10 днів. Позов задовольнити.",
+                  "Позивач подав апеляційну скаргу протягом десяти днів.", D10 + " ВИРІШИВ:"):
+            z = S.perevirka(t, stattia="287")
+            self.assertEqual((z["stan"], z["nazvano"]), ("строку не названо", ""), t)
+        for t in (D10, "Апеляційна скарга може бути подана протягом десяти днів з дня його проголошення.", "Рішення може бути оскаржено в апеляційному порядку протягом десяти днів з дня його проголошення."):
+            z = S.perevirka("Позов задовольнити. " + t, stattia="287")
+            self.assertEqual(z["stan"], "збігається", t)
+            self.assertIn("«вирішив» немає", z["prymitka"])
+            self.assertEqual(S.perevirka("ВИРІШИВ: позов задовольнити. " + t, stattia="287")["prymitka"], "", t)
+
+    def test_insha_odynytsia(self):
+        for s in ("10 робочих днів", "десяти робочих днів", "двох тижнів", "одного місяця"):
+            z = S.perevirka(f"ВИРІШИВ: позов задовольнити. Апеляційна скарга подається протягом {s} з дня його проголошення.", stattia="287")
+            self.assertEqual(z["stan"], "інша одиниця строку", s)
+            self.assertIn(s, z["prymitka"])
+        self.assertIn("інша одиниця строку", S.POHANI)
+
     def test_pochatok_stroku(self):
         """Зовнішній аудит 26.12.2026, № 11: ч. 6 ст. 287 — з дня проголошення."""
         r = VYK + NOR + "Апеляційна скарга подається протягом десяти днів з дня "
@@ -154,6 +173,21 @@ class Komandy(unittest.TestCase):
         self.assertEqual(zapusk("proiekt", "--fail", self.shliakh("v.txt", D30), "--stattia", "282")[0], 1)
         self.assertEqual(zapusk("proiekt", "--fail", self.shliakh("v.rtf", D30))[0], 2)
         self.assertEqual(zapusk("proiekt", "--fail", os.path.join(self.t.name, "nema.txt"))[0], 2)
+
+    def test_proiekt_prymitka_i_data(self):
+        """Другий раунд, № 2, 11: з приміткою — «⚠», а не «✓»; без --data сказано, що взято сьогоднішню."""
+        p = self.shliakh("p.txt", VYK + NOR + "Апеляційна скарга подається протягом десяти днів з дня отримання копії рішення.")
+        kod, o = zapusk("proiekt", "--fail", p)
+        self.assertEqual(kod, 1)
+        self.assertNotIn("✓", o)
+        self.assertIn("--data не задано", o)
+        self.assertNotIn("--data не задано", zapusk("proiekt", "--fail", p, "--data", "01.12.2026")[1])
+
+    def test_vybirka_potrebuie_zvirky(self):
+        self.shliakh("1.txt", VYK + NOR + "Апеляційна скарга подається протягом десяти днів з дня отримання копії рішення.")
+        self.shliakh("2.txt", VYK + NOR + D10)
+        v = self.shliakh("v.tsv", "doc_id\tcause_num\tadjudication_date\n1\t000/1/25\t2025-01-01\n2\t000/2/25\t2025-01-01\n")
+        self.assertIn("збігається 2; потребує звірки (є примітка) 1", zapusk("vybirka", "--in", v, "--dir", self.t.name, "--out", os.path.join(self.t.name, "rez"))[1])
 
     def test_proiekt_docx(self):
         import docx

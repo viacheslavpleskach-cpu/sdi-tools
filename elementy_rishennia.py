@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""elementy_rishennia.py — чи є в рішенні або ухвалі окружного адмінсуду обов'язкові елементи. Версія 1.2 (26.12.2026).
+"""elementy_rishennia.py — чи є в рішенні або ухвалі окружного адмінсуду обов'язкові елементи. Версія 1.2.1 (26.12.2026).
 
 Автор: В'ячеслав Плескач. Реєстр пропозицій, № 454, 467, 473 (аналіз КОАС, напрям 12). Автоматична частина контрольного переліку перед
 підписанням: скрипт показує, чого в тексті не видно, а рішення лишається за людиною.
@@ -37,7 +37,7 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 import strok_apeliatsii as sa  # noqa: E402
 
-VERSIIA = '1.2'
+VERSIIA = '1.2.1'
 YE, NEMAIE, PEREVIRYTY, NE_TREBA = 'є', 'немає', 'перевірити', 'не потрібно'
 TYPY = {'rishennia': 'рішення', 'dodatkove': 'додаткове рішення', 'vidkryttia': 'ухвала про відкриття провадження', 'ukhvala': 'ухвала'}
 ZNAK = {YE: '✓', NEMAIE: '✗', PEREVIRYTY: '?', NE_TREBA: '–'}
@@ -191,8 +191,8 @@ def perevirka(tekst, typ=None, data=None):
                'п. 2 ч. 5 ст. 246: розподіл або пояснення, чому його немає')
         ye('законна сила', PORIADOK_SYLY.search(r), 'п. 3 ч. 5 ст. 246')
         s = sa.perevirka(t, data=data)
-        if s['stan'] in ('розбіжність', 'названо обидва', 'кілька норм', 'норма ще не чинна'):
-            d('строк апеляції', PEREVIRYTY, f"{s['stan']}: ст. {s['stattia']} — {s['treba']} дн., названо {s['nazvano']} (strok_apeliatsii.py)")
+        if s['stan'] in ('розбіжність', 'названо обидва', 'кілька норм', 'норма ще не чинна', 'інша одиниця строку'):
+            d('строк апеляції', PEREVIRYTY, f"{s['stan']}: ст. {s['stattia']} — {s['treba']} дн., названо {s['nazvano'] or 'інакше'} (strok_apeliatsii.py)")
         else:
             ye('строк апеляції', s['nazvano'], 'п. 3 ч. 5 ст. 246: у кінцевій частині строку в днях не видно')
         d('дані сторін', *storony(r))

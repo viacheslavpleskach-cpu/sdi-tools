@@ -151,9 +151,19 @@ class TestTretiaPalata(Osnova):
                 kod, _ = self.build(composition=s)
                 self.assertIn("composition", str(kod))
                 self.assertFalse((self.t / "r.docx").exists())
-        kod, zvit = self.build(composition=None)              # поля немає — типовий склад і попередження, як і раніше
+        kod, zvit = self.build()                              # поля немає — типовий склад і попередження, як і раніше
         self.assertEqual(kod, 0, zvit)
         self.assertIn("підставлено типовий склад", zvit)
+
+    def test_nevydymi_symvoly_povtor_i_null(self):
+        """Зовнішній аудит, другий раунд, № 7: U+200B замість імені, головуючий серед членів, явний null."""
+        g, ch = "Перший ЗРАЗКОВИЙ", "Другий ЗРАЗКОВИЙ"
+        for s, slovo in ((None, "composition"), ({"chair": g, "members": ["\u200b"]}, "непорожні"), ({"chair": "\ufeff", "members": [ch]}, "непорожні"),
+                         ({"chair": g, "members": [ch, g]}, "двічі"), ({"chair": g, "members": [ch, "другий  Зразковий\u200b"]}, "двічі")):
+            with self.subTest(s=s):
+                kod, _ = self.build(composition=s)
+                self.assertIn(slovo, str(kod))
+                self.assertFalse((self.t / "r.docx").exists())
 
     def test_ukhvala_pro_vidkryttia(self):
         kod, zvit = self.build(poperednia=True)

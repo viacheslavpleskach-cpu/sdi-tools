@@ -69,6 +69,27 @@ class TestVrRanishe(unittest.TestCase):
                 self.zapusk([zapys("1"), zapys("77", **d)])
             self.assertIn("77", str(e.exception.code))
 
+    def test_oprylyudneno_ranishe_za_postanovu(self):
+        """Другий раунд, № 12: постанова від 03.11 з оприлюдненням 02.11 потрапляла на сайт. Нічого не записувати, файл незмінний."""
+        with tempfile.TemporaryDirectory() as t:
+            zp, dp = os.path.join(t, "z.json"), os.path.join(t, "vpvs", "dajdzhest.json")
+            a = types.SimpleNamespace(zapysy=zp, hub=t)
+            for zapysy, dobre in (([zapys("1", oprylyudneno="03.11.2026")], True), ([zapys("2"), zapys("77", oprylyudneno="02.11.2026")], False)):
+                with open(zp, "w", encoding="utf-8") as f:
+                    json.dump(zapysy, f, ensure_ascii=False)
+                if dobre:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        UD.cmd_dajdzhest(a)
+                    with open(dp, encoding="utf-8") as f:
+                        bulo = f.read()
+                else:
+                    with self.assertRaises(SystemExit) as e:
+                        UD.cmd_dajdzhest(a)
+                    for s in ("77", "03.11.2026", "02.11.2026"):
+                        self.assertIn(s, str(e.exception.code))
+            with open(dp, encoding="utf-8") as f:
+                self.assertEqual(f.read(), bulo)
+
     def test_ne_dlia_vstupnoi_ta_rezoliutyvnoi(self):
         p = self.zapusk([zapys("1", vyd="вступна та резолютивна частини", vr_ranishe="09.11.2026")])
         self.assertNotIn("vrr", p["dg1"])

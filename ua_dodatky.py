@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки ресурсу «Judex» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.8 (20.12.2026; аудит Judex, другий раунд, п. 4): команда osoby — результати
+Автор: В'ячеслав Плескач. Версія 1.9 (26.12.2026; зовнішній аудит СДІ, другий раунд, № 12): dajdzhest не записує нічого, якщо
+оприлюднення раніше за дату постанови. Версія 1.8 (20.12.2026; аудит Judex, другий раунд, п. 4): команда osoby — результати
 резолютивної частини за особами («суддя N» у межах акта; імен і ключів у файлі немає) для рішень ДП і переглядів ВРП
 (особи перегляду — за нумерацією рішення ДП); резолютивна частина — після останнього «вирішила» (не «ухвалила»: ухвала
 про виправлення описки, доклеєна до рішення); тимчасове відсторонення «на строк чотири місяці» / «строком на шість
@@ -830,6 +831,11 @@ def cmd_dajdzhest(a):
            for k in ("date", "oprylyudneno") if (z.get(k) or k == "date") and not isnuie(iso_d(z.get(k)))]
     if bad:
         sys.exit("zapysy.json: дати немає в календарі, нічого не записано — " + "; ".join(bad))
+    # оприлюднено раніше, ніж ухвалено, — неможливо: одна з двох дат хибна (другий раунд, № 12)
+    bad = [f"{z['doc_id']}: постанова від {z['date']}, оприлюднено {z['oprylyudneno']}" for z in zap if z.get("doc_id") and z.get("rez")
+           and z.get("vyd") != "окрема думка" and z.get("oprylyudneno") and iso_d(z["oprylyudneno"]) < iso_d(z["date"])]
+    if bad:
+        sys.exit("zapysy.json: дата оприлюднення раніша за дату постанови, нічого не записано — " + "; ".join(bad))
     for z in zap:
         if not z.get("doc_id") or not z.get("rez") or z.get("vyd") == "окрема думка":
             propusk.append(z.get("doc_id", "?")); continue
@@ -844,7 +850,7 @@ def cmd_dajdzhest(a):
         vrr = iso_d(z.get("vr_ranishe"))
         if z.get("vyd") == "повна постанова" and vrr:
             if not isnuie(vrr) or vrr < d:         # немає в календарі або раніше за саму постанову
-                khybni.append(f"{z['doc_id']}: vr_ranishe «{z['vr_ranishe']}»")
+                khybni.append(f"{z['doc_id']}: vr_ranishe «{z['vr_ranishe']}», постанова від {z['date']}")
             elif vrr < rec["op"]:
                 rec["vrr"] = vrr
         if rec["i"] not in by:

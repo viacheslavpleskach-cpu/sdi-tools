@@ -62,11 +62,27 @@ class TestSklad(unittest.TestCase):
                 self.assertEqual(t, "")
 
     def test_bez_skladu_typovyi_z_poperedzhenniam(self):
-        for d in ({}, {"composition": None}):
-            kod, zvit, t = self.build(**d)
-            self.assertEqual(kod, 0, zvit)
-            self.assertIn("підставлено типовий склад", zvit)
-            self.assertIn(U.DEFAULT_COMPOSITION["chair"]["gen"], t)
+        kod, zvit, t = self.build()
+        self.assertEqual(kod, 0, zvit)
+        self.assertIn("підставлено типовий склад", zvit)
+        self.assertIn(U.DEFAULT_COMPOSITION["chair"]["gen"], t)
+
+    def test_nevydymi_symvoly_povtor_i_null(self):
+        """Зовнішній аудит, другий раунд, № 7: U+200B замість імені, головуючий серед членів, явний null."""
+        g, ch = SKLAD["chair"], SKLAD["members"][0]
+        for s, slovo in ((None, "composition"), ({"chair": g, "members": [{"gen": "\u200b", "sign": "\u200b"}]}, "непорожні"),
+                         ({"chair": {**g, "sign": "\ufeff\u00ad"}, "members": [ch]}, "непорожні"), ({"chair": g, "members": [{"gen": ".", "sign": "—"}]}, "непорожні"),
+                         ({"chair": g, "members": [ch, g]}, "двічі"), ({"chair": g, "members": [ch, ch]}, "двічі"),
+                         ({"chair": g, "members": [{"gen": "Іншого І.І.", "sign": "перший\u00a0 ЗРАЗКОВИЙ\u200b"}]}, "двічі"),
+                         ({"chair": g, "members": [{"gen": g["gen"], "sign": "Інший ВИГАДАНИЙ"}]}, "двічі")):
+            with self.subTest(s=s):
+                kod, _, t = self.build(composition=s)
+                self.assertIn(slovo, str(kod))
+                self.assertEqual(t, "")
+        imia = {"gen": "О’Вигаданої-Прикладової Д.Д.", "sign": "Дар’я О’ВИГАДАНА-ПРИКЛАДОВА"}                  # справжні написання — як задано
+        kod, zvit, t = self.build(composition={"chair": g, "members": [ch, imia]})
+        self.assertEqual(kod, 0, zvit)
+        self.assertIn(imia["sign"], t)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,14 @@ class TestKliuchZapytu(unittest.TestCase):
                 S.kliuch_zapytu(z)
             self.assertIn("--case", str(e.exception.code), z)
 
+    def test_slova_zamist_nomera(self):
+        """Другий раунд, № 13: текст із цифрами не стає ключем; нестандартні номери — стають."""
+        for z in ("немає номера, звернення 2026 року", "текст 42", "без номера № 2026", "лист 2026 року"):
+            with self.assertRaises(SystemExit, msg=z):
+                S.kliuch_zapytu(z)
+        for z, k in (("990SCGC/16/25", "990scgc/16/25"), ("2а-19248/11/2670", "2а-19248/11/2670"), ("1-кп-2223/24", "1-кп-2223/24"), ("10/б-711", "10/б-711"), ("123", "123")):
+            self.assertEqual(S.kliuch_zapytu(z), k)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -59,6 +59,7 @@ on:
       - 'skily_audyt.py'
       - 'skily_audyt_*.md'
       - 'skily_audyt_zapyt.json'
+      - 'sklad_palaty.py'
       - 'smysl_poshuk.py'
       - 'spisok_poshuk.py'
       - 'stan_indeks.py'

@@ -167,6 +167,86 @@ class TestParaNomerData(unittest.TestCase):
         self.assertEqual(self.u(f"Рішення від 01.02.2025 скасовано постановою від {self.D} у справі {self.A}"), ("збіг", ""))
 
 
+class TestRolDaty(unittest.TestCase):
+    """1.3.0 (зовнішній аудит, другий раунд, № 1): дата через межу речення й дата іншої події не підтверджує рішення."""
+    A, B, D, D2 = "№ 999/10/25", "№ 999/20/25", "05.03.2026", "06.04.2026"        # справа A — від D (реєстр)
+
+    def test_perelik_ne_cherez_rechennia(self):
+        A, B, D = self.A, self.B, self.D
+        for k in (f"У справі {A} рішення не ухвалено. Постанова у справі {B} від {D}.", f"У справі {A} розгляд триває, а у справі {B} від {D} рішення є",
+                  f"{A}. {B} від {D}"):
+            with self.subTest(k):
+                self.assertEqual(stan("тут", kontekst=k), ("збіг", "дату не названо"))
+        for k in (f"у справах {A}, {B} від {D}", f"у справах {A} та {B} від {D}", f"у справах {A}, 999/30/25 і {B} ({D})", f"{A}; {B} | {D}"):
+            with self.subTest(k):
+                self.assertEqual(stan("тут", kontekst=k), ("збіг", ""))
+
+    def test_data_bilia_nomera_perevazhaie(self):
+        A, D, D2 = self.A, self.D, self.D2
+        for k in (f"{A} від {D2}. Заяву подано {D}.", f"{A} ({D2}), засідання {D}", f"постанова від {D2} у справі {A}, скаргу подано {D}", f"{A} від {D2} | Заяву подано {D}",
+                  f"{A} від {D2}. Заяву подано {D}. {self.B} від 07.05.2026"):
+            with self.subTest(k):
+                s, p_ = stan("тут", kontekst=k)
+                self.assertEqual(s, "увага")
+                self.assertIn("у документі 06.04.2026", p_)
+                self.assertEqual(stan(k)[0], "РОЗБІЖНІСТЬ")                       # те саме — в тексті самого посилання
+        s, p_ = stan("тут", kontekst=f"Рішення у справі {A} від {D2} залишено без змін постановою від {D}")
+        self.assertEqual(s, "увага")
+        self.assertIn("котрого рішення", p_)
+
+    def test_rol_ne_zrozumila(self):
+        A, D = self.A, self.D
+        for k in (f"У справі {A} заяву подано {D}", f"Заяву подано {D} у справі {A}", f"{A}: станом на {D} розгляд триває", f"{A}, касаційне провадження відкрито {D}"):
+            with self.subTest(k):
+                s, p_ = stan("тут", kontekst=k)
+                self.assertEqual(s, "увага")
+                self.assertIn("не видно, що це дата рішення", p_)
+
+    def test_rol_zrozumila(self):
+        A, D = self.A, self.D
+        for k in (f"У справі {A} Верховний Суд виснував (постанова від {D})", f"{A}, ВС залишив без змін {D}", f"{A} | пенсії | {D} | так", f"У справі {A} {D} Верховний Суд відмовив",
+                  f"Заяву у справі {A} задоволено постановою від {D}", f"{A}, палата, {D}", f"Постанова у справі {A} від {D}. Заяву подано 01.01.2025."):
+            with self.subTest(k):
+                self.assertEqual(stan("тут", kontekst=k)[0], "збіг")
+
+    def test_perestavleni_posylannia(self):
+        A, B, D, D2 = self.A, self.B, self.D, self.D2
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "d.md")
+            for a, b, ochik in (("140000001", "140000002", "збіг"), ("140000002", "140000001", "увага")):
+                with open(f, "w", encoding="utf-8") as h:
+                    h.write(f"{A} від {D} ([тут]({URL}{a})), {B} від {D2} ([тут]({URL}{b}))\n")
+                x = [y for y in p.posylannia(f)[0] if y["doc_id"] == "140000001"]
+                r = p.zvirka(x[0], riadok(), KOL, {})
+                self.assertEqual(r["stan"], ochik, r["prymitka"])
+
+    @unittest.skipUnless(openpyxl, "openpyxl")
+    def test_docx_i_xlsx(self):
+        """Той самий контрприклад аудитора: гіперпосилання в абзаці Word, у таблиці Word і в сусідній клітинці Excel."""
+        ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        k = f"{self.A} від {self.D2}. Заяву подано {self.D}. "
+        tekst, link = f"<w:r><w:t>{k}</w:t></w:r>", '<w:hyperlink r:id="r1"><w:r><w:t>тут</w:t></w:r></w:hyperlink>'
+        tila = (f"<w:p>{tekst}{link}</w:p>", f"<w:tbl><w:tr><w:tc><w:p>{tekst}</w:p></w:tc><w:tc><w:p>{link}</w:p></w:tc></w:tr></w:tbl>")
+        with tempfile.TemporaryDirectory() as d:
+            shliakhy = []
+            for i, tilo in enumerate(tila):
+                shliakhy.append(os.path.join(d, f"{i}.docx"))
+                with zipfile.ZipFile(shliakhy[-1], "w") as h:
+                    h.writestr("word/document.xml", f"<w:document {ns}><w:body>{tilo}</w:body></w:document>")
+                    h.writestr("word/_rels/document.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Target="{URL}140000001"/></Relationships>')
+            wb = openpyxl.Workbook()
+            wb.active.append(["Опис", "Джерело"])
+            wb.active.append([k, "тут"])
+            wb.active["B2"].hyperlink = URL + "140000001"
+            shliakhy.append(os.path.join(d, "t.xlsx"))
+            wb.save(shliakhy[-1])
+            for f in shliakhy:
+                x, = p.posylannia(f)[0]
+                r = p.zvirka(x, riadok(), KOL, {})
+                self.assertEqual(r["stan"], "увага", f)
+                self.assertIn("у документі 06.04.2026", r["prymitka"])
+
+
 class TestVersiia11(unittest.TestCase):
     """1.1.0, № 467: схожі літери в номері, номери «2а-…», склад суду поруч із посиланням."""
 
