@@ -5,6 +5,8 @@ ukhvaly_3dp.py — підготовка проєктів ухвал Третьо
   «Про відмову у відкритті дисциплінарних справ» (розділ 2 порядку денного)
 
 Автор: В'ячеслав Плескач
+Версія 1.11 (26.12.2026; зовнішній аудит, № 7): порожнє ім'я в «composition» (рядок чи пробіли), порожній перелік членів
+або порожній об'єкт — помилка до збирання (раніше — ухвала з «головуючого – ,» і без підписів або з типовим складом).
 Версія 1.10 (06.12.2026): архіви розпаковуються через bezpechne_rozpakuvannia.py — перевірка шляхів і
 символічних посилань, ліміти 2 ГБ і 5000 файлів, коефіцієнт стиснення, вільне місце (зовнішній аудит, № 22).
 Версія 1.9 (01.12.2026): пакети не встановлюються самим скриптом — за відсутності пакета скрипт зупиняється й називає команду встановлення (залежності — явним кроком: bash get.sh). Версія 1.8 (26.11.2026): назви файлів зі ZIP без позначки UTF-8 — і в кодуванні cp1125 (7-Zip, WinRAR в
@@ -534,12 +536,12 @@ def cmd_build(a):
     if bad:
         sys.exit('Помилки в JSON (нічого не зібрано):\n  - ' + '\n  - '.join(bad))
     comp = data.get('composition')
-    if comp:                                              # 1.7: формат перевіряється до збирання
-        okp = lambda x: isinstance(x, dict) and isinstance(x.get('gen'), str) and isinstance(x.get('sign'), str)
+    if comp is not None:                                  # 1.7: формат перевіряється до збирання; 1.11: і порожні імена
+        okp = lambda x: isinstance(x, dict) and all(isinstance(x.get(k), str) and x[k].strip() for k in ('gen', 'sign'))
         if not (isinstance(comp, dict) and okp(comp.get('chair')) and isinstance(comp.get('members'), list)
                 and comp['members'] and all(okp(x) for x in comp['members'])):
             sys.exit('Помилка в JSON: «composition» має бути {"chair": {"gen": "Сасевича О.М.", "sign": "Олександр САСЕВИЧ"}, '
-                     '"members": [{"gen": "…", "sign": "…"}, …]} (нічого не зібрано)')
+                     '"members": [{"gen": "…", "sign": "…"}, …]}, усі імена непорожні; без поля — типовий склад (нічого не зібрано)')
     else:
         comp = DEFAULT_COMPOSITION
         print('УВАГА: «composition» не задано — підставлено типовий склад: головуючий ' + comp['chair']['sign'] + ', члени '

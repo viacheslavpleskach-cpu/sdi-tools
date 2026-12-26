@@ -2,6 +2,8 @@
 """Проєкт рішення Дисциплінарної палати ВРП на основі висновку дисциплінарного інспектора
 за результатами підготовки дисциплінарної справи до розгляду, а також проєкт ухвали про відкриття
 дисциплінарної справи на основі висновку за результатами попередньої перевірки (kind "vidkryttia").
+Версія 1.12 (26.12.2026; зовнішній аудит, № 7): порожнє ім'я в "composition", порожній перелік членів або порожній об'єкт —
+помилка до збирання (раніше — документ без складу палати або з типовим складом).
 Версія 1.11 (24.12.2026; повний аудит 23.12.2026, № 16): в ухвалі про відкриття — «Перевірку та дослідження наведених обставин
   здійснюватиме дисциплінарний інспектор…» (звід редагування, 1.1; раніше — пасивний зворот, який лінтер сам і позначав).
 Версія 1.10 (22.12.2026; реєстр пропозицій, № 299): "palata": 1 | 2 | 3 у data.json (типово 3) — бланк, номер «/Nдп/»,
@@ -935,9 +937,10 @@ def validate(data):
     comp = data.get('composition')
     if pal in (1, 2) and not comp:
         bad.append(f'для палати {pal} потрібне поле "composition": типовий склад є лише в Третьої Дисциплінарної палати')
-    if comp and not (isinstance(comp, dict) and isinstance(comp.get('chair'), str) and isinstance(comp.get('members'), list)
-                     and all(isinstance(m, str) for m in comp['members'])):
-        bad.append('"composition": {"chair": "Ім’я ПРІЗВИЩЕ", "members": ["…", "…"]}')
+    imia = lambda x: isinstance(x, str) and bool(x.strip())
+    if comp is not None and not (isinstance(comp, dict) and imia(comp.get('chair')) and isinstance(comp.get('members'), list)
+                                 and comp['members'] and all(map(imia, comp['members']))):
+        bad.append('"composition": {"chair": "Ім’я ПРІЗВИЩЕ", "members": ["…", "…"]}, усі імена непорожні; без поля — типовий склад Третьої палати')
     if 'zakl' in data and data['zakl'] is not None:
         num(data, 'zakl')
     if not isinstance(data.get('edits', []), list):

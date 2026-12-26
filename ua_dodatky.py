@@ -32,7 +32,7 @@ ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}
       вступної та резолютивної частин, оприлюднених раніше за повну постанову (дд.мм.рррр) → поле vrr
   python3 -I ua_dodatky.py tekst --dani ua/dani.json --id <id> [--teksty <тека>]   (текст рішення для резюме)
 """
-import argparse, csv, glob, json, os, re, shutil, subprocess, sys, tempfile, types
+import argparse, csv, datetime, glob, json, os, re, shutil, subprocess, sys, tempfile, types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -805,6 +805,14 @@ def iso_d(s):
     return f"{m[3]}-{m[2]}-{m[1]}" if m else (s or "")[:10]
 
 
+def isnuie(d):
+    """Чи є дата РРРР-ММ-ДД у календарі: «31.02.2026» — ні."""
+    try:
+        return re.fullmatch(r"\d{4}-\d{2}-\d{2}", d or "") is not None and bool(datetime.date.fromisoformat(d))
+    except ValueError:
+        return False
+
+
 def cmd_dajdzhest(a):
     if not os.path.isfile(a.zapysy):          # з 26.12.2026: раніше — «нових записів 0» і код 0
         sys.exit(f"zapysy.json: файла немає — {a.zapysy}")
@@ -816,7 +824,12 @@ def cmd_dajdzhest(a):
     by = {x["i"]: x for x in dj.get("p", [])}
     dod_p = os.path.join(a.hub, "ua", "dodatky.json")
     dod = load(dod_p, {})
-    novi, ua_rez, propusk = 0, 0, []
+    novi, ua_rez, propusk, khybni = 0, 0, [], []
+    # дата постанови входить до ключа запису: з неіснуючою датою нічого не записувати (26.12.2026, зовнішній аудит, № 12)
+    bad = [f"{z.get('doc_id', '?')}: {k} «{z.get(k) or ''}»" for z in zap if z.get("doc_id") and z.get("rez") and z.get("vyd") != "окрема думка"
+           for k in ("date", "oprylyudneno") if (z.get(k) or k == "date") and not isnuie(iso_d(z.get(k)))]
+    if bad:
+        sys.exit("zapysy.json: дати немає в календарі, нічого не записано — " + "; ".join(bad))
     for z in zap:
         if not z.get("doc_id") or not z.get("rez") or z.get("vyd") == "окрема думка":
             propusk.append(z.get("doc_id", "?")); continue
@@ -829,8 +842,11 @@ def cmd_dajdzhest(a):
                "ds": [[case, d, z.get("provadzhennia", ""), "постанова", str(z["doc_id"])]]}
         # vrr — дата оприлюднення вступної та резолютивної частин, якщо вони з'явилися раніше за повний текст (з 26.12.2026)
         vrr = iso_d(z.get("vr_ranishe"))
-        if z.get("vyd") == "повна постанова" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", vrr) and vrr < rec["op"]:
-            rec["vrr"] = vrr
+        if z.get("vyd") == "повна постанова" and vrr:
+            if not isnuie(vrr) or vrr < d:         # немає в календарі або раніше за саму постанову
+                khybni.append(f"{z['doc_id']}: vr_ranishe «{z['vr_ranishe']}»")
+            elif vrr < rec["op"]:
+                rec["vrr"] = vrr
         if rec["i"] not in by:
             novi += 1
         by[rec["i"]] = rec
@@ -847,7 +863,8 @@ def cmd_dajdzhest(a):
     if ua_rez:
         save(dod_p, dod)
     print(f"дайджест ВП ВС: нових записів {novi}, усього {len(dj['p'])}; резюме для української вкладки: {ua_rez}; "
-          f"пропущено (без резюме чи окрема думка): {len(propusk)}")
+          f"пропущено (без резюме чи окрема думка): {len(propusk)}"
+          + (f"; УВАГА: хибна дата вступної та резолютивної частин, поля vrr немає — {'; '.join(khybni)}" if khybni else ""))
 
 
 def cmd_tekst(a):

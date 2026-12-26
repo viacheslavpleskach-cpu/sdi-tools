@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Смисловий пошук по практиці ВРП, Дисциплінарних палат і ВП ВС (гібрид: BM25 + вектори bge-m3).
 
-Автор: В'ячеслав Плескач. Версія 1.3.0 (25.12.2026; реєстр пропозицій, № 433): підстава притягнення, звірена за текстом
+Автор: В'ячеслав Плескач. Версія 1.3.1 (26.12.2026; зовнішній аудит, № 5): --kvalifikatsiia «п.4», «пункт 4», «4» — той самий
+код, що «п. 4» (раніше — 0 актів); коду, якого в індексі немає зовсім, — зупинка з переліком. Версія 1.3.0 (25.12.2026; реєстр пропозицій, № 433): підстава притягнення, звірена за текстом
 рішення (Реєстр_ВРП_звірена_підстава.csv), накладається на метадані індексу під час пошуку — тією самою функцією, що й у
 praktyka_poshuk.py: --kvalifikatsiia і --rezultat фільтрують за нею, у видачі й --json (pidstava_zvirka) — позначка, що саме
 звірено; SHA-256 таблиці — у розділі vidtvoriuvanist (тож --porivniaty з JSON старіших версій назве це поле). Індекс не
@@ -80,7 +81,7 @@ import tempfile
 import argparse, fcntl, gzip, hashlib, importlib.util, json, os, pickle, platform, re, shutil, subprocess, sys, tarfile, time
 
 REPO = 'viacheslavpleskach-cpu/sdi-poshuk'
-VERSIIA = '1.3.0'
+VERSIIA = '1.3.1'
 TOKENIZATSIIA = 'v1: norm (апострофи, пробіли, нижній регістр) + STOP + Snowball ukrainian (PyStemmer), bm25s'
 # Модель запиту — фіксована ревізія (аудит № 9: раніше файли бралися з main без перевірки). SHA-256 — LFS-oid
 # huggingface.co для ревізії; Constant_7_attr__value — не LFS, сума пораховано після завантаження з тієї ж ревізії.
@@ -135,6 +136,23 @@ def kvalif_zbih(k, pole):
     «п. 19». Та сама умова — у praktyka_poshuk.py (аудит практики, № 6; тест — tests/test_praktyka.py)."""
     k = (k or '').strip()
     return any(c.strip() == k or c.strip().startswith(k + ' ') for c in (pole or '').split(';'))
+
+
+def norm_kvalif(k):
+    """1.3.1: «п.4», «пункт 4», «4» → «п. 4»; «п.1а», «п. 1 "а"» → «п. 1 «а»». Та сама функція — у praktyka_poshuk.py
+    (тест — tests/test_praktyka.py)."""
+    m = re.fullmatch(r'(?:п|пункт)?\.?\s*(\d{1,2})\s*(?:[,;]?\s*(?:пп?\.?|підп\.?|підпункт)?\s*["\'«“„]?\s*([а-гґд])\s*["\'»”“]?)?', (k or '').strip(), re.I)
+    return (f'п. {int(m[1])}' + (f' «{m[2].lower()}»' if m[2] else '')) if m else (k or '').strip()
+
+
+def perevirka_koda(k, F):
+    """1.3.1: код підстави в тому записі, що в індексі; коду немає в жодному акті — помилка запиту, а не «практики немає»."""
+    k = norm_kvalif(k)
+    kody = {c.strip() for f in F for c in (f['kvalif'] or '').split(';') if c.strip()}
+    if not any(kvalif_zbih(k, c) for c in kody):
+        nom = lambda c: (int(re.search(r'\d+', c)[0]) if re.search(r'\d', c) else 99, c)
+        sys.exit(f'--kvalifikatsiia «{k}»: такої підстави в індексі немає. Є: {", ".join(sorted(kody, key=nom)) or "жодної"}.')
+    return k
 
 
 def naklasty_zvirku(F, tablytsia=None):
@@ -967,6 +985,8 @@ def main():
     if a.metod != 'slova':
         q = koduvaty(a.zapyt, model_dir())
     ix = Indeks(d, meta)
+    if a.kvalifikatsiia:
+        a.kvalifikatsiia = perevirka_koda(a.kvalifikatsiia, ix.F)
     r = ix.ranzhuvaty(a.zapyt, a, q)
     res = ix.vydacha(r, a.po_rishenniu, a.n)
     dt = time.time() - t0

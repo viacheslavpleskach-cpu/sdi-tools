@@ -143,6 +143,18 @@ class TestTretiaPalata(Osnova):
             kod, _ = self.build(**d)
             self.assertIn("Помилки в data.json", str(kod), d)
 
+    def test_porozhnii_sklad(self):
+        """Зовнішній аудит 26.12.2026, № 7: порожні імена давали документ без складу палати."""
+        for s in ({}, [], "", {"chair": "", "members": ["Другий ЗРАЗКОВИЙ"]}, {"chair": " ", "members": ["Другий ЗРАЗКОВИЙ"]},
+                  {"chair": "Перший ЗРАЗКОВИЙ", "members": []}, {"chair": "Перший ЗРАЗКОВИЙ", "members": ["Другий ЗРАЗКОВИЙ", "\u00a0"]}):
+            with self.subTest(s=s):
+                kod, _ = self.build(composition=s)
+                self.assertIn("composition", str(kod))
+                self.assertFalse((self.t / "r.docx").exists())
+        kod, zvit = self.build(composition=None)              # поля немає — типовий склад і попередження, як і раніше
+        self.assertEqual(kod, 0, zvit)
+        self.assertIn("підставлено типовий склад", zvit)
+
     def test_ukhvala_pro_vidkryttia(self):
         kod, zvit = self.build(poperednia=True)
         self.assertEqual(kod, 0, zvit)

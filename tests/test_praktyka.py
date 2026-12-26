@@ -491,6 +491,15 @@ class AudytEtap2(unittest.TestCase):
                 self.assertEqual(praktyka.kvalif_zbih(k, pole), ochik)
                 self.assertEqual(smysl.kvalif_zbih(k, pole), ochik)
 
+    def test_06_zapys_koda_obydva_poshuky(self):
+        """Зовнішній аудит 26.12.2026, № 5: «п.4», «пункт 4», «4» — той самий код, що «п. 4», в обох пошуках."""
+        smysl = zavantazhyty("smysl_poshuk", "smysl_poshuk.py")
+        for k, ochik in (("п. 4", "п. 4"), ("п.4", "п. 4"), ("пункт 4", "п. 4"), ("4", "п. 4"), (" П. 4 ", "п. 4"), ("п.1а", "п. 1 «а»"),
+                         ('п. 1 "а"', "п. 1 «а»"), ("п. 1 підп. а", "п. 1 «а»"), ("п. 19", "п. 19"), ("строк", "строк"), ("", "")):
+            with self.subTest(k=k):
+                self.assertEqual(praktyka.norm_kvalif(k), ochik)
+                self.assertEqual(smysl.norm_kvalif(k), ochik)
+
     def test_06_reiestr_vrp(self):
         """Сирий CSV: старий фільтр підрядка мав на 149 рядків більше, після штатних виключень — на 145
         (знімок 19.12.2026); перевіряється множина ID, а не лише кількість."""

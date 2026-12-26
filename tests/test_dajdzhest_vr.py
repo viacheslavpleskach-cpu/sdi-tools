@@ -28,8 +28,10 @@ class TestVrRanishe(unittest.TestCase):
             zp = os.path.join(t, "zapysy.json")
             with open(zp, "w", encoding="utf-8") as f:
                 json.dump(zapysy, f, ensure_ascii=False)
-            with contextlib.redirect_stdout(io.StringIO()):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
                 UD.cmd_dajdzhest(types.SimpleNamespace(zapysy=zp, hub=t))
+            self.vyvid = buf.getvalue()
             with open(os.path.join(t, "vpvs", "dajdzhest.json"), encoding="utf-8") as f:
                 return {x["i"]: x for x in json.load(f)["p"]}
 
@@ -46,6 +48,26 @@ class TestVrRanishe(unittest.TestCase):
         """Справа № 990/369/25: повний текст — 22.12.2026, вступна та резолютивна частини — 23.12.2026."""
         p = self.zapusk([zapys("1", oprylyudneno="22.12.2026", vr_ranishe="23.12.2026"), zapys("2", vr_ranishe="24.12.2026")])
         self.assertTrue(all("vrr" not in x for x in p.values()))
+
+    def test_neisnuiucha_data(self):
+        """Зовнішній аудит 26.12.2026, № 12: «31.02.2026» потрапляло на сайт як 2026-02-31. Записи інших постанов лишаються."""
+        p = self.zapusk([zapys("1", vr_ranishe="31.11.2026"), zapys("2", vr_ranishe="2026-11-31"), zapys("3", vr_ranishe="09.11.2026")])
+        self.assertEqual({k: x.get("vrr") for k, x in p.items()}, {"dg1": None, "dg2": None, "dg3": "2026-11-09"})
+        self.assertIn("1: vr_ranishe «31.11.2026»", self.vyvid)
+        self.assertIn("2: vr_ranishe «2026-11-31»", self.vyvid)
+        self.assertNotIn("3: vr_ranishe", self.vyvid)
+
+    def test_ranishe_za_samu_postanovu(self):
+        p = self.zapusk([zapys("1", vr_ranishe="02.11.2026"), zapys("2", vr_ranishe="03.11.2026")])
+        self.assertEqual({k: x.get("vrr") for k, x in p.items()}, {"dg1": None, "dg2": "2026-11-03"})
+        self.assertIn("1: vr_ranishe «02.11.2026»", self.vyvid)
+
+    def test_data_postanovy_neisnuie(self):
+        """Дата входить до адреси запису: з неіснуючою датою нічого не записувати, назвати doc_id."""
+        for d in ({"date": "31.11.2026"}, {"date": ""}, {"oprylyudneno": "24.13.2026"}):
+            with self.subTest(d=d), self.assertRaises(SystemExit) as e:
+                self.zapusk([zapys("1"), zapys("77", **d)])
+            self.assertIn("77", str(e.exception.code))
 
     def test_ne_dlia_vstupnoi_ta_rezoliutyvnoi(self):
         p = self.zapusk([zapys("1", vyd="вступна та резолютивна частини", vr_ranishe="09.11.2026")])

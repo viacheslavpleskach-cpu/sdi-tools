@@ -437,6 +437,22 @@ class SmyslVydacha(Tymchasova):
                     d = self.poshuk("строки", "--metod", metod, *argv, q=[1, 0, 0, 0, 0, 0])[1]
                     self.assertEqual({int(x["id"][1:]) for x in d["rezultaty"]}, ochik)
 
+    def test_zapys_koda_pidstavy(self):
+        """Зовнішній аудит 26.12.2026, № 5: інший запис того самого коду — та сама видача; невідомий код — зупинка, а не нуль."""
+        self.reliz()
+        def ids(kod):
+            return {int(x["id"][1:]) for x in self.poshuk("строки", "--metod", "slova", "--kvalifikatsiia", kod)[1]["rezultaty"]}
+        for k, inshi in (("п. 1", ("п.1", "пункт 1", "1")), ("п. 1 «а»", ("п.1а", 'п. 1 "а"')), ("п. 19", ("п.19", "19"))):
+            for x in inshi:
+                with self.subTest(x):
+                    self.assertTrue(ids(k))
+                    self.assertEqual(ids(x), ids(k))
+        for k in ("п. 7", "7", "строки"):
+            with self.subTest(k), self.assertRaises(SystemExit) as e:
+                kod, _ = kontrol._smysl_main(self.m, self.r, self.t / "k", ["--metod", "slova", "--kvalifikatsiia", k, "строки"])
+                raise SystemExit(kod)
+            self.assertIn("такої підстави в індексі немає. Є: п. 1, п. 1 «а», п. 2", str(e.exception.code))
+
     def test_zvirena_pidstava(self):
         """№ 433: --kvalifikatsiia і видача — за таблицею звіреної підстави, як у praktyka_poshuk.py; кеш індексу не змінюється."""
         self.reliz()
