@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.1.1 (22.12.2026): документи проєкту з крапками в назві (у /mnt/project «14-19.12.2026.md» →
+Автор: В'ячеслав Плескач. Версія 1.2.0 (26.12.2026): `zibraty --pryznachennia "…"` — для чого зроблено позаплановий знімок
+(напр. зовнішній аудит); рядок у README_ВІДНОВЛЕННЯ.md і MANIFEST.json, наступний знімок без параметра його прибирає.
+1.1.1 (22.12.2026): документи проєкту з крапками в назві (у /mnt/project «14-19.12.2026.md» →
 «14-19_12_2026.md») знаходяться в `zibraty` і `perevirka`; скіл Anthropic «google-workspace» і будь-який скіл, дослівно
 однаковий з /mnt/skills, не вважається скілом користувача (стара копія зі знімка прибирається).
 1.1.0 (20.12.2026): `github` складає перелік репозиторіїв і без list_repos — зі звіту NAS
@@ -48,7 +50,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSIIA = "1.1.1"
+VERSIIA = "1.2.0"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -692,6 +694,8 @@ def readme(znimok, manifest):
               f"| документи проєкту | {k['dokumenty']} |", f"| файли пам'яті | {k['pamiat']} |",
               f"| скіли користувача (лише claude.ai) | {k['skily']} |", f"| плагіни | {k['plahiny']} |",
               f"| заплановані завдання | {k['zavdannia']} |", f"| репозиторії в маніфесті GitHub | {k['repozytorii']} |", ""]
+    if manifest.get("pryznachennia"):
+        holova += [f"**Призначення знімка:** {manifest['pryznachennia']}", ""]
     if manifest.get("nedostupno"):
         holova += ["**Неповно в цьому знімку:**", ""] + [f"- {n}" for n in manifest["nedostupno"]] + [""]
     return "\n".join(holova) + "\n" + tilo
@@ -746,6 +750,8 @@ def cmd_zibraty(a):
         },
         "nedostupno": nedostupno,
     }
+    if " ".join((a.pryznachennia or "").split()):
+        manifest["pryznachennia"] = " ".join(a.pryznachennia.split())
     # README, MANIFEST, SHA256SUMS — наприкінці; ZMINY — різниця з попереднім станом без службових файлів
     pysaty(znimok / "README_ВІДНОВЛЕННЯ.md", readme(znimok, manifest))
     novi = fail_index_znimka(znimok)
@@ -1114,6 +1120,7 @@ def main(argv=None):
     x.add_argument("--skily", default="~/.claude/skills/synced")
     x.add_argument("--plahiny", default="~/.claude/plugins/synced")
     x.add_argument("--github", help="тека з виводом команди github")
+    x.add_argument("--pryznachennia", help="для чого позаплановий знімок (рядок у README і MANIFEST), напр. «зовнішній аудит»")
     x.add_argument("--suvoro", action="store_true", help="код 1, якщо щось неповно")
     x = sp.add_parser("bundli")
     x.add_argument("--out", required=True)

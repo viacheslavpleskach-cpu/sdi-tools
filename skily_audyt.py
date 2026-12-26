@@ -41,6 +41,7 @@ ZIP — тести аудитора (SHA-256 архіву звіряється �
 звіряється з ним точно (pereviryty_zip: зайвий, відсутній, повторний чи змінений файл, небезпечне ім'я — пакет не
 створено, код 2); у протоколі передачі — SHA-256 маніфесту. Звіт знеособлення без обіцянки повного знеособлення
 («потрібна ручна перевірка»; патч аудитора).
+1.14.0 (26.12.2026): команда zapyt — запит аудитору, який читає репозиторії напряму через GitHub (audyt_zapyt.py).
 1.13.1 (22.12.2026; № 301): зупинка тестів пакета через різні копії скриптів — у переліку «чого бракує».
 1.13.0 (22.12.2026; аудит практики, «Можливості покращення» пакета раунду 5): коміт кожного репозиторію — у протоколі
 передачі й у переліку версій завдання з позначкою, якщо його немає в origin/main або файли змінено без коміту (пакет
@@ -119,7 +120,7 @@ import urllib.request
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # під python3 -I тека скрипта не в sys.path
 from audyt_spilne import SEKRETY, VLASNYK_NOREPLY, arkhiv as spilnyi_arkhiv, sumy as spilni_sumy, znaity, zneosobyty, vyluchyty_neperevireni  # noqa: E402,F401
-VERSIIA = "1.13.1"
+VERSIIA = "1.14.0"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt.json"
 TEKSTOVI = {".md", ".py", ".yml", ".yaml", ".sh", ".json", ".txt", ".log", ".toml", ".cfg", ".tsv", ".csv", ".js", ""}
@@ -1372,7 +1373,15 @@ def main():
                                                 "05_kontrolni_zapusky/dodatkovi/ (1.12.0)")
     z.add_argument("--z-uchasnykamy", action="store_true",
                    help="не знеособлювати результати запусків (лише для внутрішньої перевірки)")
+    q = sp.add_parser("zapyt", help="запит аудитору, який читає репозиторії напряму (без пакета): audyt_zapyt.py (1.14.0)")
+    q.add_argument("--out", required=True, help="файл запиту .md")
+    q.add_argument("--kloni", help="теки з готовими клонами через «:» — для приватних репозиторіїв без gh api")
+    q.add_argument("--dokumenty", default="/mnt/project", help="документи проєкту зараз — для порівняння зі знімком sdi-backup")
+    q.add_argument("--data", help="дата запиту РРРР-ММ-ДД (типово — сьогодні)")
     a = ap.parse_args()
+    if a.komanda == "zapyt":
+        import audyt_zapyt  # лише тут: у пакетах аудиту цього файла немає, а тести skily_audyt.py там запускаються
+        sys.exit(audyt_zapyt.komanda(a))
     sys.exit(zibraty(a))
 
 

@@ -91,6 +91,19 @@ class TestZnimok(Seredovyshche):
             h, _, f = riadok.partition("  ")
             self.assertEqual(sb.sha256(z / f), h, f)
 
+    def test_pryznachennia(self):
+        """1.2.0 (№ 464): рядок призначення — у README і MANIFEST; наступний знімок без параметра його прибирає."""
+        baza = ["zibraty", "--znimok", str(self.znimok), "--staging", str(self.st), "--dokumenty", str(self.docs),
+                "--skily", str(self.skily.parent), "--plahiny", str(self.plahiny.parent)]
+        readme, man = self.znimok / "README_ВІДНОВЛЕННЯ.md", self.znimok / "MANIFEST.json"
+        tykho(None, *baza, "--pryznachennia", "зовнішній аудит\n2026-12-26")
+        self.assertIn("**Призначення знімка:** зовнішній аудит 2026-12-26\n", readme.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(man.read_text(encoding="utf-8"))["pryznachennia"], "зовнішній аудит 2026-12-26")
+        for dodatkovo in ([], ["--pryznachennia", "  "]):
+            tykho(None, *baza, *dodatkovo)
+            self.assertNotIn("Призначення знімка", readme.read_text(encoding="utf-8"))
+            self.assertNotIn("pryznachennia", json.loads(man.read_text(encoding="utf-8")))
+
     def test_krapky_v_nazvi(self):
         """№ 291: у /mnt/project «14-19.12.2026.md» зветься «14-19_12_2026.md»."""
         d = json.loads((self.st / "proekt.json").read_text(encoding="utf-8"))

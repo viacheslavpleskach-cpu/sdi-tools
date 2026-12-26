@@ -1,0 +1,55 @@
+{
+ "_opys": "Дані для skily_audyt.py zapyt (audyt_zapyt.py): останній завершений аудит, репозиторії, журнали змін, рішення власника, прогалини. Після кожного аудиту оновити ostannii_audyt, prohalyny і rishennia_vlasnyka. Автор: В'ячеслав Плескач.",
+ "vlasnyk": "viacheslavpleskach-cpu",
+ "ostannii_audyt": {
+  "nazva": "повний аудит СДІ 23.12.2026",
+  "data": "2026-12-23",
+  "zaversheno": "2026-12-24",
+  "dokument": "Аудит_СДІ_повний_2026-12-23_підсумок.md",
+  "znakhidky": "1–30",
+  "nasampered": "хибний нуль (№ 1–4, 10, 11, 26): номер справи з «№», «справа №», через «;», повне ПІБ судді, «Верховний Суд» без коду",
+  "komity": {
+   "sdi-tools": "46348ed", "edrsr-tool": "5366d59", "espl-hudoc": "e521d94", "codices-indeks": "d349836", "cjeu-cellar": "ceb7bd1",
+   "npa-redaktsii": "0220a0c", "case-law-supreme-court_lpd.court.gov.ua": "8b79ccd", "postanovi_VP-VS-monitoring": "dc71f0a",
+   "sdi-poshuk": "6bc1537", "protokoly-indeks": "86cccfe", "spisok-sprav-arkhiv": "d4cb731", "cjeu-indeks": "82696f0", "edrsr-indeks": "ffdc691"
+  }
+ },
+ "znimok": {"repo": "sdi-backup", "manifest": "MANIFEST.json"},
+ "repozytorii": [
+  {"repo": "sdi-tools", "opys": "скрипти й скіли плагіна sdi-tools"},
+  {"repo": "edrsr-tool", "opys": "скіл і скрипт ЄДРСР"},
+  {"repo": "edrsr-indeks", "opys": "збірка індексу ЄДРСР"},
+  {"repo": "espl-hudoc", "opys": "практика ЄСПЛ"},
+  {"repo": "codices-indeks", "opys": "практика з бази CODICES"},
+  {"repo": "cjeu-cellar", "opys": "Суд ЄС, публічний шар CELLAR"},
+  {"repo": "case-law-supreme-court_lpd.court.gov.ua", "opys": "база правових позицій ВС"},
+  {"repo": "npa-redaktsii", "opys": "архів редакцій НПА"},
+  {"repo": "sudova-praktyka", "opys": "очищений публічний плагін для іншого користувача"},
+  {"repo": "postanovi_VP-VS-monitoring", "pryvatnyi": true, "opys": "індекси практики ВП ВС і ВРП"},
+  {"repo": "sdi-poshuk", "pryvatnyi": true, "opys": "смисловий пошук"},
+  {"repo": "protokoly-indeks", "pryvatnyi": true, "opys": "покажчик протоколів розподілу"},
+  {"repo": "spisok-sprav-arkhiv", "pryvatnyi": true, "opys": "архів списку справ, призначених до розгляду"},
+  {"repo": "cjeu-indeks", "pryvatnyi": true, "opys": "Суд ЄС, шар IUROPA"}
+ ],
+ "zhurnaly": [
+  {"nazva": "sdi-tools", "repo": "sdi-tools", "fail": "CHANGELOG.md", "pislia_versii": "1.100.0",
+   "vzirets": "^- Плагін (\\d+\\.\\d+\\.\\d+)\\.?\\s*(.*)$"},
+  {"nazva": "edrsr-tool", "repo": "edrsr-tool", "fail": "plugins/edrsr-court-decisions/skills/edrsr-court-decisions/CHANGELOG.md",
+   "pislia_versii": "6.13.0", "vzirets": "^- \\*\\*(\\d+\\.\\d+\\.\\d+)\\*\\* \\([\\d.]+\\): (.*)$"}
+ ],
+ "prohalyny": [
+  "Публічний плагін sudova-praktyka: чи немає в ньому приватних даних, посилань на приватні репозиторії, Диск, локальні шляхи, токенів і ПІБ зі справ; чи збігається код із джерелами (edrsr-tool, sdi-tools, espl-hudoc); чи працює він без доступу до приватних ресурсів.",
+  "Скіл praktyka-cjeu і cjeu.py: дані IUROPA мають бути лише в приватному cjeu-indeks, у публічних cjeu-cellar, sdi-tools і sudova-praktyka — жодних.",
+  "«Реєстр_запланованих_завдань.md» проти фактичних промтів завдань у знімку.",
+  "«Інструкція_ухвали_3ДП_повна.md» проти ukhvaly_3dp.py.",
+  "Скіл sdi-backup: чи можна за описом відновити проєкт (без запуску).",
+  "Довідники судів, ВРП і навантаження — вибірково."
+ ],
+ "rishennia_vlasnyka": [
+  "Judex (prescient-dream) — окремий аудит.",
+  "Аудит практики, рішення від 21.12.2026: використання IUROPA допустиме; Н2, Н20 (точне написання в convert()), еталон CSV, № 8 (імена в публічних копіях індексів ВРП), № 25 (публічні релізи CODICES з повними текстами).",
+  "Відхилена пропозиція № 369 реєстру (формула абзацу про навантаження).",
+  "Готові висновки й проєкти рішень, складені до 24.12.2026, не переглядаються.",
+  "Рішення судів Російської Федерації й Білорусі свідомо не використовуються: вадою є їх поява у видачі, а не відсутність."
+ ]
+}
