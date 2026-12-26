@@ -37,6 +37,7 @@ on:
       - 'okhoplennia_kalendaria.py'
       - 'opysy_sprav.py'
       - 'perevirka_posylan.py'
+      - 'porivniannia_pravyl.py'
       - 'posylannia_espl.py'
       - 'potochni_dani.py'
       - 'povernennia_stroky.py'
