@@ -109,6 +109,42 @@ class TestZvirka(unittest.TestCase):
         self.assertEqual(stan("05.03.2026, № 999/10/25", tekst="")[0], "не перевірено")
 
 
+class TestVersiia11(unittest.TestCase):
+    """1.1.0, № 467: схожі літери в номері, номери «2а-…», склад суду поруч із посиланням."""
+
+    def test_skhozhi_litery(self):
+        r = riadok(sprava="990S\u0421G\u0421/99/25", sud="9951")
+        self.assertEqual(stan("Велика Палата, № 990SCGC/99/25 від 05.03.2026", r, tekst="Велика Палата")[0], "збіг")
+
+    def test_nomery_2a(self):
+        self.assertEqual(p.spravy("№ 2а-99248/11/2670, № 852/2а-1/19, № 999/10/25"), ["2а-99248/11/2670", "852/2а-1/19", "999/10/25"])
+        self.assertEqual(stan("05.03.2026, № 2а-99248/11/2670", riadok(sprava="2а-99248/11/2670"))[0], "збіг")
+
+    def test_nomera_v_reiestri_nemaie(self):
+        s, u = stan("№ 999/10/25 від 05.03.2026", riadok(sprava=""))
+        self.assertEqual(s, "увага")
+        self.assertIn("немає номера справи", u)
+
+    def test_sklad_poruch(self):
+        def f(k, n="№ 999/10/25"):
+            return p.sklad_poruch(pos(n, k))
+        self.assertEqual(f("Позиція: палата, № 999/10/25, п. 5"), "палата")
+        self.assertEqual(f("№ 999/10/25 (05.03.2026), Велика Палата"), "Велика Палата")
+        self.assertEqual(f("№ 999/10/25, об'єднана палата, 05.03.2026"), "об'єднана палата")
+        self.assertEqual(f("палата, № 999/11/25; № 999/10/25"), "")
+        self.assertEqual(f("палата, № 999/11/25, підтверджено в № 999/10/25"), "")
+        self.assertEqual(f("Без складу: № 999/10/25"), "")
+
+    def test_nazvano_raz(self):
+        palata = "ПОСТАНОВА Верховний Суд у складі судової палати з розгляду справ щодо податків: " + SIM
+        self.assertEqual(p.zvirka(pos("№ 999/10/25 від 05.03.2026"), riadok(), palata, {})["stan"], "увага")
+        self.assertEqual(p.zvirka(pos("№ 999/10/25 від 05.03.2026"), riadok(), palata, {}, {"140000001"})["stan"], "збіг")
+
+    def test_nomer_v_inshii_klityntsi(self):
+        x = dict(pos("05.03.2026", "05.03.2026, раніше № 999/77/25"), riadok_tekst="999/10/25 | 05.03.2026, раніше № 999/77/25")
+        self.assertEqual(p.zvirka(x, riadok(), KOL, {})["stan"], "збіг")
+
+
 class TestVkhid(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()

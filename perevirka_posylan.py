@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.0.1 (25.12.2026).
+"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.1.0 (26.12.2026).
 
-Автор: В'ячеслав Плескач. Реєстр пропозицій, № 409. Перевіряє кожне посилання на ЄДРСР (reyestr.court.gov.ua/Review/<номер>) за
+Автор: В'ячеслав Плескач. Реєстр пропозицій, № 409, 467. Перевіряє кожне посилання на ЄДРСР (reyestr.court.gov.ua/Review/<номер>) за
 метаданими реєстру й шапкою тексту і знаходить справи, які таблиця позицій велить не цитувати. Документа не змінює.
 
   python3 -I perevirka_posylan.py --dokument analiz.docx [інший.md таблиця.xlsx] [--tablytsia kalendar.xlsx] [--teka posylannia_dani] [--out posylannia]
@@ -20,6 +20,11 @@
 колегію, але суддів більше п'яти, справу передано «на розгляд судової палати» і далі мотиви викладає «судова палата», — це палата
 (так записано, напр., № 520/2941/24 від 27.02.2025); якщо цього в тексті немає — «колегія?», склад звірити вручну.
 
+З 1.1.0 (№ 467): номери порівнюються без різниці між схожими літерами («990SCGC/20/24» — у реєстрі частина літер кирилична), впізнаються
+номери «2а-19248/11/2670», «852/2а-1/19»; склад суду шукається й поруч із посиланням («палата, № …», «№ … (31.03.2021), палата»), а якщо
+його названо біля цієї справи деінде в документі, повторні згадки не позначаються. Склад із сусідніх слів лише знімає позначку
+«не названо»: розбіжність за ним не встановлюється, бо слово «палата» поруч може стосуватися іншої постанови.
+
 Що означає позначка:
   РОЗБІЖНІСТЬ     номер, дата чи склад суду в документі інші, ніж у реєстрі;
   НЕ ЦИТУВАТИ     рішення (справа й дата) є на аркуші «Не цитувати»; збіг лише за справою — «увага»: у справі може бути інше, чинне рішення;
@@ -35,11 +40,12 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 import kliuch_spravy as ks  # noqa: E402
 
-VERSIIA = '1.0.1'
+VERSIIA = '1.1.0'
 DAVNI = 23_900_000        # до цього номера адреса Review/<n> на сайті веде на інше рішення, ніж doc_id набору
 PACHKA = 200
 ADRESA = re.compile(r'https?://(?:www\.)?reyestr\.court\.gov\.ua/Review/(\d+)', re.I)
-SPRAVA = re.compile(r'(?<![\w/.])(?:[ПпНнHhP]/)?\d{1,4}(?:[SЅ][CС]G[CС])?(?:\.\d{3}\.\d{4}\.\d{6}|/\d{1,6}/\d{2,4})(?:-[а-яіїєґa-z]{1,2}\b)?(?![\d/])', re.I)
+SPRAVA = re.compile(r'(?<![\w/.-])(?:\d{1,4}/)?\d{1,2}-?[аa](?:[а-яіїєґ]{1,3})?[-/]\d{1,6}(?:/\d{1,6}){1,3}(?![\d/])'      # 2а-19248/11/2670, 852/2а-1/19
+                    r'|(?<![\w/.])(?:[ПпНнHhP]/)?\d{1,4}(?:[SЅ][CС]G[CС])?(?:\.\d{3}\.\d{4}\.\d{6}|/\d{1,6}/\d{2,4})(?:-[а-яіїєґa-z]{1,2}\b)?(?![\d/])', re.I)
 MISIATSI = {m: i for i, m in enumerate('січня лютого березня квітня травня червня липня серпня вересня жовтня листопада грудня'.split(), 1)}
 DATA = re.compile(r'(?<!\d)(\d{1,2})\s+(' + '|'.join(MISIATSI) + r')\s+(\d{4})|(?<!\d)(\d{2})\.(\d{2})\.(\d{4})', re.I)
 DVIINYKY = str.maketrans('ABCEHIKMOPTXaceiopxy', 'АВСЕНІКМОРТХасеіорху')
@@ -57,6 +63,11 @@ def daty(tekst):
 
 def spravy(tekst):
     return list(dict.fromkeys(m[0] for m in SPRAVA.finditer(tekst or '')))
+
+
+def kliuch_porivniannia(s):
+    """Ключ справи без різниці між схожими літерами кирилиці й латиниці."""
+    return ks.kliuch(s).upper().translate(DVIINYKY)
 
 
 def ua(data):
@@ -104,13 +115,17 @@ def z_docx(shliakh):
                 obkhid(p, '')
                 t = ''.join(s for s, _ in shmatky)
                 teksty.append(t)
+                poz = 0
                 for s, a in shmatky:
                     for m in ADRESA.finditer(a or s):
-                        out.append(dict(doc_id=m[1], napys=ADRESA.sub('', s).strip() if a else '', kontekst=t, riadok=riadok.get(p), de='виноска' if chast != 'document' else 'текст'))
+                        out.append(dict(doc_id=m[1], napys=ADRESA.sub('', s).strip() if a else '', kontekst=t, poz=poz, riadok=riadok.get(p), de='виноска' if chast != 'document' else 'текст'))
+                    poz += len(s)
             for x in out:                                                                 # у таблиці реквізити часто в сусідній клітинці
                 tr = x.pop('riadok', None)
-                if tr is not None and not spravy(x['kontekst']):
-                    x['kontekst'] = ' | '.join(''.join(t.text or '' for t in p.iter(W + 't')) for p in tr.iter(W + 'p'))
+                if tr is not None:
+                    x['riadok_tekst'] = ' | '.join(''.join(t.text or '' for t in p.iter(W + 't')) for p in tr.iter(W + 'p'))
+                    if not spravy(x['kontekst']):
+                        x.update(kontekst=x['riadok_tekst'], poz=-1)
     return out, '\n'.join(teksty)
 
 
@@ -187,6 +202,28 @@ def nazvanyi_sklad(napys):
     return next((s for v, s in NAZVY if re.search(v, napys)), '')
 
 
+SKLAD_PEREDLINK = re.compile(r'велик\w+\s+палат\w*|об.?єднан\w+\s+палат\w*|\bпалат\w*|\bколегі\w*', re.I)
+SKLAD_PISLIA = re.compile(r"^[\s,(–-]*(?:(?:від\s+)?\(?\d{2}\.\d{2}\.\d{4}\)?)?[\s,(–-]*(велик\w+\s+палат|об.?єднан\w+\s+палат|(?:судов\w+\s+)?палат|колегі)", re.I)
+
+
+def sklad_poruch(x):
+    """Склад суду, названий поруч із посиланням: одразу після нього або перед ним, якщо між ними немає іншої справи й кінця частини речення."""
+    k, n = x['kontekst'], x['napys']
+    i = x.get('poz', -1)
+    if i < 0 or not n or n[:12] not in k[i:i + len(n) + 12]:
+        i = k.find(n) if n else -1
+    if i < 0:
+        return ''
+    m = SKLAD_PISLIA.match(k[i + len(n):].lstrip() if k[i:i + len(n)] == n else k[k.find(n, i) + len(n):])
+    if m:
+        return nazvanyi_sklad(m[1])
+    pered = k[max(0, i - 220):i]
+    inshi = [s.end() for s in SPRAVA.finditer(pered)]
+    pered = re.split(r';|\|', pered[inshi[-1]:] if inshi else pered)[-1]
+    m = SKLAD_PEREDLINK.findall(pered)
+    return nazvanyi_sklad(m[-1]) if m else ''
+
+
 def ne_tsytuvaty(shliakh):
     """{ключ справи: [(дата або '', чим замінено, аркуш і рядок)]}; дати відповідають справам за порядком через «;»."""
     import openpyxl
@@ -204,14 +241,14 @@ def ne_tsytuvaty(shliakh):
                 continue
             nom, dd = spravy(v[s['справа №']]), daty(v[s['дата']]) if 'дата' in s else []
             for i, x in enumerate(nom):
-                out.setdefault(ks.kliuch(x), []).append((dd[i] if len(dd) == len(nom) else '', v[s['чим замінено']] if 'чим замінено' in s else '', f'{ws.title}, рядок {n}'))
+                out.setdefault(kliuch_porivniannia(x), []).append((dd[i] if len(dd) == len(nom) else '', v[s['чим замінено']] if 'чим замінено' in s else '', f'{ws.title}, рядок {n}'))
     if not arkushiv:
         sys.exit(f'{shliakh}: аркушів «Не цитувати …» зі стовпцем «Справа №» немає — ця частина перевірки неможлива.')
     return out
 
 
-def zvirka(x, r, tekst, zaborony):
-    """Рядок результату: x — посилання документа, r — рядок реєстру або None."""
+def zvirka(x, r, tekst, zaborony, nazvani=()):
+    """Рядок результату: x — посилання документа, r — рядок реєстру або None; nazvani — doc_id, біля яких склад у документі названо."""
     o = dict(x, sprava='', data='', sklad='', stan='', prymitka='')
     if int(x['doc_id']) < DAVNI:
         return dict(o, stan='не перевірено', prymitka='давнє посилання: число в адресі — не реєстраційний номер рішення; звірити на сайті')
@@ -219,13 +256,17 @@ def zvirka(x, r, tekst, zaborony):
         return dict(o, stan='не перевірено', prymitka='рішення з таким номером у відкритих даних не знайдено')
     o.update(sprava=r['cause_num'], data=r['adjudication_date'][:10])
     o['sklad'], suddiv = sklad(tekst, r['court_code']) if tekst else ('Велика Палата', 0) if str(r['court_code']) == '9951' else ('', 0)
-    pomylky, uvahy, k, bez_daty = [], [], ks.kliuch(r['cause_num']), False
+    pomylky, uvahy, k, bez_daty = [], [], kliuch_porivniannia(r['cause_num']), False
     vlasnyi = bool(spravy(x['napys']))                       # реквізити — в самому посиланні; інакше — в абзаці
     dzh = x['napys'] if vlasnyi else x['kontekst']
     nom, dd = spravy(dzh), daty(dzh)
-    if not nom:
+    if k and not vlasnyi and k not in map(kliuch_porivniannia, nom) and k in map(kliuch_porivniannia, spravy(x.get('riadok_tekst', ''))):
+        nom, dd = [r['cause_num']], daty(x['riadok_tekst'])  # номер — в іншій клітинці того самого рядка таблиці
+    if not k:
+        uvahy.append('у реєстрі немає номера справи: звірено лише дату')
+    elif not nom:
         uvahy.append('номера справи поруч із посиланням немає')
-    elif k not in map(ks.kliuch, nom):
+    elif k not in map(kliuch_porivniannia, nom):
         pomylky.append(f"номер справи: у реєстрі № {r['cause_num']}, у документі № {', № '.join(nom[:3])}")
     if not dd:
         bez_daty = True
@@ -237,7 +278,7 @@ def zvirka(x, r, tekst, zaborony):
         (uvahy if o['sklad'] == 'колегія?' and naz == 'палата' else pomylky).append(t + (f' (суддів у шапці — {suddiv}; звірити)' if o['sklad'] == 'колегія?' else ''))
     elif o['sklad'] == 'колегія?':
         uvahy.append(f'у шапці — колегія, але суддів {suddiv}: імовірно, палата; звірити')
-    elif not naz and vlasnyi and RANH.get(o['sklad'], 0) > 0:
+    elif not naz and vlasnyi and RANH.get(o['sklad'], 0) > 0 and x['doc_id'] not in nazvani:
         uvahy.append(f"рішення ухвалила {o['sklad']}, у документі цього не названо")
     bez = str(r['court_code']).startswith('99') and not o['sklad']
     if bez:
@@ -315,13 +356,14 @@ def main(argv=None):
     if bool(x.vkhid) != bool(x.teksty):
         a.error('--in і --dir задаються разом')
     zab = ne_tsytuvaty(x.tablytsia) if x.tablytsia else {}
-    usi, bez = [], []
+    usi, bez, nazvani = [], [], {}
     for d in x.dokument:
         pp, tekst = posylannia(d)
         f = os.path.basename(d)
         usi += [dict(p, fail=f) for p in pp]
-        z_posylanniam = {ks.kliuch(s) for p in pp for s in spravy(p['napys'] or p['kontekst'])}
-        bez += [(f, s, zab[ks.kliuch(s)][0][2], zab[ks.kliuch(s)][0][1]) for s in spravy(tekst) if ks.kliuch(s) in zab and ks.kliuch(s) not in z_posylanniam]
+        nazvani[f] = {p['doc_id'] for p in pp if RANH.get(nazvanyi_sklad(p['napys']) or sklad_poruch(p), 0) > 0}
+        z_posylanniam = {kliuch_porivniannia(s) for p in pp for s in spravy(p['napys'] or p['kontekst'])}
+        bez += [(f, s, zab[kliuch_porivniannia(s)][0][2], zab[kliuch_porivniannia(s)][0][1]) for s in spravy(tekst) if kliuch_porivniannia(s) in zab and kliuch_porivniannia(s) not in z_posylanniam]
     if not usi:
         sys.exit('Посилань на reyestr.court.gov.ua/Review/… у документі не знайдено: перевіряти немає чого (це не означає, що реквізити правильні).')
     nomery = sorted({p['doc_id'] for p in usi if int(p['doc_id']) >= DAVNI})
@@ -332,7 +374,7 @@ def main(argv=None):
         if os.path.exists(p):
             with open(p, encoding='utf-8', errors='replace') as f:
                 teksty[i] = f.read()
-    rr = [zvirka(p, reiestr.get(p['doc_id']), teksty.get(p['doc_id'], ''), zab) for p in usi]
+    rr = [zvirka(p, reiestr.get(p['doc_id']), teksty.get(p['doc_id'], ''), zab, nazvani[p['fail']]) for p in usi]
     z = zvit(rr, bez, x.dokument, bool(x.tablytsia))
     with open(x.out + '.md', 'w', encoding='utf-8') as f:
         f.write(z)
