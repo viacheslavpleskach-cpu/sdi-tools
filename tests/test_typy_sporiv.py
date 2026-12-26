@@ -208,5 +208,14 @@ class TestKomandy(unittest.TestCase):
         self.assertEqual([r["doc_id"] for r in self.chyt(self.shliakh("per.tsv"))], ["2"])
 
 
+class TestZaholovokZhinochyi(unittest.TestCase):
+    def test_vyrishyla(self):
+        """1.3: «ВИРІШИЛА:» — теж заголовок резолютивної частини; «ухвалила рішення» в мотивах — ні."""
+        for s in ("ВИРІШИВ:", "ВИРІШИЛА:", "у х в а л и л а:"):
+            do, rez = t.rozdilyty(f"Мотиви рішення.\nУхвалила рішення комісія органу.\n{s}\nПозов задовольнити.")
+            self.assertEqual(rez.strip(), "Позов задовольнити.", s)
+            self.assertIn("комісія органу", do)
+
+
 if __name__ == "__main__":
     unittest.main()

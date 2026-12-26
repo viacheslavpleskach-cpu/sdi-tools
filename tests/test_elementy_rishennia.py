@@ -201,5 +201,14 @@ class Komandy(unittest.TestCase):
         self.assertEqual(zapusk("vybirka", "--in", self.shliakh("p.tsv", "id\n1\n"), "--dir", self.t.name)[0], 2)
 
 
+class TestZaholovokVrozriadku(unittest.TestCase):
+    def test_zhinochyi_rid(self):
+        """1.2.2 (зовнішній аудит, третій раунд): «у х в а л и л а:» — 6 із 500 ухвал вибірки мали хибне «резолютивна частина: немає»."""
+        for s in ("ухвалила:", "у х в а л и л а:", "у х в а л и ла:", "У Х В А Л И Л А :", "П О С Т А Н О В И Л И:"):
+            with self.subTest(s):
+                self.assertEqual(stany(SHAPKA_V + VIDKR.replace("ухвалила:", s) + VIDPOVID + KIN_V), stany(SHAPKA_V + VIDKR + VIDPOVID + KIN_V))
+        self.assertEqual(stany(SHAPKA_V + VIDKR.replace("ухвалила:", "у х в а л и л а:") + VIDPOVID + KIN_V)[0], "vidkryttia")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -134,7 +134,7 @@ class TestParaNomerData(unittest.TestCase):
         A, B, D, D2 = self.A, self.B, self.D, self.D2
         for k in (f"{A} від {D} та {B} від {D2}", f"{B} від {D2} та {A} від {D}", f"постанови від {D} у справі {A} та від {D2} у справі {B}", f"{D}, {A}; {D2}, {B}",
                   f"у справах {A} та {B} від {D} та {D2} відповідно", f"{A}; {B} | {D}; {D2}", f"{A} від {D}, постанова від {D2} у справі {B}",
-                  f"у справах {A}, {B} від {D}", f"{A} від {D} (див. також {A} і {B} від {D2})"):
+                  f"у справах {A}, {B} від {D}"):
             with self.subTest(k):
                 self.assertEqual(self.u(k), ("збіг", ""))
                 self.assertEqual(self.u("", napys=k), ("збіг", ""))
@@ -162,6 +162,12 @@ class TestParaNomerData(unittest.TestCase):
         self.assertIn("у документі 06.04.2026", p_)
         self.assertEqual(self.u(f"Див. {self.A} від {self.D} та інші", napys=self.A), ("збіг", ""))
         self.assertEqual(self.u(f"Див. {self.A}, у якій 06.04.2026 відкрито провадження", napys=self.A), ("збіг", "дату не названо"))
+
+    def test_dvi_daty_odniiei_spravy_bez_pozytsii(self):
+        """1.4.0: «№ А від D (див. також № А і № Б від D2)» — у справі А два акти; котрого посилання, без його місця не видно."""
+        s, p_ = self.u(f"{self.A} від {self.D} (див. також {self.A} і {self.B} від {self.D2})")
+        self.assertEqual(s, "увага")
+        self.assertIn("кількох актів цієї справи", p_)
 
     def test_odna_sprava(self):
         self.assertEqual(self.u(f"Рішення від 01.02.2025 скасовано постановою від {self.D} у справі {self.A}"), ("збіг", ""))
@@ -245,6 +251,114 @@ class TestRolDaty(unittest.TestCase):
                 r = p.zvirka(x, riadok(), KOL, {})
                 self.assertEqual(r["stan"], "увага", f)
                 self.assertIn("у документі 06.04.2026", r["prymitka"])
+
+
+class TestKilkaAktivSpravy(unittest.TestCase):
+    """1.4.0 (зовнішній аудит, третій раунд, № 1): два акти однієї справи з переставленими адресами — не «збіг» у жодній розкладці."""
+    A, B = "123456781", "123456782"                          # рішення від 01.01.2026 і ухвала від 02.01.2026 у справі № 123/1/26
+    R, U = "https://reyestr.court.gov.ua/Review/123456781", "https://reyestr.court.gov.ua/Review/123456782"
+
+    def zvir(self, rows):
+        out = []
+        for x in rows:
+            r = riadok(i=x["doc_id"], sprava="123/1/26", data="2026-01-01" if x["doc_id"] == self.A else "2026-01-02", sud="2601")
+            o = p.zvirka(x, r, "РІШЕННЯ", {})
+            out.append((o["stan"], o["prymitka"]))
+        return out
+
+    def docx(self, abzatsy, chast="document", tablytsia=False):
+        W, R = p.W[1:-1], p.R[1:-1]
+        adresy = {"r1": self.R, "r2": self.U}
+        bez = lambda s: f'<w:r><w:t xml:space="preserve">{s}</w:t></w:r>'
+        def ab(shm):
+            return "<w:p>" + "".join(bez(s) if isinstance(s, str) else f'<w:hyperlink r:id="{s[1]}">{bez(s[0])}</w:hyperlink>' for s in shm) + "</w:p>"
+        tilo = "".join(map(ab, abzatsy))
+        if tablytsia:
+            tilo = "<w:tbl><w:tr>" + "".join(f"<w:tc>{ab(c)}</w:tc>" for c in abzatsy) + "</w:tr></w:tbl>"
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "a.docx")
+            with zipfile.ZipFile(f, "w") as z:
+                for c in {"document", chast}:
+                    z.writestr(f"word/{c}.xml", f'<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{tilo if c == chast else ""}</w:body></w:document>')
+                z.writestr(f"word/_rels/{chast}.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                           + "".join(f'<Relationship Id="{i}" Target="{a}" TargetMode="External" Type="x"/>' for i, a in adresy.items()) + "</Relationships>")
+            return p.z_docx(f)[0]
+
+    ROZKLADKY = (                                            # X — адреса рішення, Y — адреса ухвали; порядок правильний
+        ("Рішення у справі № 123/1/26 від 01.01.2026 (", ("тут", "X"), "). Ухвала у справі № 123/1/26 від 02.01.2026 (", ("тут", "Y"), ")."),
+        ("Рішення від 01.01.2026 у справі № 123/1/26 (", ("тут", "X"), "). Ухвала від 02.01.2026 у справі № 123/1/26 (", ("тут", "Y"), ")."),
+        ("У справі № 123/1/26: рішення від 01.01.2026 (", ("тут", "X"), "), ухвала від 02.01.2026 (", ("тут", "Y"), ")."),
+        ("У справі № 123/1/26 рішення від 01.01.2026 (", ("тут", "X"), "), залишене без змін постановою апеляційного суду від 02.01.2026 (", ("тут", "Y"), ")."),
+        ("У справі № 123/1/26 ", ("рішення", "X"), " від 01.01.2026 і ", ("ухвала", "Y"), " від 02.01.2026."),
+        ("У справі № 123/1/26 ", ("рішення від 01.01.2026", "X"), ", ", ("ухвала від 02.01.2026", "Y")),
+    )
+
+    def pidstavyty(self, r, x, y):
+        return [s if isinstance(s, str) else (s[0], {"X": x, "Y": y}[s[1]]) for s in r]
+
+    def test_word_i_vynosky(self):
+        for r in self.ROZKLADKY:
+            for chast in ("document", "footnotes", "endnotes"):
+                with self.subTest(r[0], chast=chast):
+                    self.assertEqual([s for s, _ in self.zvir(self.docx([self.pidstavyty(r, "r1", "r2")], chast))], ["збіг"] * 2)
+                    for s, pr in self.zvir(self.docx([self.pidstavyty(r, "r2", "r1")], chast)):
+                        self.assertIn(s, ("увага", "РОЗБІЖНІСТЬ"), pr)
+
+    def test_markdown_i_html(self):
+        for r in self.ROZKLADKY:
+            for rozsh, vyd in ((".md", "[{}]({})"), (".html", '<a href="{1}">{0}</a>')):
+                for x, y, dobre in ((self.R, self.U, True), (self.U, self.R, False)):
+                    s = "".join(q if isinstance(q, str) else vyd.format(*q) for q in self.pidstavyty(r, x, y))
+                    with self.subTest(r[0], rozsh=rozsh, dobre=dobre), tempfile.TemporaryDirectory() as d:
+                        f = os.path.join(d, "a" + rozsh)
+                        with open(f, "w", encoding="utf-8") as h:
+                            h.write(f"<p>{s}</p>" if rozsh == ".html" else s)
+                        for st, pr in self.zvir(p.z_tekstu(f)[0]):
+                            self.assertEqual(st == "збіг", dobre, pr)
+
+    def test_tablytsia_word(self):
+        for x, y, dobre in (("r1", "r2", True), ("r2", "r1", False)):
+            k = [["№ 123/1/26"], ["рішення від 01.01.2026 (", ("тут", x), ")"], ["ухвала від 02.01.2026 (", ("тут", y), ")"]]
+            for s, pr in self.zvir(self.docx(k, tablytsia=True)):
+                self.assertEqual(s == "збіг", dobre, pr)
+        k = [["№ 123/1/26"], ["рішення від 01.01.2026, ухвала від 02.01.2026"], [("тут", "r1")]]     # посилання в окремій клітинці — не видно
+        s, pr = self.zvir(self.docx(k, tablytsia=True))[0]
+        self.assertEqual(s, "увага")
+        self.assertIn("не видно, котрого рішення", pr)
+
+    def test_excel(self):
+        import openpyxl
+
+        def rows(*v, hiper=()):
+            wb = openpyxl.Workbook()
+            wb.active.append(list(v))
+            for i, a in hiper:
+                wb.active.cell(1, i).hyperlink = a
+            with tempfile.TemporaryDirectory() as d:
+                f = os.path.join(d, "a.xlsx")
+                wb.save(f)
+                return p.z_xlsx(f)[0]
+        for x, y, dobre in ((self.R, self.U, True), (self.U, self.R, False)):
+            for s, pr in self.zvir(rows("№ 123/1/26", "рішення від 01.01.2026", "ухвала від 02.01.2026", hiper=((2, x), (3, y)))):
+                self.assertEqual(s == "збіг", dobre, pr)
+            s, pr = self.zvir(rows("№ 123/1/26", "01.01.2026", x, "Ухвалою від 02.01.2026 виправлено описку"))[0]      # дата — в окремій клітинці
+            self.assertEqual(s == "збіг", dobre, pr)
+
+    def test_bez_pozytsii(self):
+        k = "Рішення у справі № 123/1/26 від 01.01.2026. Ухвала у справі № 123/1/26 від 02.01.2026."
+        for i in (self.A, self.B):
+            s, pr = self.zvir([dict(doc_id=i, napys="тут", kontekst=k, de="текст")])[0]
+            self.assertEqual(s, "увага")
+            self.assertIn("не видно, котрого рішення", pr)
+
+    def test_data_zaiavy(self):
+        """«Ухвалою … розглянуто заяву від …» — дата заяви, а не ухвали."""
+        for k in ("Ухвалою у справі № 123/1/26 розглянуто заяву від 02.01.2026 (", "Рішенням у справі № 123/1/26 задоволено позов від 02.01.2026 ("):
+            s, pr = self.zvir(self.docx([[k, ("тут", "r2"), ")."]]))[0]
+            self.assertEqual(s, "увага", k)
+            self.assertIn("не видно, що це дата рішення", pr)
+        for k in ("Ухвалою про відмову в задоволенні заяви у справі № 123/1/26 від 02.01.2026 (", "За заявою сторони постановлено ухвалу від 02.01.2026 у справі № 123/1/26 ("):
+            self.assertEqual(self.zvir(self.docx([[k, ("тут", "r2"), ")."]]))[0], ("збіг", ""), k)
 
 
 class TestVersiia11(unittest.TestCase):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.3.0 (26.12.2026).
+"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.4.0 (26.12.2026).
 
 Автор: В'ячеслав Плескач. Реєстр пропозицій, № 409, 467, 473, 483. Перевіряє кожне посилання на ЄДРСР (reyestr.court.gov.ua/Review/<номер>) за
 метаданими реєстру й шапкою тексту і знаходить справи, які таблиця позицій велить не цитувати. Документа не змінює.
@@ -34,6 +34,10 @@
 датою рішення. «№ А від 01.01.2026. Заяву подано 02.01.2026» — звіряється 01.01.2026. Роль дати не зрозуміла — «увага».
 Так само «увага», коли посилання стоїть одразу після номера іншої справи, ніж та, на рішення в якій воно веде (переставлені адреси).
 
+З 1.4.0 (третій раунд): коли поруч дати кількох актів тієї самої справи («рішення від … (тут), ухвала від … (тут)»), звіряється та, біля якої
+стоїть саме це посилання; не видно, біля котрої (напр., посилання в окремій клітинці таблиці), — «увага». «Ухвалою … розглянуто заяву
+від …» — дата заяви, а не ухвали.
+
 Що означає позначка:
   РОЗБІЖНІСТЬ     номер, дата чи склад суду в документі інші, ніж у реєстрі;
   НЕ ЦИТУВАТИ     рішення (справа й дата) є на аркуші «Не цитувати»; збіг лише за справою — «увага»: у справі може бути інше, чинне рішення;
@@ -49,7 +53,7 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 import kliuch_spravy as ks  # noqa: E402
 
-VERSIIA = '1.3.0'
+VERSIIA = '1.4.0'
 DAVNI = 23_900_000        # до цього номера адреса Review/<n> на сайті веде на інше рішення, ніж doc_id набору
 PACHKA = 200
 ADRESA = re.compile(r'https?://(?:www\.)?reyestr\.court\.gov\.ua/Review/(\d+)', re.I)
@@ -103,7 +107,8 @@ def data_akta(tekst, a, b):
     if PODIIA.search(pered):
         return False
     if re.search(r'\bвід\s*$', pered, re.I):
-        return bool(re.search(AKT, pered, re.I)) or not re.search(NE_AKT, pered, re.I)
+        obiekty = list(re.finditer(rf'\b(?:{AKT}|{NE_AKT})', pered, re.I))            # 1.4.0: «ухвалою … розглянуто заяву від …» — дата заяви,
+        return not obiekty or bool(re.fullmatch(AKT, obiekty[-1][0], re.I))             # а не ухвали: важить найближче слово
     return okremo(tekst, a, b) or bool(SUD_PISLIA.match(tekst[b:]) or SUD_PERED.search(pered))      # «ВС залишив без змін 20.05.2026»
 
 
@@ -195,11 +200,50 @@ def susidnia_sprava(x, k):
     return m[0][0] if re.match(r'^[\s,()–-]*(?:від\s*)?(?:р\.|року)?[\s,()–-]*$', mizh) else ''
 
 
+def data_bilia_posylannia(x):
+    """Дата акта, біля якої стоїть саме це посилання, або '' (не видно): у тексті посилання; одразу після нього («… від <дата>»);
+    найближча перед ним у тому самому реченні; після нього, якщо посилання — на початку речення; єдина клітинка рядка, у якій лише дата.
+    Межа — сусідні посилання абзацу."""
+    def bilia_nomera(s, m):
+        if PODIIA.search(KINETS_RECHENNIA.split(s[max(0, m.start() - 250):m.start()])[-1]):
+            return False
+        return any(DO_NOMERA.match(s[m.end():n.start()]) if n.start() >= m.end() else PISLIA_NOMERA.match(s[n.end():m.start()]) for n in SPRAVA.finditer(s))
+
+    def akty(s):
+        nomery = [n.span() for n in SPRAVA.finditer(s)]
+        return [daty(m[0])[0] for m in DATA.finditer(s) if not any(a < m.end() and m.start() < b for a, b in nomery)
+                and (data_akta(s, m.start(), m.end()) or bilia_nomera(s, m))]
+
+    vlasna = set(daty(x['napys']))
+    if vlasna:
+        return vlasna.pop() if len(vlasna) == 1 else ''
+    if 'pered' in x:
+        pered, pislia = KINETS_RECHENNIA.split(x['pered'])[-1], x['pislia']
+        m = DATA.search(pislia)
+        if m and re.match(r'^\s*\)?\s*від\s+$', pislia[:m.start()], re.I):
+            return daty(m[0])[0]
+        a = akty(pered)
+        if a:
+            return a[-1]
+        a = akty(KINETS_RECHENNIA.split(pislia)[0]) if not pered.strip(' (,)—–-') else []
+        if a:
+            return a[0]
+    klityny = {daty(c)[0] for c in (x.get('riadok_tekst') or x['kontekst']).split(' | ') if DATA.fullmatch(c.strip())}
+    return klityny.pop() if len(klityny) == 1 else ''
+
+
 def ua(data):
     return '.'.join(reversed(data.split('-'))) if data else ''
 
 
 # ---------- посилання документа: [{doc_id, napys, kontekst, de}] ----------
+
+def otochennia(t, posyl):
+    """Текст перед посиланням і після нього до сусідніх посилань того самого абзацу; posyl — [(посилання, початок, кінець)]."""
+    for i, (x, a, b) in enumerate(posyl):
+        x['pered'] = ADRESA.sub(' ', t[posyl[i - 1][2] if i else 0:a])
+        x['pislia'] = ADRESA.sub(' ', t[b:posyl[i + 1][1] if i + 1 < len(posyl) else len(t)])
+
 
 def z_docx(shliakh):
     import xml.etree.ElementTree as ET
@@ -240,11 +284,13 @@ def z_docx(shliakh):
                 obkhid(p, '')
                 t = ''.join(s for s, _ in shmatky)
                 teksty.append(t)
-                poz = 0
+                poz, tut = 0, []
                 for s, a in shmatky:
                     for m in ADRESA.finditer(a or s):
                         out.append(dict(doc_id=m[1], napys=ADRESA.sub('', s).strip() if a else '', kontekst=t, poz=poz, riadok=riadok.get(p), de='виноска' if chast != 'document' else 'текст'))
+                        tut.append((out[-1], poz + (0 if a else m.start()), poz + (len(s) if a else m.end())))
                     poz += len(s)
+                otochennia(t, tut)
             for x in out:                                                                 # у таблиці реквізити часто в сусідній клітинці
                 tr = x.pop('riadok', None)
                 if tr is not None:
@@ -274,6 +320,8 @@ def z_xlsx(shliakh):
                 for m in {m[1]: m for m in ADRESA.finditer(a + ' ' + v[i])}.values():
                     napys = ', '.join(v[shapka[k]] for k in ('склад суду', 'дата', 'справа №', '№ справи') if k in shapka and v[shapka[k]]) if stov.startswith('посилання') else ''
                     out.append(dict(doc_id=m[1], napys=napys, kontekst=' | '.join(v), de=f'{ws.title}, рядок {n}'))
+                    if len({q[1] for q in ADRESA.finditer(a + ' ' + v[i])}) == 1:       # у клітинці одне посилання: її текст — біля нього
+                        otochennia(v[i], [(out[-1], len(v[i]), len(v[i]))])
     return out, '\n'.join(teksty)
 
 
@@ -286,10 +334,14 @@ def z_tekstu(shliakh):
     out = []
     for n, r in enumerate(t.splitlines(), 1):
         chysto = re.sub(r'\[([^\[\]]*)\]\([^()\s]*\)', r'\1', r)
+        tut = []
         for m in ADRESA.finditer(r):
             h = re.search(r'\[([^\[\]]*)\]\($', r[:m.start()])
             pered = re.sub(r'\[([^\[\]]*)\]\([^()\s]*\)', r'\1', r[:h.start()]).replace('\\', '') if h else ''
             out.append(dict(doc_id=m[1], napys=h[1].replace('\\', '').strip() if h else '', kontekst=chysto.replace('\\', ''), de=f'рядок {n}', **(dict(poz=len(pered)) if h else {})))
+            if h:
+                tut.append((out[-1], len(pered), len(pered) + len(h[1].replace('\\', ''))))
+        otochennia(chysto.replace('\\', ''), tut)
     return out, re.sub(r'\]\([^()\s]*\)', ']', t)
 
 
@@ -400,6 +452,12 @@ def zvirka(x, r, tekst, zaborony, nazvani=()):
         bilia, akta, dd = [d for d, v in zi_vsim if v == 2], [d for d, v in zi_vsim if v], [d for d, _ in zi_vsim]
         if o['data'] in dd and not vydno:
             uvahy.append(f"дату {ua(o['data'])} поруч названо, але не видно, якої справи вона стосується")
+        elif o['data'] in dd and len(set(akta)) > 1 and not vlasnyi:       # 1.4.0: кілька актів тієї самої справи — котрого це посилання
+            d = data_bilia_posylannia(x)
+            if not d:
+                uvahy.append(f"поруч дати кількох актів цієї справи ({', '.join(map(ua, dict.fromkeys(akta)))}): не видно, котрого рішення посилання")
+            elif d != o['data']:
+                uvahy.append(f"дата: у реєстрі {ua(o['data'])}, а посилання стоїть біля акта від {ua(d)} — звірити, котрого рішення посилання")
         elif o['data'] in dd and bilia and o['data'] not in bilia:
             if o['data'] in akta:                            # «рішення у справі № А від … залишено без змін постановою від …»
                 uvahy.append(f"дата: біля номера справи — {', '.join(map(ua, bilia[:3]))}, а дату з реєстру {ua(o['data'])} названо окремо; звірити, котрого рішення посилання")
