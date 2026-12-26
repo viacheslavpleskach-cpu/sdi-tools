@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.1.0 (26.12.2026).
+"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.2.0 (26.12.2026).
 
-Автор: В'ячеслав Плескач. Реєстр пропозицій, № 409, 467. Перевіряє кожне посилання на ЄДРСР (reyestr.court.gov.ua/Review/<номер>) за
+Автор: В'ячеслав Плескач. Реєстр пропозицій, № 409, 467, 473. Перевіряє кожне посилання на ЄДРСР (reyestr.court.gov.ua/Review/<номер>) за
 метаданими реєстру й шапкою тексту і знаходить справи, які таблиця позицій велить не цитувати. Документа не змінює.
 
   python3 -I perevirka_posylan.py --dokument analiz.docx [інший.md таблиця.xlsx] [--tablytsia kalendar.xlsx] [--teka posylannia_dani] [--out posylannia]
@@ -25,6 +25,10 @@
 його названо біля цієї справи деінде в документі, повторні згадки не позначаються. Склад із сусідніх слів лише знімає позначку
 «не названо»: розбіжність за ним не встановлюється, бо слово «палата» поруч може стосуватися іншої постанови.
 
+З 1.2.0 (зовнішній аудит 26.12.2026, № 1): коли поруч названо кілька справ, дата звіряється лише та, що стоїть біля номера цієї справи
+(«№ А від … та № Б від …», «від … у справі № А», перелік номерів і стільки ж дат у тому самому порядку); раніше «збіг» давала й дата
+сусідньої справи. Не видно, котрої справи дата, — «увага». Номер у посиланні, а дата одразу після нього — звіряється й вона.
+
 Що означає позначка:
   РОЗБІЖНІСТЬ     номер, дата чи склад суду в документі інші, ніж у реєстрі;
   НЕ ЦИТУВАТИ     рішення (справа й дата) є на аркуші «Не цитувати»; збіг лише за справою — «увага»: у справі може бути інше, чинне рішення;
@@ -40,7 +44,7 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 import kliuch_spravy as ks  # noqa: E402
 
-VERSIIA = '1.1.0'
+VERSIIA = '1.2.0'
 DAVNI = 23_900_000        # до цього номера адреса Review/<n> на сайті веде на інше рішення, ніж doc_id набору
 PACHKA = 200
 ADRESA = re.compile(r'https?://(?:www\.)?reyestr\.court\.gov\.ua/Review/(\d+)', re.I)
@@ -68,6 +72,67 @@ def spravy(tekst):
 def kliuch_porivniannia(s):
     """Ключ справи без різниці між схожими літерами кирилиці й латиниці."""
     return ks.kliuch(s).upper().translate(DVIINYKY)
+
+
+DO_NOMERA = re.compile(r'^\s*(?:р\.|року)?[\s,()|–-]*(?:(?:у|в|по|за)\s+)?(?:\w+\s+)?(?:справ\w*)?\s*(?:№|N)?\s*$', re.I)   # «від <дата> у справі № <номер>»
+PISLIA_NOMERA = re.compile(r'^[\s,(|–-]*(?:від|за)?\s*$', re.I)                                                              # «№ <номер> від <дата>»
+
+
+def daty_spravy(tekst, k):
+    """(дати справи з ключем k, чи видно, що це її дати) — коли в тексті кілька справ. Дата належить номеру, біля якого стоїть;
+    перелік номерів і стільки ж дат за ним — за порядком; кілька номерів і інша кількість дат — ([усі дати], False)."""
+    t = [('s', m.start(), m.end(), kliuch_porivniannia(m[0])) for m in SPRAVA.finditer(tekst)]
+    zainiato = [(a, b) for _, a, b, _ in t]
+    t += [('d', m.start(), m.end(), daty(m[0])[0]) for m in DATA.finditer(tekst) if not any(a < m.end() and m.start() < b for a, b in zainiato)]
+    t.sort(key=lambda x: x[1])
+    persha_sprava = bool(t) and t[0][0] == 's'
+    svoi, neiasni, i = [], [], 0
+    chyia, slabko = {}, {}                                   # індекс дати → індекс справи; slabko — дата стоїть перед номером через інші слова
+    while i < len(t):                                        # ділянки «справи підряд, потім дати підряд»
+        j = i
+        while j < len(t) and t[j][0] == 's':
+            j += 1
+        m = j
+        while m < len(t) and t[m][0] == 'd':
+            m += 1
+        spr, dd = list(range(i, j)), list(range(j, m))
+        if dd and m < len(t):                                # остання дата ділянки може стосуватися наступного номера
+            d = dd[-1]
+            mizh = tekst[t[d][2]:t[m][1]]                    # сила зв'язку: 2 — «у справі №», «№ … від»; 1 — кома чи пропуск; 0 — інші слова
+            do = (2 if 'справ' in mizh.lower() else 1) if DO_NOMERA.match(mizh) else 0
+            mizh = tekst[t[spr[-1]][2]:t[d][1]] if len(dd) == 1 and spr else 'х'
+            pislia = (2 if re.match(r'^\s*\(?\s*від\s*$', mizh, re.I) else 1) if PISLIA_NOMERA.match(mizh) else 0
+            if do > pislia or do and do == pislia and not persha_sprava:
+                chyia[d] = m
+                dd.pop()
+            elif not spr:
+                slabko[d] = m
+                dd.pop()
+        riznykh = len({t[s][3] for s in spr})
+        if len(spr) > 1 and riznykh > 1 and len(dd) > 1:
+            if len(spr) == len(dd):
+                chyia.update(zip(dd, spr))
+            elif any(t[s][3] == k for s in spr):
+                neiasni += [t[d][3] for d in dd]
+        elif spr:
+            chyia.update((d, spr[-1]) for d in dd)
+            if len(dd) == 1 and len(spr) > 1 and any(t[s][3] == k for s in spr[:-1]):
+                svoi.append(t[dd[0]][3])                     # «у справах № А, № Б від …»: одна дата на всіх
+        i = m if m > i else i + 1
+    svoi = [t[d][3] for d, s in sorted(chyia.items()) if t[s][3] == k] + svoi
+    svoi = svoi or [t[d][3] for d, s in slabko.items() if t[s][3] == k and not neiasni]
+    return (svoi, True) if svoi else (neiasni, False)
+
+
+def data_poruch(x):
+    """Дата одразу після посилання («[№ А](…) від …») або ''."""
+    k, n = x['kontekst'], x['napys']
+    i = k.find(n, max(0, x.get('poz', 0))) if n else -1
+    i = k.find(n) if i < 0 and n else i
+    if i < 0:
+        return ''
+    m = DATA.search(k, i + len(n))
+    return daty(m[0])[0] if m and re.match(r'^[\s,()]*від\s+$|^\s*\(\s*$', k[i + len(n):m.start()], re.I) else ''
 
 
 def ua(data):
@@ -261,13 +326,24 @@ def zvirka(x, r, tekst, zaborony, nazvani=()):
     dzh = x['napys'] if vlasnyi else x['kontekst']
     nom, dd = spravy(dzh), daty(dzh)
     if k and not vlasnyi and k not in map(kliuch_porivniannia, nom) and k in map(kliuch_porivniannia, spravy(x.get('riadok_tekst', ''))):
-        nom, dd = [r['cause_num']], daty(x['riadok_tekst'])  # номер — в іншій клітинці того самого рядка таблиці
+        dzh = x['riadok_tekst']
+        nom, dd = spravy(dzh), daty(dzh)  # номер — в іншій клітинці того самого рядка таблиці
     if not k:
         uvahy.append('у реєстрі немає номера справи: звірено лише дату')
     elif not nom:
         uvahy.append('номера справи поруч із посиланням немає')
     elif k not in map(kliuch_porivniannia, nom):
         pomylky.append(f"номер справи: у реєстрі № {r['cause_num']}, у документі № {', № '.join(nom[:3])}")
+    if k and dd and len({kliuch_porivniannia(s) for s in nom}) > 1 and k in map(kliuch_porivniannia, nom):
+        dd, vydno = daty_spravy(dzh, k)
+        if dd and not vydno and o['data'] in dd:
+            uvahy.append(f"дату {ua(o['data'])} поруч названо, але не видно, якої справи вона стосується")
+    if vlasnyi and not dd and not daty(x['napys']) and data_poruch(x):
+        d = data_poruch(x)
+        dd = [d]
+        if d != o['data']:                                   # дата поруч, а не в самому посиланні — для перегляду
+            uvahy.append(f"дата: у реєстрі {ua(o['data'])}, у документі {ua(d)} (одразу після посилання)")
+            dd = [d, o['data']]
     if not dd:
         bez_daty = True
     elif o['data'] not in dd:

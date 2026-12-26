@@ -109,6 +109,64 @@ class TestZvirka(unittest.TestCase):
         self.assertEqual(stan("05.03.2026, № 999/10/25", tekst="")[0], "не перевірено")
 
 
+class TestParaNomerData(unittest.TestCase):
+    """1.2.0 (зовнішній аудит 26.12.2026, № 1): дата сусідньої справи в тому самому абзаці не підтверджує цієї."""
+    A, B, D, D2 = "№ 999/10/25", "№ 999/20/25", "05.03.2026", "06.04.2026"        # справа A — від D (реєстр)
+
+    def u(self, k, napys="тут"):
+        return stan(napys, kontekst=k)
+
+    def test_chuzha_data(self):
+        A, B, D, D2 = self.A, self.B, self.D, self.D2
+        for k in (f"{A} від {D2} та {B} від {D}", f"{B} від {D} та {A} від {D2}", f"{A} від {D2}, {B} від {D}", f"{A} від {D2}; {B} від {D}",
+                  f"постанови від {D2} у справі {A} та від {D} у справі {B}", f"{D2}, {A}; {D}, {B}", f"{A} ({D2}), {B} ({D})",
+                  f"у справах {A} та {B} від {D2} та {D} відповідно", f"{A}; {B} | {D2}; {D}",
+                  f"{A} від 6 квітня 2026 року та {B} від 5 березня 2026 року"):
+            with self.subTest(k):
+                s, p_ = self.u(k)
+                self.assertEqual(s, "увага", p_)
+                self.assertIn("у документі 06.04.2026", p_)
+                s, p_ = self.u("", napys=k)                                       # обидві пари — в тексті самого посилання
+                self.assertIn(s, ("РОЗБІЖНІСТЬ", "увага"), p_)
+                self.assertIn("у документі 06.04.2026", p_)
+
+    def test_vlasna_data(self):
+        A, B, D, D2 = self.A, self.B, self.D, self.D2
+        for k in (f"{A} від {D} та {B} від {D2}", f"{B} від {D2} та {A} від {D}", f"постанови від {D} у справі {A} та від {D2} у справі {B}", f"{D}, {A}; {D2}, {B}",
+                  f"у справах {A} та {B} від {D} та {D2} відповідно", f"{A}; {B} | {D}; {D2}", f"{A} від {D}, постанова від {D2} у справі {B}",
+                  f"у справах {A}, {B} від {D}", f"{A} від {D} (див. також {A} і {B} від {D2})"):
+            with self.subTest(k):
+                self.assertEqual(self.u(k), ("збіг", ""))
+                self.assertEqual(self.u("", napys=k), ("збіг", ""))
+
+    def test_riadok_tablytsi_z_datoiu_v_nazvi(self):
+        """Дата в назві питання («станом на 01.01.2026») не зсуває пар далі в рядку."""
+        A, B, D, D2 = self.A, self.B, self.D, self.D2
+        k = f"Довідка на 01.01.2026: чи видавати | ні | {B} від {D2} № 999/30/25 від 07.05.2026 | так | {A} від {D} № 999/40/25 від 08.05.2026"
+        self.assertEqual(self.u(k), ("збіг", ""))
+        self.assertIn("у документі 06.04.2026", self.u(k.replace(D2, "09.05.2026").replace(D, D2))[1])
+        self.assertEqual(self.u(f"Відмова до 28.08.2025 | розходяться | {A} від {D} {B} від {D2}"), ("збіг", ""))
+        self.assertEqual(self.u(f"{D} | палата, пенсії | {A} | див. також {B}"), ("збіг", ""))
+
+    def test_ne_vydno_chyia_data(self):
+        A, B, D, D2 = self.A, self.B, self.D, self.D2
+        s, p_ = self.u(f"у справах {A}, {B} від {D}, {D2}, 07.05.2026")
+        self.assertEqual(s, "увага")
+        self.assertIn("якої справи", p_)
+        self.assertEqual(self.u(f"{B} від {D} та {A}"), ("збіг", "дату не названо"))      # D — дата іншої справи
+
+    def test_data_odrazu_pislia_posylannia(self):
+        """Номер — у посиланні, дата — поруч із ним: раніше лише «дату не названо», навіть коли дата хибна."""
+        s, p_ = self.u(f"Див. {self.A} від {self.D2} та інші", napys=self.A)
+        self.assertEqual(s, "увага")
+        self.assertIn("у документі 06.04.2026", p_)
+        self.assertEqual(self.u(f"Див. {self.A} від {self.D} та інші", napys=self.A), ("збіг", ""))
+        self.assertEqual(self.u(f"Див. {self.A}, у якій 06.04.2026 відкрито провадження", napys=self.A), ("збіг", "дату не названо"))
+
+    def test_odna_sprava(self):
+        self.assertEqual(self.u(f"Рішення від 01.02.2025 скасовано постановою від {self.D} у справі {self.A}"), ("збіг", ""))
+
+
 class TestVersiia11(unittest.TestCase):
     """1.1.0, № 467: схожі літери в номері, номери «2а-…», склад суду поруч із посиланням."""
 

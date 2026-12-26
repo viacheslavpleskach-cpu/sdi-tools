@@ -74,10 +74,51 @@ class Stany(unittest.TestCase):
 
     def test_likarski_zasoby(self):
         n = "Заяву про зупинення торгівлі лікарськими засобами розглянуто за статтею 284-1 КАС. "
-        z = S.perevirka("РІШЕННЯ за заявою органу державного контролю до ТОВ «Вигадка» про зупинення торгівлі. " + n + D30)
+        z = S.perevirka("РІШЕННЯ за заявою органу державного контролю до ТОВ «Вигадка» про зупинення торгівлі. " + n + D30, data="2027-01-01")
         self.assertEqual((z["stan"], z["stattia"], z["treba"]), ("розбіжність", "284-1", "10"))
-        self.assertEqual(stan("РІШЕННЯ за заявою органу державного контролю. " + n + D10), "збігається")
+        self.assertEqual(stan("РІШЕННЯ за заявою органу державного контролю. " + n + D10, data="2027-01-01"), "збігається")
         self.assertFalse(S.stattia_u_teksti("стаття 284-1 КАС", "284"))
+
+    def test_norma_shche_ne_chynna(self):
+        """Зовнішній аудит 26.12.2026, № 2: ст. 284-1 КАС діє з 01.01.2027, а «збігається» було й для раніших рішень."""
+        t = "РІШЕННЯ за заявою органу державного контролю. Лікарські засоби, стаття 284-1 КАС. ВИРІШИВ: заяву задовольнити. " + D10
+        self.assertEqual(stan(t, data="2026-12-31"), "норма ще не чинна")
+        self.assertEqual(stan(t, data="2027-01-01"), "збігається")
+        self.assertEqual(stan(D10, stattia="284-1", data="2026-12-31"), "норма ще не чинна")
+        z = S.perevirka(t, data="")                                                    # дати рішення у вибірці немає
+        self.assertEqual(z["stan"], "норма ще не чинна")
+        self.assertIn("дати рішення немає", z["prymitka"])
+        z = S.perevirka(VYK + "Стаття 284-1 КАС, лікарські засоби. " + NOR + D10, data="2026-12-31")   # чинна норма — далі як завжди
+        self.assertEqual((z["stan"], z["stattia"]), ("збігається", "287"))
+
+    def test_strok_lyshe_z_rezoliutyvnoi(self):
+        """Зовнішній аудит 26.12.2026, № 3: строк з історії справи підтверджував роз'яснення, якого в рішенні немає."""
+        t = VYK + "Апеляційну скаргу подано протягом 10 днів. " + NOR
+        z = S.perevirka(t)
+        self.assertEqual((z["stan"], z["nazvano"]), ("строку не названо", ""))
+        self.assertEqual(stan(t + D10), "збігається")
+        self.assertEqual(stan(t + D30), "розбіжність")
+        # «суд, який ухвалив рішення» в останньому абзаці — не початок резолютивної частини
+        self.assertEqual(stan(VYK + NOR + D10 + " Скарга подається через суд, який ухвалив оскаржуване рішення."), "збігається")
+
+    def test_pochatok_stroku(self):
+        """Зовнішній аудит 26.12.2026, № 11: ч. 6 ст. 287 — з дня проголошення."""
+        r = VYK + NOR + "Апеляційна скарга подається протягом десяти днів з дня "
+        z = S.perevirka(r + "отримання копії рішення.")
+        self.assertEqual(z["stan"], "збігається")
+        self.assertIn("початок строку", z["prymitka"])
+        self.assertIn("ч. 1 ст. 295", S.perevirka(r + "складення повного судового рішення.")["prymitka"])
+        self.assertEqual(S.perevirka(r + "його проголошення.")["prymitka"], "")
+        self.assertEqual(S.perevirka(r + "його проголошення, а якщо проголошено вступну та резолютивну частини, — з дня складення повного рішення.")["prymitka"], "")
+        self.assertEqual(S.perevirka("ВИРІШИВ: позов задовольнити. Апеляційна скарга подається протягом 30 днів з дня складення повного рішення.")["prymitka"], "")
+
+    def test_kilka_statei_z_odnym_strokom(self):
+        """Зовнішній аудит 26.12.2026, № 15: ст. 286 і 288 по 10 днів — «кілька норм», як обіцяє опис."""
+        t = "Вступ без ознак. " * 200 + "Статті 286, 288 КАС: адміністративне правопорушення, примусове видворення. ВИРІШИВ: відмовити. "
+        z = S.perevirka(t + D10)
+        self.assertEqual((z["stan"], z["stattia"], z["treba"]), ("кілька норм", "286, 288", "10"))
+        self.assertIn("строк однаковий", z["prymitka"])
+        self.assertEqual(stan(t + D30), "розбіжність")                                # 30 днів не підходить за жодною
 
     def test_kilka_norm(self):
         t = "Вступ без ознак. " * 200 + "Статті 283, 289-4 КАС: адміністративний арешт, медіа. "
@@ -135,6 +176,18 @@ class Komandy(unittest.TestCase):
         with open(vykh + ".tsv", encoding="utf-8") as f:
             s = {x["doc_id"]: x["stan"] for x in csv.DictReader(f, delimiter="\t")}
         self.assertEqual(s, {"1": "розбіжність", "3": "збігається", "4": "тексту немає", "../1": "тексту немає"})
+
+    def test_data_rishennia(self):
+        t = "РІШЕННЯ за заявою органу державного контролю. Лікарські засоби, стаття 284-1 КАС. ВИРІШИВ: заяву задовольнити. " + D10
+        p = self.shliakh("1.txt", t)
+        self.shliakh("2.txt", t)
+        self.assertEqual(zapusk("proiekt", "--fail", p, "--data", "31.12.2026")[0], 1)
+        self.assertEqual(zapusk("proiekt", "--fail", p, "--data", "2027-01-01")[0], 0)
+        self.assertEqual(zapusk("proiekt", "--fail", p, "--data", "31.02.2027")[0], 2)
+        v, vykh = self.shliakh("v.tsv", "doc_id\tcause_num\tadjudication_date\n1\t000/1/26\t2026-12-31\n2\t000/2/27\t2027-01-01\n"), os.path.join(self.t.name, "rez")
+        self.assertEqual(zapusk("vybirka", "--in", v, "--dir", self.t.name, "--out", vykh)[0], 0)
+        with open(vykh + ".tsv", encoding="utf-8") as f:
+            self.assertEqual([x["stan"] for x in csv.DictReader(f, delimiter="\t")], ["норма ще не чинна", "збігається"])
 
     def test_vybirka_bez_kolonky(self):
         self.assertEqual(zapusk("vybirka", "--in", self.shliakh("p.tsv", "id\n1\n"), "--dir", self.t.name)[0], 2)

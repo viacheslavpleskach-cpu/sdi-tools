@@ -312,6 +312,47 @@ class PeredPush(unittest.TestCase):
         (d / ".github" / "workflows" / "p.yml").write_text(
             "name: П\non: push\njobs:\n  r:\n    runs-on: ubuntu-latest\n    steps:\n" + krok, encoding="utf-8")
 
+    def test_probna_zbirka_publichnoho_plahina(self):
+        """1.10 (№ 475): зміна файла, з якого складено публічний плагін, — пробна збірка; лише номер версії чи інші файли — ні."""
+        s = self.tmp / "susidy"
+        z = s / "edrsr-tool" / "vitryna" / "zbyrach"
+        z.mkdir(parents=True)
+        (s / "espl-hudoc").mkdir()
+        (z / "zibraty.py").write_text("import sys\nt = open(sys.argv[sys.argv.index('--sdi') + 1] + '/skills/praktyka-espl/SKILL.md', encoding='utf-8').read()\n"
+                                      "if 'реєстр пропозицій' in t:\n    print('ЗУПИНЕНО: недозволена згадка')\n    sys.exit(3)\n", encoding="utf-8")
+        env = dict(os.environ, PERED_PUSH_SUSIDY=str(s))
+
+        def pp():
+            r = subprocess.run([sys.executable, "-I", "skil/pered_push.py"], cwd=self.a, capture_output=True, text=True, env=env)
+            return r.returncode, r.stdout + r.stderr
+        self.zmina(self.a, {"x.py": "a = 5\nb = 2\nc = 3\n"}, "Інший файл.")
+        kod, t = pp()
+        self.assertEqual(kod, 0, t)
+        self.assertNotIn("публічного плагіна", t)
+        (self.a / "skills" / "praktyka-espl").mkdir(parents=True)
+        f = "skills/praktyka-espl/SKILL.md"
+        self.zmina(self.a, {f: "# ЄСПЛ\n\nВерсія плагіна sdi-tools: 1.0.1 (01.12.2026).\n\nНовий розділ (реєстр пропозицій, № 1).\n"}, "Скіл ЄСПЛ.")
+        kod, t = pp()
+        self.assertEqual(kod, 1, t)
+        self.assertIn("не збереться (код 3)", t)
+        self.assertIn("недозволена згадка", t)
+        p = self.a / f
+        p.write_text(p.read_text(encoding="utf-8").replace(" (реєстр пропозицій, № 1)", ""), encoding="utf-8")
+        g(self.a, "commit", "-qam", "виправлено")
+        kod, t = pp()
+        self.assertEqual(kod, 0, t)
+        self.assertIn("пробна збірка публічного плагіна sudova-praktyka — OK", t)
+        g(self.a, "push", "-q", "origin", "HEAD:main")
+        self.zmina(self.a, {"y.py": "y = 2\n"}, "Лише версія в SKILL.md.")                  # versiia.py змінює рядок версії в усіх скілах
+        kod, t = pp()
+        self.assertEqual(kod, 0, t)
+        self.assertNotIn("публічного плагіна", t)
+        env["PERED_PUSH_SUSIDY"] = str(self.tmp / "nemaie")
+        self.zmina(self.a, {f: p.read_text(encoding="utf-8") + "Ще речення.\n"}, "Без сусідів.")
+        kod, t = pp()
+        self.assertEqual(kod, 0, t)
+        self.assertIn("НЕ виконано", t)
+
     def test_procesy_bash_n(self):
         # 1.3 (запис 190): незакритий if у кроці процесу — код 1 до push; ${{ … }} не заважає перевірці
         self.proces(self.a, 'if [ "${{ github.event_name }}" = push ]; then\n  echo ok\n')

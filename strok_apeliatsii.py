@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""strok_apeliatsii.py — чи правильний строк апеляційного оскарження названо в рішенні адмінсуду. Версія 1.1 (26.12.2026).
+"""strok_apeliatsii.py — чи правильний строк апеляційного оскарження названо в рішенні адмінсуду. Версія 1.2 (26.12.2026).
 
-Автор: В'ячеслав Плескач. Реєстр пропозицій, № 421, 453 (аналіз КОАС, напрями 7, 12). Стандартна резолютивна частина згадує 30 днів, а для
+Автор: В'ячеслав Плескач. Реєстр пропозицій, № 421, 453, 473 (аналіз КОАС, напрями 7, 12). Стандартна резолютивна частина згадує 30 днів, а для
 термінових справ КАС установлює коротші строки (ст. 282 — два дні, ст. 287 — десять тощо). Скрипт порівнює строк, названий у
 рішенні, зі строком спеціальної норми.
 
-  python3 -I strok_apeliatsii.py proiekt --fail rishennia.docx [ще.txt …] [--stattia 287]
-        власний проєкт рішення (DOCX, TXT, MD); --stattia — якщо спеціальна норма відома, а в тексті її не названо
+  python3 -I strok_apeliatsii.py proiekt --fail rishennia.docx [ще.txt …] [--stattia 287] [--data 31.12.2026]
+        власний проєкт рішення (DOCX, TXT, MD); --stattia — якщо спеціальна норма відома, а в тексті її не названо;
+        --data — дата рішення (типово сьогодні)
   python3 -I strok_apeliatsii.py vybirka --in vybirka.tsv --dir texts [--out strok]
         вибірка edrsr_vybirka.py meta (doc_id; cause_num, adjudication_date, category_name, web_url — якщо є) і тека текстів:
         <out>.tsv (рядок на рішення) і зведення за статтями в консолі
@@ -19,11 +20,15 @@
 (ст. 283 діє для заяв). Якщо підходить кілька статей — «кілька норм», вирішує людина.
 Стани: «збігається»; «розбіжність» — названо лише інший строк; «названо обидва» — і спеціальний, і інший (прочитати, котрий
 стосується рішення); «лише норма» — строку немає, але в абзаці про оскарження названо статтю; «строку не названо»;
-«кілька норм»; «загальний порядок» — ознак спеціальної норми немає; «тексту немає».
+«кілька норм»; «норма ще не чинна» — стаття набирає чинності після дати рішення; «загальний порядок» — ознак спеціальної норми немає; «тексту немає».
 Код виходу proiekt і norma: 0 — зауважень немає, 1 — є, 2 — помилка вхідних даних.
 
 Перевірка 25.12.2026 на рішеннях КОАС 2025–2026 (8 107 документів, 1 026 — щодо виконавців): 40 випадкових «розбіжностей» за ст. 287 і всі
 24 за ст. 282, 283, 289-2 переглянуто за вступом і абзацом про оскарження — спеціальну норму визначено правильно; пропуски не вимірювалися.
+
+З 1.2 (зовнішній аудит 26.12.2026, № 2, 3, 11, 15): строк шукається лише в резолютивній частині; стаття застосовується з дати, коли
+набрала чинності; дві статті з однаковим строком — теж «кілька норм»; коли названо інший початок строку, ніж у нормі (отримання
+копії замість проголошення), стан оцінює лише тривалість, а про початок — окрема примітка.
 
 Межі. Лише рішення першої інстанції за КАС. «Розбіжність» — кандидат для читання, а не встановлена помилка: справу могли розглянути
 в загальному порядку (зокрема за заявою податкового органу після відмови за ст. 283), а судове рішення могло стосуватися й інших
@@ -32,11 +37,11 @@
 """
 import argparse, collections, csv, datetime, os, re, sys
 
-VERSIIA = '1.1'
+VERSIIA = '1.2'
 REDAKTSIIA = '23.10.2026'
 NABUVAIE = {'284-1': '2027-01-01'}               # стаття ще не чинна: до цієї дати в тексті КАС її немає
-STANY = ('збігається', 'розбіжність', 'названо обидва', 'лише норма', 'строку не названо', 'кілька норм', 'загальний порядок', 'тексту немає')
-POHANI = ('розбіжність', 'названо обидва', 'лише норма', 'строку не названо', 'кілька норм')
+STANY = ('збігається', 'розбіжність', 'названо обидва', 'лише норма', 'строку не названо', 'кілька норм', 'норма ще не чинна', 'загальний порядок', 'тексту немає')
+POHANI = ('розбіжність', 'названо обидва', 'лише норма', 'строку не названо', 'кілька норм', 'норма ще не чинна')
 
 # стаття: (днів, словами, ознака предмета в тексті, категорія реєстру, уривок норми для звірки)
 NORMY = {
@@ -78,6 +83,24 @@ AUDYT = re.compile(r'аудиторськ\w+\s+служб|держаудитсл
 NASTUPNYI = re.compile(r'не\s+пізніше\s+(?:дня,\s+)?наступного', re.I)
 
 
+def rozr(slovo):
+    """«вирішив» і «В И Р І Ш И В»."""
+    return r'\s*'.join(slovo)
+
+
+VYSNOVOK = re.compile(rf'(?<![а-яіїєґ])(?:{rozr("вирішив")}|{rozr("ухвалив")}|{rozr("постановив")})(?![а-яіїєґ])\s*:?'
+                      r'|(?<![а-яіїєґ])(?:вирішил|ухвалил|постановил)[аи]\s*:', re.I)
+POCHATOK = (('отримання чи вручення', r'отриманн|одержанн|врученн'), ('складення', r'складенн|складанн|виготовленн'))
+
+
+def podil(t):
+    """(вступ і мотиви, резолютивна частина); немає слова «вирішив» — резолютивної не знайдено. Слово з двокрапкою чи великими
+    літерами важить більше: «через суд, який ухвалив рішення» — ще не початок резолютивної частини."""
+    m = list(VYSNOVOK.finditer(t))
+    x = ([y for y in m if ':' in y.group() or re.sub(r'\W', '', y.group()).isupper()] or m or [None])[-1]
+    return (t[:x.start()], t[x.end():].strip()) if x else (t, '')
+
+
 def stattia_u_teksti(t, nomer):
     """Чи названо статтю разом із КАС: «статті 287 КАС», «статтями 9, 77, 287 Кодексу адміністративного …»."""
     n = re.escape(nomer).replace(r'\-', '[-–]')
@@ -113,8 +136,8 @@ def normy_dlia(t, katehoriia=''):
 
 
 def abzats_oskarzhennia(t):
-    """Речення кінцевої частини про апеляційне оскарження."""
-    kinets = t[-3500:]
+    """Речення резолютивної частини про апеляційне оскарження; без слова «вирішив» — кінця тексту."""
+    kinets = (podil(t)[1] or t)[-3500:]
     rech = re.split(r'(?<=[.;:])(?<!\bст\.)(?<!\bч\.)(?<!\bп\.)\s+(?=[А-ЯІЇЄҐ\d])', kinets)
     return ' '.join(r for r in rech if re.search(r'апеляц', r, re.I) and re.search(r'оскарж|пода(?:н|ється|ються|ти)|днів|денн', r, re.I))
 
@@ -134,17 +157,37 @@ def stroky(s):
     return rez
 
 
-def perevirka(tekst, katehoriia='', stattia=None):
-    """→ dict(stan, stattia, treba, nazvano, uryvok)."""
+def pochatok_stroku(a, statti):
+    """Примітка, якщо в роз'ясненні початок строку інший, ніж у нормі («з дня проголошення»; ст. 284 — постановлення)."""
+    if not statti or re.search(r'проголошенн|постановленн|наступного', a, re.I):
+        return ''
+    for nazva, v in POCHATOK:
+        if re.search(rf'з\s+(?:дня|дати|моменту|часу)\s+[^.;]{{0,40}}?(?:{v})', a, re.I):
+            return (f"початок строку — з дня {'складення' if nazva == 'складення' else 'отримання чи вручення'}, а в ст. {', '.join(statti)} — інакше: звірити"
+                    + (' (письмове провадження чи скорочене рішення — ч. 1 ст. 295)' if nazva == 'складення' else ''))
+    return ''
+
+
+def perevirka(tekst, katehoriia='', stattia=None, data=None):
+    """→ dict(stan, stattia, treba, nazvano, uryvok, prymitka). data — дата рішення РРРР-ММ-ДД; None — сьогодні, '' — невідома."""
     t = re.sub(r'\s+', ' ', tekst or '').strip()
     if not t:
         return dict(stan='тексту немає', stattia='', treba='', nazvano='', uryvok='', prymitka='')
     n = [stattia] if stattia else normy_dlia(t, katehoriia)
+    na = datetime.date.today().isoformat() if data is None else data
+    ne_chynni = [x for x in n if na < NABUVAIE.get(x, '')]          # '' (дати немає) менше за будь-яку дату: потрібна звірка
+    n = [x for x in n if x not in ne_chynni]
     a = abzats_oskarzhennia(t)
     nazvani = stroky(a)
     m = re.search(r'протягом|строк\w*\s+(?:на|для)\s|денн\w+\s+строк', a, re.I)
+    prymitky = ['пропущено слово «днів»'] if any(v.search(a) for v in BEZ_SLOVA.values()) else []
+    prymitky += [x for x in [pochatok_stroku(a, n)] if x]
     z = dict(stattia=', '.join(n), treba='', nazvano=', '.join(map(str, sorted(nazvani))), uryvok=a[max(0, m.start() - 150) if m else 0:][:400],
-             prymitka='пропущено слово «днів»' if any(v.search(a) for v in BEZ_SLOVA.values()) else '')
+             prymitka='; '.join(prymitky))
+    if ne_chynni and not n:
+        x = ne_chynni[0]
+        return dict(z, stan='норма ще не чинна', stattia=x, treba=str(NORMY[x][0]), prymitka='; '.join(
+            [f"ст. {x} набирає чинності {'.'.join(reversed(NABUVAIE[x].split('-')))}" + ('' if na else ', а дати рішення немає: звірити')] + prymitky))
     if not n:
         return dict(z, stan='загальний порядок')
     treba = {NORMY[x][0] for x in n}
@@ -152,6 +195,8 @@ def perevirka(tekst, katehoriia='', stattia=None):
         return dict(z, stan='кілька норм', treba=', '.join(map(str, sorted(treba))))
     d = treba.pop()
     z['treba'] = str(d)
+    if len(n) > 1 and nazvani == {d}:
+        return dict(z, stan='кілька норм', prymitka='; '.join(['строк однаковий за кожною, яка саме застосовна — вирішує людина'] + prymitky))
     if d in nazvani:
         return dict(z, stan='збігається' if nazvani == {d} else 'названо обидва')
     if nazvani:
@@ -175,10 +220,19 @@ def chytaty(shliakh):
         return f.read()
 
 
+def data_iso(s):
+    """ДД.ММ.РРРР чи РРРР-ММ-ДД → РРРР-ММ-ДД; дати немає в календарі — помилка."""
+    m = re.fullmatch(r'(\d{2})\.(\d{2})\.(\d{4})', s.strip())
+    try:
+        return datetime.date.fromisoformat(f'{m[3]}-{m[2]}-{m[1]}' if m else s.strip()).isoformat()
+    except ValueError:
+        raise ValueError(f'--data {s}: потрібна дата ДД.ММ.РРРР') from None
+
+
 def cmd_proiekt(a):
-    kod = 0
+    kod, na = 0, data_iso(a.data) if a.data else None
     for f in a.fail:
-        z = perevirka(chytaty(f), stattia=a.stattia)
+        z = perevirka(chytaty(f), stattia=a.stattia, data=na)
         if z['stan'] in POHANI:
             kod = 1
         print(f"{'⚠' if z['stan'] in POHANI else '✓'} {os.path.basename(f)}: {z['stan']}")
@@ -212,7 +266,7 @@ def cmd_vybirka(a):
         if r['doc_id'].isdigit() and os.path.exists(f):
             with open(f, encoding='utf-8', errors='replace') as h:
                 t = h.read()
-        z = perevirka(t, r.get('category_name') or '')
+        z = perevirka(t, r.get('category_name') or '', data=k[1])
         if z['stan'] != 'тексту немає':
             bacheni.add(k)
         rez.append(dict(doc_id=r['doc_id'], cause_num=r.get('cause_num', ''), data=k[1], **z, web_url=r.get('web_url', '')))
@@ -269,7 +323,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description='Строк апеляційного оскарження в рішенні адмінсуду проти спеціальної норми КАС')
     p.add_argument('--versiia', action='version', version=VERSIIA)
     s = p.add_subparsers(dest='cmd', required=True)
-    x = s.add_parser('proiekt'); x.add_argument('--fail', nargs='+', required=True); x.add_argument('--stattia', choices=sorted(NORMY)); x.set_defaults(f=cmd_proiekt)
+    x = s.add_parser('proiekt'); x.add_argument('--fail', nargs='+', required=True); x.add_argument('--stattia', choices=sorted(NORMY)); x.add_argument('--data'); x.set_defaults(f=cmd_proiekt)
     x = s.add_parser('vybirka'); x.add_argument('--in', dest='vkhid', required=True); x.add_argument('--dir', required=True); x.add_argument('--out', default='strok'); x.set_defaults(f=cmd_vybirka)
     x = s.add_parser('norma'); x.add_argument('--tekst', required=True); x.set_defaults(f=cmd_norma)
     a = p.parse_args(argv)
