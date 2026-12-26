@@ -28,7 +28,8 @@ ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}
   python3 -I ua_dodatky.py dajdzhest --zapysy /tmp/vpvs/zapysy.json --hub <клон сайту>
       записи дайджесту ВП ВС (завдання «Українська дисциплінарна практика і ВП ВС», PROMT.md) → <hub>/vpvs/dajdzhest.json
       (розділ «Нові постанови ВП ВС» на вкладці «Практика Верховного Суду») і, для справ 990SCGC, резюме в <hub>/ua/dodatky.json;
-      запис: {doc_id, case, provadzhennia, date, oprylyudneno, grupa, vyd, sut, rezultat, rez, vidstup}
+      запис: {doc_id, case, provadzhennia, date, oprylyudneno, grupa, vyd, sut, rezultat, rez, vidstup[, vr_ranishe]} — vr_ranishe: дата оприлюднення
+      вступної та резолютивної частин, оприлюднених раніше за повну постанову (дд.мм.рррр) → поле vrr
   python3 -I ua_dodatky.py tekst --dani ua/dani.json --id <id> [--teksty <тека>]   (текст рішення для резюме)
 """
 import argparse, csv, glob, json, os, re, shutil, subprocess, sys, tempfile, types
@@ -824,6 +825,10 @@ def cmd_dajdzhest(a):
                "n": z.get("sut", "").strip(), "x": z["rez"].strip(), "rz": z.get("rezultat", "").strip(),
                "op": iso_d(z.get("oprylyudneno", "")), "vr": z.get("vyd", ""),
                "ds": [[case, d, z.get("provadzhennia", ""), "постанова", str(z["doc_id"])]]}
+        # vrr — дата оприлюднення вступної та резолютивної частин, якщо вони з'явилися раніше за повний текст (з 26.12.2026)
+        vrr = iso_d(z.get("vr_ranishe"))
+        if z.get("vyd") == "повна постанова" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", vrr) and vrr < rec["op"]:
+            rec["vrr"] = vrr
         if rec["i"] not in by:
             novi += 1
         by[rec["i"]] = rec
