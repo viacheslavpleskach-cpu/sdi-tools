@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Покажчик протоколів автоматизованого розподілу судових справ (сайт ДСА, oddata/757) для protokoly_poshuk.py.
 
-Автор: В'ячеслав Плескач. Версія 1.7 (22.12.2026; аудит ЄДРСР, № 79): протокол визначається судом, doc_dbid і doc_id. Кілька
+Автор: В'ячеслав Плескач. Версія 1.8 (26.12.2026; реєстр пропозицій, № 498): команда zvirka — чи всі протоколи дня з архіву ДСА є в
+опублікованому покажчику (усі роки). Версія 1.7 (22.12.2026; аудит ЄДРСР, № 79): протокол визначається судом, doc_dbid і doc_id. Кілька
 судів мають спільний doc_dbid, і номери документів у них збігаються; до 1.7 протокол одного суду відкидався як «повтор»
 протоколу іншого (вибірка з 6 днів публікації 2026 р.: 38 із 149 210 протоколів, 7 судів). kliuchi_РРРР має court_code; з
 ключами років, зібраних до 1.7 (суду немає), повтором не вважається документ, створений пізніше за день тієї публікації;
@@ -55,12 +56,20 @@ GitHub (::warning) і код 0; день не позначається обро�
   publikuj --rik РРРР --dir ТЕКА2 --repo ВЛАСНИК/РЕПО --meta meta.json
         реліз ix-РРРР-<час> з файлами року (gh, токен GH_TOKEN), перевірка кількості файлів, запис у meta.json;
         старі релізи ix-РРРР — видаляються, крім двох найновіших (уже після запису meta.json).
+  zvirka --meta meta.json --stan ТЕКА (--dni РРРРММДД,… | --stan-do ТЕКА0 [--maks N]) [--repo ВЛАСНИК/РЕПО] [--kesh ТЕКА]
+        1.8: заново завантажити архів дня й перевірити, що кожен ключ «суд + doc_dbid + doc_id» є в kliuchi_РРРР хоч одного
+        року з meta.json (протокол, тотожний опублікованому раніше, у пізнішому році не повторюється, тож звірка лише з роком
+        публікації дала б хибну нестачу). --stan-do — стан до збірки: звіряються дні, оброблені цією збіркою (не більше --maks
+        найновіших, типово 5). Файли kliuchi_РРРР — з --kesh, якщо sha256 збігається з meta.json, інакше з релізу (gh api).
+        Звіряє наявність ключів, а не вміст протоколів; нічого не змінює. Код 0 — нестачі не знайдено (день, який не вдалося
+        завантажити або архів якого замінено після збірки, — попередження «не звірено»); 3 — бракує протоколів або названий
+        день не оброблено.
 
 Учасники справ: покажчик публікується лише в приватному репозиторії; читання з чатів — після add_repo (читання).
 
 Ключ справи k — як у edrsr.py 3.11+: без усіх пробільних символів і регістру, без кінцевого літерного суфікса.
 """
-import argparse, glob, hashlib, json, os, re, subprocess, sys, time, zipfile
+import argparse, csv, glob, hashlib, json, os, re, subprocess, sys, time, zipfile
 import datetime as dt
 from concurrent.futures import ProcessPoolExecutor
 
@@ -453,6 +462,142 @@ def cmd_prybraty(a):
                 log(f'видалено {t}')
 
 
+def kliuchi_arkhiviv(files, teka):
+    """1.8: архіви одного дня → (записів, множина ключів «суд, doc_dbid, doc_id», помилка)."""
+    os.makedirs(teka, exist_ok=True)
+    zapysiv, kliuchi = 0, set()
+    for url, name, _ in files:
+        z = os.path.join(teka, f'_zv_{name}')
+        try:
+            for att in range(4):
+                rc = subprocess.run(['curl', '-sS', '-L', '-f', '-m', '1200', '-o', z, url], capture_output=True, text=True)
+                if rc.returncode == 0:
+                    break
+                if att < 3:
+                    time.sleep(10 * (att + 1))
+            else:
+                return zapysiv, kliuchi, f'{name}: {rc.stderr.strip()[:120]}'
+            with zipfile.ZipFile(z) as zf:
+                for nm in zf.namelist():
+                    if nm.endswith('.json'):
+                        for x in json.loads(zf.read(nm)).get('items', []):
+                            zapysiv += 1
+                            kliuchi.add(tuple('' if x.get(c) is None else str(x.get(c))
+                                              for c in ('EDRSR_CODE_2007', 'DOC_DBID', 'DOC_ID')))
+        except Exception as e:                     # пошкоджений архів — день не звірено, а не «0 протоколів»
+            return zapysiv, kliuchi, f'{name}: {repr(e)[:120]}'
+        finally:
+            if os.path.exists(z):
+                os.remove(z)
+    return zapysiv, kliuchi, ''
+
+
+def fajly_kliuchiv(meta, repo, kesh):
+    """1.8: kliuchi_РРРР усіх років з meta.json, звірені за sha256: з --kesh або з релізу. → {рік: шлях}."""
+    os.makedirs(kesh, exist_ok=True)
+    out = {}
+    for y, r in sorted(meta['roky'].items()):
+        n = f'kliuchi_{y}.parquet'
+        p, ochik = os.path.join(kesh, n), r['fajly'][n]
+        if not (os.path.exists(p) and sha256(p) == ochik):
+            if not repo:
+                sys.exit(f'{n}: немає в --kesh файла із sha256 з meta.json, а --repo не задано')
+            rel = json.loads(gh('api', f'repos/{repo}/releases/tags/{r["tag"]}'))
+            ids = [a['id'] for a in rel['assets'] if a['name'] == n]
+            if not ids:
+                sys.exit(f'{r["tag"]}: у релізі немає {n}')
+            with open(p + '.part', 'wb') as f:     # gh api, а не gh release download: у чатах Claude працює лише REST
+                rc = subprocess.run(['gh', 'api', '-H', 'Accept: application/octet-stream',
+                                     f'repos/{repo}/releases/assets/{ids[0]}'], stdout=f, stderr=subprocess.PIPE)
+            if rc.returncode or sha256(p + '.part') != ochik:
+                sys.exit(f'{r["tag"]}/{n}: не завантажено або sha256 не збігається з meta.json')
+            os.replace(p + '.part', p)
+        out[y] = p
+    return out
+
+
+def zvirka_kliuchiv(con, day, kliuchi, fajly, teka):
+    """1.8: чи кожен ключ дня є в покажчику хоч одного року. → словник з кількостями й прикладами нестачі."""
+    os.makedirs(teka, exist_ok=True)
+    shliakh = os.path.join(teka, f'_zv_{day}.csv')
+    with open(shliakh, 'w', encoding='utf-8', newline='') as f:
+        w = csv.writer(f, quoting=csv.QUOTE_ALL)
+        w.writerow(('s', 'b', 'i'))
+        w.writerows(sorted(kliuchi))
+    lapky = lambda p: "'" + p.replace("'", "''") + "'"
+    try:
+        con.execute(f"""CREATE OR REPLACE TEMP TABLE zv_d AS SELECT coalesce(s, '') AS s, coalesce(b, '') AS b, coalesce(i, '') AS i
+                        FROM read_csv({lapky(shliakh)}, header=true, all_varchar=true, delim=',', quote='"')""")
+    finally:
+        os.remove(shliakh)
+    usi = ' UNION ALL '.join(
+        f"""SELECT '{y}' AS rik, coalesce(CAST(court_code AS VARCHAR), '') AS s, coalesce(CAST(doc_dbid AS VARCHAR), '') AS b,
+                   coalesce(CAST(doc_id AS VARCHAR), '') AS i, CAST(day_file AS VARCHAR) AS df
+            FROM read_parquet({lapky(p)})""" for y, p in sorted(fajly.items()))
+    con.execute(f"""CREATE OR REPLACE TEMP TABLE zv_z AS
+                    SELECT d.s, d.b, d.i, count(x.rik) AS n, coalesce(bool_or(x.df = '{day}'), false) AS tsei,
+                           coalesce(bool_or(x.rik = '{day[:4]}'), false) AS tsei_rik
+                    FROM zv_d d LEFT JOIN ({usi}) x ON x.s = d.s AND x.b = d.b AND x.i = d.i GROUP BY 1, 2, 3""")
+    u, ye, tsei, inshi = con.execute("""SELECT count(*), count(*) FILTER (WHERE n > 0), count(*) FILTER (WHERE tsei),
+                                               count(*) FILTER (WHERE n > 0 AND NOT tsei_rik) FROM zv_z""").fetchone()
+    return {'unikalnykh': u, 'ye': ye, 'brakuie': u - ye, 'pid_tsym_dnem': tsei, 'lyshe_v_inshykh_rokakh': inshi,
+            'sudy': con.execute('SELECT s, count(*) FROM zv_z WHERE n = 0 GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5').fetchall(),
+            'pryklady': con.execute('SELECT s, b, i FROM zv_z WHERE n = 0 ORDER BY 1, 2, 3 LIMIT 5').fetchall()}
+
+
+def cmd_zvirka(a):
+    duckdb = need('duckdb')
+    if a.maks < 1:
+        sys.exit('--maks: потрібне число від 1')
+    meta = json.load(open(a.meta, encoding='utf-8'))
+    if a.dni:
+        dni = sorted({d.strip() for d in a.dni.split(',') if d.strip()})
+        zle = [d for d in dni if not re.fullmatch(r'\d{8}', d)]
+        if zle or not dni:
+            sys.exit(f'--dni: потрібні дні РРРРММДД через кому ({", ".join(zle) or "порожньо"})')
+    else:                                          # дні, оброблені цією збіркою: адреси архівів відрізняються від стану до неї
+        dni = sorted(d for y in meta['roky'] for d, u in _obr(a.stan, y).items()
+                     if sorted(u) != sorted(_obr(a.stan_do, y).get(d, [])))
+        if not dni:
+            log('Звірка: нових днів у цій збірці немає')
+            return
+        if len(dni) > a.maks:
+            log(f'Звірка: нових днів {len(dni)}, звіряються {a.maks} найновіших')
+            dni = dni[-a.maks:]
+    res, note = P.resources('auto')
+    if note:
+        log(note)
+    fajly, con = fajly_kliuchiv(meta, a.repo, a.kesh), duckdb.connect()
+    bida, ne_zvireno = [], []
+    for day in dni:
+        obr = _obr(a.stan, day[:4]).get(day)
+        if day not in res:
+            ne_zvireno.append(f'{day} (немає в паспорті набору)')
+            continue
+        if obr and sorted(obr) != sorted(u for u, _, _ in res[day]):
+            ne_zvireno.append(f'{day} (архів замінено після збірки — його візьме наступна)')
+            continue
+        if not obr:
+            bida.append(f'{day}: день не оброблено (немає в stan/obrobleno_{day[:4]}.json)')
+        zapysiv, kliuchi, err = kliuchi_arkhiviv(res[day], a.kesh)
+        if err:
+            ne_zvireno.append(f'{day} ({err})')
+            continue
+        z = zvirka_kliuchiv(con, day, kliuchi, fajly, a.kesh)
+        log(f'{day}: записів у файлі {zapysiv}, унікальних ключів {z["unikalnykh"]}, є в покажчику {z["ye"]}, бракує {z["brakuie"]} '
+            f'(під цим днем {z["pid_tsym_dnem"]}, лише в інших роках {z["lyshe_v_inshykh_rokakh"]})')
+        if z['brakuie']:
+            bida.append(f'{day}: бракує {z["brakuie"]} з {z["unikalnykh"]}; суди: '
+                        + ', '.join(f'{s or "без коду"} — {n}' for s, n in z['sudy'])
+                        + '; приклади (суд/doc_dbid/doc_id): ' + ', '.join('/'.join(p) for p in z['pryklady']))
+    if ne_zvireno:
+        print(f'::warning title=Дні протоколів не звірено::{"; ".join(ne_zvireno)}', flush=True)
+    if bida:
+        print(f'::error title=У покажчику бракує протоколів::{" | ".join(bida)}', flush=True)
+        sys.exit(3)
+    log(f'Звірка: нестачі не знайдено; днів звірено {len(dni) - len(ne_zvireno)} з {len(dni)}')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest='cmd', required=True)
@@ -472,9 +617,15 @@ def main():
     pb = sp.add_parser('publikuj'); pb.add_argument('--rik', type=int, required=True); pb.add_argument('--dir', required=True)
     pb.add_argument('--repo', required=True); pb.add_argument('--meta', required=True)
     pr = sp.add_parser('prybraty'); pr.add_argument('--repo', required=True); pr.add_argument('--meta', required=True)
+    z = sp.add_parser('zvirka'); z.add_argument('--meta', required=True); z.add_argument('--stan', required=True)
+    g = z.add_mutually_exclusive_group(required=True)
+    g.add_argument('--dni', help='дні публікації РРРРММДД через кому')
+    g.add_argument('--stan-do', help='тека стану до збірки: звірити дні, оброблені збіркою')
+    z.add_argument('--maks', type=int, default=5, help='не більше N найновіших днів для --stan-do (типово 5)')
+    z.add_argument('--repo', help='ВЛАСНИК/РЕПО з релізами покажчика'); z.add_argument('--kesh', default='zvirka_kesh')
     a = ap.parse_args()
     {'dni': cmd_dni, 'rik': cmd_rik, 'perevir': cmd_perevir, 'plan': cmd_plan, 'publikuj': cmd_publikuj,
-     'prybraty': cmd_prybraty}[a.cmd](a)
+     'prybraty': cmd_prybraty, 'zvirka': cmd_zvirka}[a.cmd](a)
 
 
 if __name__ == '__main__':
