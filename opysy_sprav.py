@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Описи перебігу судових справ судді для проєкту рішення ДП (скіл «opysy-sudovykh-sprav-suddi»).
 
-Автор: В'ячеслав Плескач. Версія 1.3 (24.12.2026; повний аудит 23.12.2026, № 7): `fixlint` приведено до чинного зводу (зміни
+Автор: В'ячеслав Плескач. Версія 1.4 (26.12.2026; реєстр пропозицій, № 491): `ocr` читає скани двічі (ocr_spilne.py) — текст
+ocr.txt дає Indra OCR, Tesseract — друге читання; рукопис, штампи й розбіжності в числах, датах, ініціалах — у sumnivni.md справи з
+вирізками скану; сторінки — 200 dpi замість 150. Indra недоступна — читає Tesseract, справа має стан `uvaha`.
+Версія 1.3 (24.12.2026; повний аудит 23.12.2026, № 7): `fixlint` приведено до чинного зводу (зміни
 19–20.12.2026) — «об» лише перед 11-ю годиною, «, у якій» (не «, в якій»), «зокрема» і «вже / уже» автоматично не змінюються (залежать
 від змісту); заміни — лише цілих слів (раніше «присвоїв справі» ставало «присвоїу справі»); абзаци `Q|` і весь текст у «…», зокрема з
 вкладеними лапками, не змінюються, крім апострофа. Версія 1.1 (22.12.2026; аудит ЄДРСР, № 68): brief і rr знаходять частини рішень суддів-жінок і
@@ -19,7 +22,8 @@
 opys/ (NN_<справа>.txt, рядки H|N|D|Q з {{fn:<doc_id>}}).
 
 Команди (запуск з іншої теки: python3 -I /home/claude/sdi-tools/opysy_sprav.py <команда> …):
-  ocr W [--potoky 2]                      завантаження матеріалів з Диска за all/map.json і OCR; порціями: timeout 560 …, повторювати
+  ocr W [--potoky 2] [--bez-indra]        завантаження матеріалів з Диска за all/map.json і OCR; порціями: timeout 560 …, повторювати;
+                                          місця для звірки із зображенням — all/cases/<справа>/sumnivni.md
   facts W <справа>                        ключові сторінки OCR: розподіл, ДДР, оголошення, заяви, висновок ООП, ВПО
   brief W <справа> [--dovzhyna 1500]      документи ЄДРСР у справі: встановлювальна й резолютивна частини
   rr W <справа> [шаблон …] [--mezha RE]   повний текст рішення з rish/r.txt: ВСТАНОВИВ, фрагменти, резолютивна частина
@@ -50,8 +54,9 @@ import time
 
 TEKA = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEKA)  # під python3 -I тека скрипта не в sys.path
+import ocr_spilne as oc  # noqa: E402  (№ 491: Indra OCR і друге читання Tesseract)
 import zaholovky_akta as za  # noqa: E402  (аудит ЄДРСР, № 68: спільні заголовки частин акта)
-VERSIIA = "1.3"
+VERSIIA = "1.4"
 AVTOR = "В'ячеслав Плескач"
 MEZHA = r'Справа № \S+ · \d\d\.\d\d\.\d{4} ·'
 
@@ -83,28 +88,14 @@ def storinky_pdf(pdf, img):
     if not os.path.exists(os.path.join(img, 'RENDER')):
         shutil.rmtree(img, ignore_errors=True)
         os.makedirs(img)
-        r = subprocess.run(['pdftoppm', '-r', '150', '-gray', '-png', pdf, os.path.join(img, 'p')],
+        r = subprocess.run(['pdftoppm', '-r', str(oc.DPI), '-gray', '-png', pdf, os.path.join(img, 'p')],
                            capture_output=True, text=True)
         if r.returncode == 0:
             open(os.path.join(img, 'RENDER'), 'w').close()
     return sorted(glob.glob(os.path.join(img, 'p-*.png')), key=lambda x: int(x.rsplit('-', 1)[1][:-4]))
 
 
-def tekst_storinky(pg):
-    """Текст сторінки; готовий зберігається поруч, тож перерваний запуск продовжується з наступної сторінки."""
-    if os.path.exists(pg + '.txt'):
-        with open(pg + '.txt', encoding='utf-8') as f:
-            return f.read()
-    r = subprocess.run(['tesseract', pg, '-', '-l', 'ukr', '--psm', '3'], capture_output=True, text=True)
-    if r.returncode:
-        return None
-    with open(pg + '.tmp', 'w', encoding='utf-8') as f:
-        f.write(r.stdout)
-    os.replace(pg + '.tmp', pg + '.txt')
-    return r.stdout
-
-
-def ocr_spravy(W, sprava, fails):
+def ocr_spravy(W, sprava, fails, indra=False, prychyna=''):
     """(стан, опис): 'ok' | 'skip' | 'uvaha' — OCR є, але перевірити; 'nemaie' — у map.json немає файлів; 'pomylka'."""
     from bezpechne_rozpakuvannia import rozpakuvaty, PomylkaArkhivu
     d = os.path.join(W, 'all', 'cases', kliuch(sprava))
@@ -113,7 +104,8 @@ def ocr_spravy(W, sprava, fails):
     if os.path.exists(gotovo) and os.path.exists(ocr_txt) and os.path.getsize(ocr_txt):
         with open(gotovo, encoding='utf-8') as f:
             poperedno = f.read()
-        return ('uvaha', poperedno[7:]) if poperedno.startswith('uvaha: ') else ('skip', '')
+        if not (indra and 'Indra' in poperedno):                     # минулого разу читав лише Tesseract — тепер дочитати
+            return ('uvaha', poperedno[7:]) if poperedno.startswith('uvaha: ') else ('skip', '')
     if not fails:
         return 'nemaie', 'у map.json немає файлів справи'
     pdfs, vady, zauvahy, nazvy = [], [], [], {}
@@ -154,23 +146,33 @@ def ocr_spravy(W, sprava, fails):
             pdfs.append(out)
         else:
             zauvahy.append(f'{nazva}: не PDF і не архів — прочитати окремо')
-    storinok, znakiv, chastyny = 0, 0, []
+    storinok, znakiv, chastyny, misca, bez_indra = 0, 0, [], [], 0
     for p in pdfs:
         img = os.path.join(d, 'img_' + hashlib.sha256(os.path.relpath(p, d).encode()).hexdigest()[:12])
         storinky = storinky_pdf(p, img)
         if not storinky or not os.path.exists(os.path.join(img, 'RENDER')):
             vady.append(f'{os.path.basename(p)}: сторінки не прочитано (пошкоджений або захищений PDF)')
+        if indra:
+            bez_indra += len(oc.indra(storinky))
         for pg in storinky:
             n = int(pg.rsplit('-', 1)[1][:-4])
-            t = tekst_storinky(pg)
+            t, sumn = oc.zvesty(pg, oc.tesseract(pg))
             if t is None:
                 vady.append(f'{os.path.basename(p)} стор. {n}: tesseract не спрацював')
                 continue
             storinok += 1
             znakiv += len(t.strip())
+            if sumn:
+                v = oc.vyrizky(pg, sumn, os.path.join(d, 'vyrizky', os.path.basename(img)[4:] + f'_{n:03d}.png'))
+                misca += [(os.path.basename(p), n, m, os.path.relpath(v, d) if v and m['r'] else '') for m in sumn]
             chastyny.append(f'\n===== {os.path.basename(p)} стор. {n} =====\n{t}')
     with open(ocr_txt, 'w', encoding='utf-8') as txt:
         txt.write(''.join(chastyny))
+    bez = prychyna or (f'Indra не прочитала сторінок: {bez_indra}' if bez_indra else '')
+    with open(os.path.join(d, 'sumnivni.md'), 'w', encoding='utf-8') as f:
+        f.write(oc.zvit(sprava, misca, bez))
+    if bez and storinok:
+        zauvahy.append(bez + ' — реквізити звірити із зображенням')
     if vady:
         return 'pomylka', f'розпізнано сторінок: {storinok}; ' + '; '.join(vady + zauvahy)
     if not storinok:
@@ -180,7 +182,7 @@ def ocr_spravy(W, sprava, fails):
     uvaha = '; '.join(zauvahy)
     with open(gotovo, 'w', encoding='utf-8') as f:
         f.write('uvaha: ' + uvaha if uvaha else 'ok')
-    return ('uvaha', uvaha) if uvaha else ('ok', f'сторінок {storinok}')
+    return ('uvaha', uvaha) if uvaha else ('ok', f'сторінок {storinok}; перевірити місць — {len(misca)} (sumnivni.md)')
 
 
 def cmd_ocr(a):
@@ -188,10 +190,13 @@ def cmd_ocr(a):
     with open(os.path.join(a.W, 'all', 'map.json'), encoding='utf-8') as f:
         m = json.load(f)
     os.environ['OMP_THREAD_LIMIT'] = '1'
+    indra, prychyna = oc.pidhotuvaty(a.bez_indra)
+    if not indra:
+        print(f'УВАГА: {prychyna} — читає лише Tesseract')
     spravy = [c for _, c in m['rows']]
     stany = {}
     with cf.ThreadPoolExecutor(a.potoky) as ex:
-        for sprava, (stan, opys) in zip(spravy, ex.map(lambda c: ocr_spravy(a.W, c, m['files'].get(c, [])), spravy)):
+        for sprava, (stan, opys) in zip(spravy, ex.map(lambda c: ocr_spravy(a.W, c, m['files'].get(c, []), indra, prychyna), spravy)):
             stany.setdefault(stan, []).append(sprava)
             print(sprava, stan + (': ' + opys if opys else ''), flush=True)
     print('Разом: ' + ', '.join(f'{k} — {len(v)}' for k, v in stany.items()))
@@ -717,6 +722,7 @@ def main(argv=None):
     p = sp.add_parser('ocr')
     p.add_argument('W')
     p.add_argument('--potoky', type=int, default=2)
+    p.add_argument('--bez-indra', action='store_true')
     p.set_defaults(f=cmd_ocr)
     for nazva, f in (('facts', cmd_facts),):
         p = sp.add_parser(nazva)

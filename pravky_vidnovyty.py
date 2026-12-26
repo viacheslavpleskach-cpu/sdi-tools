@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Відновлення DOCX, якого не збереглося, за сканом роздруку (режим «відновити з друку»).
-Автор: В'ячеслав Плескач. Версія 1.0 (18.12.2026). Доповнює pravky_tools.py (промт правок редактора, розд. 11.7).
+Автор: В'ячеслав Плескач. Версія 1.1 (26.12.2026; реєстр пропозицій, № 491): кожну розбіжність звіряє Indra OCR (ocr_spilne.py) —
+«Indra читає, як у DOCX» (імовірно, шум Tesseract; такі — окремим розділом у кінці) чи «Indra підтверджує друк». Нічого не
+приховується: межу між друком і олівцем і далі визначає впевненість Tesseract, рішення — за вирізкою. Версія 1.0 (18.12.2026). Доповнює pravky_tools.py (промт правок редактора, розд. 11.7).
 
 Коли: на правки редактора надійшов скан роздруку, а DOCX, з якого друкували, загубився. Береться найближче джерело
 (висновок → проєкт рішення скілом «proiekt-rishennia-dp», попередня версія проєкту тощо), скрипт порівнює його текст із
@@ -9,7 +11,7 @@
 
 Робоча тека — поточна: orig.docx (джерело), scan.pdf; спершу `pravky_tools.py scan` (теки pg/, half/).
 
-  python3 -I pravky_vidnovyty.py porivniaty [--docx X.docx] [--usi] [--bez-vyrizok]
+  python3 -I pravky_vidnovyty.py porivniaty [--docx X.docx] [--usi] [--bez-vyrizok] [--bez-indra]
         OCR сторінок pg/ (tesseract ukr, кеш ocr/), вирівнювання з текстом DOCX («прийняти все») →
         vidnovlennia.md (розбіжності за абзацами DOCX зі сторінкою скану) і vidn/NN_K.png (вирізка рядків скану з
         розбіжністю — звіряти очима: олівець і OCR дають хибні збіги й розбіжності); vidnovlennia.json.
@@ -28,6 +30,8 @@
 import difflib, glob, json, os, re, subprocess, sys, unicodedata, zipfile
 
 TUT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TUT)  # під python3 -I тека скрипта не в sys.path
+import ocr_spilne as oc  # noqa: E402
 TESSDATA = os.path.join(TUT, 'tessdata')
 MIN_CONF = 55   # слова OCR з нижчою впевненістю (олівець, плями) не порівнюються
 SLOVO = re.compile(r"[\w’']+|[^\w\s]", re.U)
@@ -145,6 +149,23 @@ def _ie_u_syromu(a, Sw, j1, syri):
     return znaideno / len(slova) >= 0.5
 
 
+def dumka_indra(a, b, riadky, y0, y1):
+    """'docx' | 'druk' | '' — чиє читання підтримує Indra в рядках скану між y0 і y1 (riadky — [(текст, рамка)]).
+    a — слова DOCX, b — слова, які в цьому місці прочитав Tesseract; рахуються лише слова, що їх розрізняють."""
+    bachyt = set()
+    for t, r in riadky:
+        if r[3] >= y0 and r[1] <= y1: bachyt.update(tokens(t))
+    if not bachyt: return ''
+    dov = lambda ts, inshi: [t for t in ts if re.search(r'\w{3,}', t) and t not in inshi]
+    sa, sb = dov(a, set(b)), dov(b, set(a))
+    ca = sum(t in bachyt for t in sa) / len(sa) if sa else None
+    cb = sum(t in bachyt for t in sb) / len(sb) if sb else None
+    if ca is not None and ca >= 0.8 and (cb is None or cb < 0.5): return 'docx'
+    if cb is not None and cb >= 0.8 and (ca is None or ca < 0.5): return 'druk'
+    if cb is None and ca == 0: return 'druk'                                         # слів DOCX немає і в Indra
+    return ''
+
+
 def vyrizka(f, ws, n, k):
     from PIL import Image
     im = Image.open(f); W, H = im.size
@@ -155,13 +176,17 @@ def vyrizka(f, ws, n, k):
     return out
 
 
-def porivniaty(docx='orig.docx', usi=False, vyrizky=True):
+def porivniaty(docx='orig.docx', usi=False, vyrizky=True, bez_indra=False):
     paras = docx_paras(docx)
     D, Dp = [], []                                          # токени DOCX і номер абзацу кожного
     for i, s in enumerate(paras):
         for t in tokens(s): D.append(t); Dp.append(i)
     S, Sw, Sc, syri = [], [], [], {}                                          # токени скану і (сторінка, слово)
     fs = pages()
+    ie, prychyna = oc.pidhotuvaty(bez_indra)
+    bez = oc.indra(fs, iadra=os.cpu_count() or 1) if ie else fs
+    if bez: print(f'УВАГА: без звірки Indra — {prychyna or f"не прочитано сторінок: {len(bez)}"}')
+    chytannia = {f: [(oc.vypravyty_abetku(r['t']), r['r']) for r in (oc.indra_zapysane(f) or {}).get('riadky', [])] for f in fs if f not in bez}
     for f in fs:
         ws = ocr(f)
         syri[f] = ws
@@ -187,7 +212,8 @@ def porivniaty(docx='orig.docx', usi=False, vyrizky=True):
             k[n] = k.get(n, 0) + 1
             img = vyrizka(f, ws, n, k[n])
         ctx_d = ' '.join(D[max(0, i1 - 6):i1]); ctx_s = ' '.join(D[i2:i2 + 6])
-        zn.append({'abzac': pi, 'storinka': int(n) if n.isdigit() else None, 'vyd': op,
+        dumka = dumka_indra(a, b, chytannia.get(f, []), min(w[3] for w in ws) - 10, max(w[5] for w in ws) + 10) if ws else ''
+        zn.append({'indra': dumka, 'abzac': pi, 'storinka': int(n) if n.isdigit() else None, 'vyd': op,
                    'docx': ' '.join(a), 'druk': ' '.join(b), 'pered': ctx_d, 'pislia': ctx_s, 'vyrizka': img})
     # абзаци DOCX, жоден токен яких не знайдено в скані (≥5 слів) — імовірно, у друці їх немає
     vidsutni = [i for i, s in enumerate(paras) if len([t for t in tokens(s) if re.search(r'\w', t)]) >= 5 and i not in pokryto]
@@ -200,13 +226,18 @@ def porivniaty(docx='orig.docx', usi=False, vyrizky=True):
         L += ['## Абзаци DOCX, яких, імовірно, немає в друку', ''] + [f'- [{i}] {paras[i][:120]}' for i in vidsutni] + ['']
     def riadok(z):
         return (f"- [{z['abzac']}] с. {z['storinka']} · {z['vyd']} · …{z['pered']} **DOCX:** «{z['docx']}» **ДРУК:** «{z['druk']}» {z['pislia']}…"
+                + {'docx': ' · Indra: як у DOCX', 'druk': ' · Indra: підтверджує друк'}.get(z['indra'], '')
                 + (f" · `{z['vyrizka']}`" if z['vyrizka'] else ''))
+    shum = [z for z in zn if z['indra'] == 'docx']
+    reshta = [z for z in zn if z['indra'] != 'docx']
     L += ['## Розбіжності (вставки й заміни — імовірно, друк відрізняється)', '']
-    L += [riadok(z) for z in zn if z['vyd'] != 'delete']
+    L += [riadok(z) for z in reshta if z['vyd'] != 'delete']
     L += ['', '## Вилучення (часто це слова, закреслені олівцем, яких OCR не прочитав, — звірити з вирізкою)', '']
-    L += [riadok(z) for z in zn if z['vyd'] == 'delete']
+    L += [riadok(z) for z in reshta if z['vyd'] == 'delete']
+    if shum:
+        L += ['', '## Імовірно, шум розпізнавання (Indra читає, як у DOCX) — переглянути побіжно', ''] + [riadok(z) for z in shum]
     open('vidnovlennia.md', 'w', encoding='utf8').write('\n'.join(L) + '\n')
-    print(f'розбіжностей: {len(zn)}; абзаців без збігу: {len(vidsutni)} → vidnovlennia.md, vidnovlennia.json'
+    print(f'розбіжностей: {len(zn)} (з них імовірно шум — {len(shum)}); абзаців без збігу: {len(vidsutni)} → vidnovlennia.md, vidnovlennia.json'
           + (', vidn/' if vyrizky and zn else ''))
     return zn, vidsutni
 
@@ -247,7 +278,7 @@ if __name__ == '__main__':
     if not a or a[0] in ('-h', '--help'): print(__doc__); sys.exit(0)
     if a[0] == 'porivniaty':
         dx = a[a.index('--docx') + 1] if '--docx' in a else 'orig.docx'
-        porivniaty(dx, usi='--usi' in a, vyrizky='--bez-vyrizok' not in a)
+        porivniaty(dx, usi='--usi' in a, vyrizky='--bez-vyrizok' not in a, bez_indra='--bez-indra' in a)
     elif a[0] == 'pryiniaty' and len(a) == 3:
         pryiniaty(a[1], a[2])
     else:

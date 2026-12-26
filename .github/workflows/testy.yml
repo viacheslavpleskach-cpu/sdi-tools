@@ -34,6 +34,7 @@ on:
       - 'motyvy_vytiah.py'
       - 'mutatsii.py'
       - 'navantazhennia_poshuk.py'
+      - 'ocr_spilne.py'
       - 'okhoplennia_kalendaria.py'
       - 'opysy_sprav.py'
       - 'perevirka_posylan.py'

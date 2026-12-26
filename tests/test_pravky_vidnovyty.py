@@ -41,6 +41,26 @@ class TestSuttieva(unittest.TestCase):
         self.assertFalse(self.s('і', ''))
 
 
+class TestDumkaIndra(unittest.TestCase):
+    """№ 491: хто має рацію — DOCX чи Tesseract — за рядками Indra в тому самому місці скану."""
+    R = [('ноутбук MacBook Pro вилучено під час обшуку', [0, 100, 900, 130]), ('палата відхиляє доводи скарги', [0, 900, 900, 930])]
+
+    def d(self, a, b, y0=90, y1=140):
+        return V.dumka_indra(V.tokens(a), V.tokens(b), self.R, y0, y1)
+
+    def test_shum_tesseract(self):
+        self.assertEqual(self.d('MacBook Pro', 'масвоок рго'), 'docx')
+        self.assertEqual(self.d('вилучено під час обшуку', ''), 'docx')
+
+    def test_druk_inshyi(self):
+        self.assertEqual(self.d('повернуто власнику', 'вилучено під час обшуку'), 'druk')
+        self.assertEqual(self.d('ухвалою слідчого судді', ''), 'druk')
+
+    def test_ne_vyrishuie(self):
+        self.assertEqual(self.d('відхиляє доводи', 'масвоок', 400, 500), '')          # у цьому місці Indra нічого не бачить
+        self.assertEqual(self.d('вилучено під час обшуку', 'обшуку вилучено під час'), '')
+
+
 class TestPryiniaty(unittest.TestCase):
     def test_xml(self):
         x = ('<w:p><w:r><w:t>A</w:t></w:r><w:del w:id="1" w:author="x"><w:r><w:delText>B</w:delText></w:r></w:del>'

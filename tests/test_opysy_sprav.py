@@ -69,8 +69,23 @@ class TestOcrFaily(unittest.TestCase):
         self.W = self.tmp.name
         self.vmist, self.tekst, self.vyklyky = {}, 'Текст сторінки протоколу судового засідання у справі', []
         self.run_, op.subprocess.run = op.subprocess.run, self.pidstavnyi
+        self.pidh, op.oc.pidhotuvaty = op.oc.pidhotuvaty, lambda bez=False: (True, '')   # № 491: Indra — підставна
+        self.indra_, op.oc.indra = op.oc.indra, self.pidstavna_indra
+        self.indra_ie, self.indra_tekst = True, None
+
+    def pidstavna_indra(self, storinky, iadra=1):
+        if not self.indra_ie:
+            return list(storinky)
+        for pg in storinky:
+            if not os.path.exists(op.oc.indra_kesh(pg)):
+                self.vyklyky.append('indra')
+                t = self.tekst if self.indra_tekst is None else self.indra_tekst
+                with open(op.oc.indra_kesh(pg), 'w', encoding='utf-8') as f:
+                    json.dump({'riadky': [{'t': t, 'c': .99, 'r': None}] if t.strip() else [], 'povorot': 0}, f)
+        return []
 
     def tearDown(self):
+        op.oc.pidhotuvaty, op.oc.indra = self.pidh, self.indra_
         op.subprocess.run = self.run_
         self.tmp.cleanup()
 
@@ -130,6 +145,34 @@ class TestOcrFaily(unittest.TestCase):
         kod, _, tekst = self.ocr([['m.pdf', 'a', 1]])
         self.assertEqual((kod, self.vyklyky, tekst.count('=====')), (0, [], 4))
         self.assertIn('skip', self.ocr([['m.pdf', 'a', 1]])[1])
+
+    def sumnivni(self):
+        with open(os.path.join(self.W, 'all', 'cases', '1_2_24', 'sumnivni.md'), encoding='utf-8') as f:
+            return f.read()
+
+    def test_dva_chytannia(self):
+        """№ 491: основний текст — Indra, розбіжність у даті — у переліку, а не мовчки."""
+        self.vmist['a'] = self.PDF
+        self.tekst, self.indra_tekst = 'Засідання 15.07.2026 у справі відкладено', 'Засідання 13.07.2026 у справі відкладено'
+        kod, vyvid, tekst = self.ocr([['m.pdf', 'a', 1]])
+        self.assertEqual(kod, 0)
+        self.assertIn('перевірити місць — 2', vyvid)
+        self.assertIn('13.07.2026', tekst)
+        self.assertNotIn('15.07.2026', tekst)
+        self.assertIn('| число | 13.07.2026 | 15.07.2026 |', self.sumnivni())
+
+    def test_bez_indra_potim_dochytuie(self):
+        """Indra недоступна — текст Tesseract і «uvaha»; коли з'явилася, та сама команда дочитує."""
+        self.vmist['a'], self.indra_ie = self.PDF, False
+        op.oc.pidhotuvaty = lambda bez=False: (False, 'моделі Indra не завантажено')
+        kod, vyvid, tekst = self.ocr([['m.pdf', 'a', 1]])
+        self.assertEqual((kod, 'uvaha' in vyvid, 'протоколу' in tekst), (0, True, True))
+        self.assertIn('лише Tesseract', self.sumnivni())
+        self.assertIn('uvaha', self.ocr([['m.pdf', 'a', 1]])[1])
+        op.oc.pidhotuvaty, self.indra_ie = (lambda bez=False: (True, '')), True
+        vyvid = self.ocr([['m.pdf', 'a', 1]])[1]
+        self.assertIn('1/2/24 ok', vyvid)
+        self.assertNotIn('лише Tesseract', self.sumnivni())
 
     def test_malo_tekstu(self):
         self.vmist['a'], self.tekst = self.PDF, ' '
