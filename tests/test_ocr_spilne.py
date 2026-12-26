@@ -5,10 +5,12 @@
 вибір тексту сторінки, встановлення з повтором після ліміту сайту, перехід на Tesseract без мовчазної втрати якості.
 """
 import contextlib
+import hashlib
 import io
 import json
 import os
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -114,52 +116,90 @@ class TestZvesty(unittest.TestCase):
 
 
 class TestVstanovlennia(unittest.TestCase):
+    """№ 496: пакети — із середовища, моделі — з релізу, запасне джерело — huggingface.co; SHA-256 кожного файла."""
+    FAILY = {'det.onnx': b'model-1', 'meta.json': b'{}'}
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.env = mock.patch.dict(os.environ, {'SDI_OCR_KESH': self.tmp.name})
-        self.env.start()
+        faily = {n: (len(v), hashlib.sha256(v).hexdigest()) for n, v in self.FAILY.items()}
+        self.latky = [mock.patch.dict(os.environ, {'SDI_OCR_KESH': self.tmp.name}), mock.patch.object(oc, 'FAILY', faily),
+                      mock.patch.object(oc.subprocess, 'run', self.run_), mock.patch.object(oc.urllib.request, 'urlopen', self.urlopen)]
+        for x in self.latky:
+            x.start()
         os.environ.pop('SDI_OCR_BEZ_INDRA', None)
-        self.sprob, self.pauzy = 0, []
+        self.komandy, self.adresy, self.pauzy, self.vidpovidi = [], [], [], {}
 
     def tearDown(self):
-        self.env.stop()
+        for x in reversed(self.latky):
+            x.stop()
         self.tmp.cleanup()
 
-    def pidstavnyi(self, vidmov, pomylka):
-        def run(cmd, **_):
-            if '-c' not in cmd:
-                bin_ = os.path.join(self.tmp.name, 'venv', 'bin')
-                os.makedirs(bin_, exist_ok=True)
-                for n in ('pip', 'indra-ocr'):
-                    open(os.path.join(bin_, n), 'w').close()
-                return oc.subprocess.CompletedProcess(cmd, 0, '', '')
-            self.sprob += 1
-            if self.sprob <= vidmov:
-                return oc.subprocess.CompletedProcess(cmd, 1, '', pomylka)
-            os.makedirs(cmd[-1], exist_ok=True)
-            for n in oc.POTRIBNI:
-                open(os.path.join(cmd[-1], n), 'w').close()
-            return oc.subprocess.CompletedProcess(cmd, 0, '', '')
-        return mock.patch.object(oc.subprocess, 'run', run)
+    def run_(self, cmd, **_):
+        self.komandy.append(cmd)
+        bin_ = os.path.join(self.tmp.name, 'venv', 'bin')
+        os.makedirs(bin_, exist_ok=True)
+        open(os.path.join(bin_, 'pip' if 'venv' in cmd else 'indra-ocr'), 'w').close()
+        return oc.subprocess.CompletedProcess(cmd, 0, '', '')
 
-    def test_povtor_pislia_limitu(self):
-        with self.pidstavnyi(2, '429 Too Many Requests\nRetry after 6 seconds'):
-            self.assertEqual(oc.vstanovyty(spaty=self.pauzy.append), (True, ''))
-        self.assertEqual((self.sprob, self.pauzy), (3, [11, 21]))
-        self.assertTrue(oc.hotova())
+    def urlopen(self, zapyt, timeout=None):
+        """vidpovidi: 'reliz' чи назва файла → черга відповідей: bytes або код помилки."""
+        url = zapyt.full_url
+        self.adresy.append(url)
+        cherha = self.vidpovidi.get('reliz' if url == oc.RELIZ else url.rsplit('/', 1)[1], [404])
+        v = cherha.pop(0) if len(cherha) > 1 else cherha[0]
+        if isinstance(v, int):
+            raise oc.urllib.error.HTTPError(url, v, 'x', {'Retry-After': '6'}, None)
+        return io.BytesIO(v)
 
-    def test_zaboronu_dostupu_ne_povtoriuie(self):
-        with self.pidstavnyi(9, '403 Forbidden: host not in allowlist'):
-            ie, prychyna = oc.vstanovyty(spaty=self.pauzy.append)
-        self.assertEqual((ie, self.sprob, self.pauzy), (False, 1, []))
-        self.assertIn('huggingface.co', prychyna)
-        self.assertFalse(oc.hotova())
+    def arkhiv(self, zaivi=(), **inshi):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as t:
+            for n, v in [*{**self.FAILY, **inshi}.items(), *zaivi]:
+                i = tarfile.TarInfo(n)
+                i.size = len(v)
+                t.addfile(i, io.BytesIO(v))
+        return buf.getvalue()
+
+    def test_z_relizu(self):
+        self.vidpovidi['reliz'] = [self.arkhiv(zaivi=[('../vtecha.txt', b'x')])]
+        self.assertEqual(oc.vstanovyty(self.pauzy.append), (True, ''))
+        self.assertEqual((self.adresy, self.pauzy, oc.hotova()), ([oc.RELIZ], [], True))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, 'vtecha.txt')))
+        self.assertEqual(oc.vstanovyty(self.pauzy.append), (True, ''))               # удруге — нічого не завантажує
+        self.assertEqual((len(self.adresy), len(self.komandy)), (1, 2))
+
+    def test_zminenyi_fail_relizu_berietsia_z_huggingface(self):
+        self.vidpovidi = {'reliz': [self.arkhiv(**{'det.onnx': b'model-X'})], 'det.onnx': [429, self.FAILY['det.onnx']]}
+        self.assertEqual(oc.vstanovyty(self.pauzy.append), (True, ''))
+        self.assertEqual(self.pauzy, [11])                                           # 429: чекати, скільки просить сайт
+        self.assertNotIn(oc.HF + 'meta.json', self.adresy)
+
+    def test_pidmina_skriz(self):
+        self.vidpovidi = {'reliz': [404], 'det.onnx': [b'model-X'], 'meta.json': [b'{}']}
+        ie, prychyna = oc.vstanovyty(self.pauzy.append)
+        self.assertEqual((ie, oc.hotova()), (False, False))
+        self.assertIn('SHA-256', prychyna)
+
+    def test_zaborony_ne_povtoriuie(self):
+        self.vidpovidi = {'reliz': [403], 'det.onnx': [403]}
+        ie, prychyna = oc.vstanovyty(self.pauzy.append)
+        self.assertEqual((ie, len(self.adresy), self.pauzy), (False, 2, []))
+        self.assertIn('HTTP 403', prychyna)
+
+    def test_pakety_seredovyshcha(self):
+        self.vidpovidi['reliz'] = [self.arkhiv()]
+        for ie, ochikuvano in ((True, True), (None, False)):
+            self.komandy.clear()
+            with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {'SDI_OCR_KESH': t}), \
+                    mock.patch.object(oc.importlib.util, 'find_spec', return_value=ie):
+                oc.vstanovyty(self.pauzy.append)
+            self.assertEqual(['--system-site-packages' in self.komandy[0], '--no-deps' in self.komandy[1]], [ochikuvano] * 2)
 
     def test_vymkneno(self):
-        with mock.patch.object(oc.subprocess, 'run', side_effect=AssertionError('не встановлювати')):
-            self.assertFalse(oc.pidhotuvaty(bez_indra=True)[0])
-            with mock.patch.dict(os.environ, {'SDI_OCR_BEZ_INDRA': '1'}):
-                self.assertFalse(oc.pidhotuvaty()[0])
+        self.assertFalse(oc.pidhotuvaty(bez_indra=True)[0])
+        with mock.patch.dict(os.environ, {'SDI_OCR_BEZ_INDRA': '1'}):
+            self.assertFalse(oc.pidhotuvaty()[0])
+        self.assertEqual((self.komandy, self.adresy), ([], []))
 
 
 class TestVyvid(unittest.TestCase):

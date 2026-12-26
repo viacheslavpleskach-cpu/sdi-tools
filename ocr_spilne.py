@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Подвійне читання сканів: Indra OCR — основний текст, Tesseract — друге читання, розбіжності — «перевірити очима».
 
-Автор: В'ячеслав Плескач. Версія 1.0 (26.12.2026; реєстр пропозицій, № 491).
+Автор: В'ячеслав Плескач. Версія 1.1 (26.12.2026; реєстр пропозицій, № 496): легке встановлення — ≈50 МБ на диску замість ≈440:
+onnxruntime, numpy, OpenCV і pypdfium2 беруться із середовища, моделі — лише для кирилиці й латиниці, з релізу sdi-tools на
+GitHub (запасне джерело — huggingface.co); кожен файл звіряється за SHA-256. Версія 1.0 (26.12.2026; № 491).
 
 Навіщо. На 12 сканованих сторінках скарги, для яких є оригінал DOCX, Indra робить удвічі менше помилок, ніж Tesseract
 (0,58 % проти 1,15 % символів; правильних чисел — 218 із 219 проти 213). Але рукописні номери в штампах вона читає
@@ -12,10 +14,10 @@
   chytaty <файл.pdf|файл.png …> --vykhid <тека> [--bez-indra] [--storinky 1-5]
         <назва>.txt — текст за сторінками; <назва>.sumnivni.md — що перевірити; <назва>_vyrizky/ — рядки скану з
         сумнівними місцями. Код 1 — частину сторінок не прочитано.
-  vstanovyty       окреме середовище Python з indra-ocr і моделі (≈90 МБ, huggingface.co) у ~/.cache/sdi-ocr
+  vstanovyty       окреме середовище Python з indra-ocr і моделі (≈36 МБ) у ~/.cache/sdi-ocr
   stan             чи готова Indra
 
-Indra встановлюється сама під час першого читання. Не вдалося (мережа, ліміт huggingface.co) — читає лише Tesseract, про
+Indra встановлюється сама під час першого читання в чаті (теки між чатами не зберігаються). Не вдалося — читає лише Tesseract, про
 що сказано у виводі й у переліку сумнівних місць; повторна команда спробує ще раз. SDI_OCR_BEZ_INDRA=1 — не встановлювати.
 
 Що в переліку: рукопис і штампи (рядки з низькою впевненістю Indra), числа, дати, номери справ та ініціали, які дві
@@ -30,21 +32,47 @@ Indra встановлюється сама під час першого чит�
 import argparse
 import difflib
 import glob
+import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import unicodedata
+import urllib.error
+import urllib.request
 from collections import Counter
 
-VERSIIA = '1.0'
+VERSIIA = '1.1'
 PAKET = 'indra-ocr==1.3.1'
 MODEL = 'datalab-to/indra-ocr'
 REVIZIIA = 'a04fa100e778192aa54d040a983983c6d3ee4ce5'   # v1.2.0 — набір, з яким працює indra-ocr 1.3.1
-POTRIBNI = ('det.onnx', 'rec.onnx', 'rec_hw.onnx', 'order.onnx', 'script.onnx', 'lm.npz', 'meta.json')
+RELIZ = 'https://github.com/viacheslavpleskach-cpu/sdi-tools/releases/download/ocr-modeli-v1.2.0/indra-modeli-v1.2.0.tar'
+HF = f'https://huggingface.co/{MODEL}/resolve/{REVIZIIA}/'
+PAKETY = ('onnxruntime', 'numpy', 'cv2', 'pypdfium2')   # є в середовищі — не завантажувати вдруге
+# Без моделей для китайського, японського, корейського, арабського, індійських письмен і формул: на 39 сканованих
+# сторінках друк прочитано так само, як повним набором (різниця — у трьох рядках рукопису й плям).
+FAILY = {   # файл: (байтів, SHA-256)
+    'config.json': (703, '8d23884924b5ee9f6a1eb33e477b6b367d1a6da2d2a007fab7323008b4c189a8'),
+    'det.onnx': (389948, 'f2bd4cba23e9c328cf7ec824634e423e191a2c6aacbbf35c62bd79dd70f62f59'),
+    'hw.onnx': (191005, 'a93343c37e5566669252b718145bc6419b359a3bc44c4e22121a12a6d76fec4a'),
+    'lm.npz': (15375436, 'c5846a4fd7b56419a75d9555a8372fcacf922e88b7b5bf514658f16614f8b6de'),
+    'meta.json': (212035, '8c28c6f0aeb81fa23b39ba4e5a89279a19755719fde5b948e0c8dacd71700115'),
+    'order.onnx': (3025760, '39e88629bca761896834379e33e65ffbf5a4b92bb937d60a73797cf8d23a7fc0'),
+    'orient.onnx': (371802, '20eaf670f55a7cf9facfe1bdd6c7b8e40be75bbf4d48a3df43f66aa3bbd874fd'),
+    'rec.onnx': (5040846, 'f70335cbbe4162130a414d6c360857f05b6380d4f9af5d8980685508be7bb0f7'),
+    'rec_hw.onnx': (5073807, '727feec5fa3f0258e74194e55a6904b9d588a0943e79496b09db24602c9c489b'),
+    'rotcls.onnx': (58060, 'bcc035ac8b60696b1464e6c10d9eaa3e51a8f725617849dd3e1be00fd96c5bcd'),
+    'script.onnx': (191630, 'b6ce4e926e19c243faaf37bd46880398bf2cb4ae56a29e1177a3b017c1280e36'),
+    'table_verify.json': (6407, '3aa1e21044109c17d46842f8306b68c4919e506840fa3a76ba071ca2c850edd9'),
+    'tsr_refine.onnx': (472688, '742c4f35c44935f723e24ec0d41361b0ac7d8de72372c0812a9730356db34f8e'),
+    'tsr_rel.onnx': (5632014, '013cc764c34978cf762c59e1c774f643112b8afd7a3409a1ae840da0ff8f59fc'),
+    'tsr_split.onnx': (1521197, '1df1e71a0da41251d3da15f1e61b9426ab9b83454674e8a5f43ac1461d309454'),
+}
 PORTSIIA = 24           # сторінок за один запуск Indra: перерваний запуск утрачає не більше порції
 NYZKA = 0.92            # нижча впевненість рядка — рукопис, штамп, пляма (на 39 сторінках друк — понад 0,95)
 DPI = 200               # Indra на 150 dpi помиляється частіше (0,97 % проти 0,58 %), Tesseract — однаково
@@ -60,6 +88,10 @@ def shliakhy():
 
 
 # ---------------------------------------------------------------- встановлення
+def rozmir(f):
+    return os.path.getsize(f) if os.path.exists(f) else -1
+
+
 def hotova():
     indra, modeli, gotovo = shliakhy()
     try:
@@ -68,50 +100,98 @@ def hotova():
     except (OSError, ValueError):
         return False
     return (isinstance(g, dict) and g.get('paket') == PAKET and g.get('reviziia') == REVIZIIA and os.path.exists(indra)
-            and all(os.path.exists(os.path.join(modeli, x)) for x in POTRIBNI))
+            and all(rozmir(os.path.join(modeli, x)) == n for x, (n, _) in FAILY.items()))
 
 
-ZAVANTAZHENNIA = '''
-import sys
-from huggingface_hub import snapshot_download
-snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], max_workers=2,
-                  allow_patterns=['*.onnx', '*.npz', '*.json'], ignore_patterns=['math*', 'assets/*', '.eval_results/*'])
-'''
+def tsilyi(teka, nazva):
+    """Файл моделі є і збігається за SHA-256."""
+    f = os.path.join(teka, nazva)
+    if rozmir(f) != FAILY[nazva][0]:
+        return False
+    with open(f, 'rb') as x:
+        return hashlib.sha256(x.read()).hexdigest() == FAILY[nazva][1]
 
 
-def pauza(povidomlennia, sproba):
-    """Скільки чекати: сайт називає час сам («Retry after N seconds»), інакше — зростаюча пауза."""
-    m = re.search(r'Retry after (\d+)', povidomlennia)
-    return min(120, (int(m.group(1)) if m else 10) + 5 + 10 * sproba)
+def pauza(chas, sproba):
+    """Скільки чекати: сайт називає час сам (Retry-After), інакше — зростаюча пауза."""
+    return min(120, (int(chas) if str(chas or '').isdigit() else 10) + 5 + 10 * sproba)
 
 
-def vstanovyty(sprob=5, spaty=time.sleep):
+def zavantazhyty(url, kudy, sprob=4, spaty=time.sleep):
+    """'' або причина. Повтор — лише для тимчасових помилок (408, 429, 5xx, обрив); 403 і 404 — одразу причина."""
+    prychyna = ''
+    for i in range(sprob):
+        chas = None
+        try:
+            zapyt = urllib.request.Request(url, headers={'User-Agent': 'sdi-tools ocr_spilne'})
+            with urllib.request.urlopen(zapyt, timeout=120) as r, open(kudy + '.part', 'wb') as f:
+                shutil.copyfileobj(r, f)
+            os.replace(kudy + '.part', kudy)
+            return ''
+        except urllib.error.HTTPError as e:
+            prychyna, tymchasova = f'HTTP {e.code}', e.code in (408, 429) or e.code >= 500
+            chas = e.headers.get('Retry-After') if e.headers else None
+        except (urllib.error.URLError, OSError) as e:
+            prychyna = str(getattr(e, 'reason', e))
+            tymchasova = 'Forbidden' not in prychyna                 # відмова проксі середовища — не тимчасова
+        if not tymchasova or i == sprob - 1:
+            break
+        spaty(pauza(chas, i))
+    return prychyna
+
+
+def modeli_z_relizu(teka, spaty):
+    """Один архів з релізу sdi-tools; беруться лише відомі файли потрібного розміру, без тек і посилань."""
+    arkhiv = os.path.join(teka, 'modeli.tar')
+    prychyna = zavantazhyty(RELIZ, arkhiv, sprob=2, spaty=spaty)
+    if prychyna:
+        return prychyna
+    try:
+        with tarfile.open(arkhiv) as t:
+            for ch in t.getmembers():
+                if ch.isfile() and ch.name in FAILY and ch.size == FAILY[ch.name][0]:
+                    with open(os.path.join(teka, ch.name), 'wb') as f:
+                        shutil.copyfileobj(t.extractfile(ch), f)
+    except (tarfile.TarError, OSError) as e:
+        return f'архів не прочитано: {e}'
+    finally:
+        os.remove(arkhiv)
+    return ''
+
+
+def modeli_na_mistse(teka, spaty):
+    """'' або причина, чому набору немає."""
+    os.makedirs(teka, exist_ok=True)
+    if all(tsilyi(teka, x) for x in FAILY):
+        return ''
+    reliz = modeli_z_relizu(teka, spaty)
+    for x in FAILY:
+        if tsilyi(teka, x):
+            continue
+        prychyna = zavantazhyty(HF + x, os.path.join(teka, x), spaty=spaty)
+        if prychyna or not tsilyi(teka, x):
+            return (f'моделі не завантажено: реліз sdi-tools — {reliz or "файли не збігаються"}; '
+                    f'huggingface.co, {x} — {prychyna or "SHA-256 не збігається"}')
+    return ''
+
+
+def vstanovyty(spaty=time.sleep):
     """(True, '') або (False, причина)."""
     if hotova():
         return True, ''
     indra, modeli, gotovo = shliakhy()
     os.makedirs(kesh(), exist_ok=True)
-    pip = os.path.join(os.path.dirname(indra), 'pip')
-    kroky = []
-    if not os.path.exists(pip):
-        kroky.append([sys.executable, '-m', 'venv', os.path.join(kesh(), 'venv')])
-    kroky.append([pip, 'install', '-q', '--disable-pip-version-check', PAKET])
-    for k in kroky:
-        r = subprocess.run(k, capture_output=True, text=True)
-        if r.returncode:
-            return False, 'не встановлено пакет indra-ocr: ' + (r.stderr or r.stdout or '').strip()[-300:]
-    python = os.path.join(os.path.dirname(indra), 'python')
-    for i in range(sprob):
-        r = subprocess.run([python, '-I', '-c', ZAVANTAZHENNIA, MODEL, REVIZIIA, modeli], capture_output=True, text=True)
-        if r.returncode == 0:
-            break
-        pomylka = r.stderr or ''
-        if not re.search(r'\b429\b|\b5\d\d (?:Server|Internal|Bad|Service|Gateway)|timed? ?out|Connection', pomylka) or i == sprob - 1:
-            return False, 'моделі не завантажено з huggingface.co: ' + (pomylka.strip().splitlines() or ['?'])[-1][-300:]
-        spaty(pauza(pomylka, i))
-    brak = [x for x in POTRIBNI if not os.path.exists(os.path.join(modeli, x))]
-    if brak:
-        return False, 'у наборі моделей немає файлів: ' + ', '.join(brak)
+    if not os.path.exists(indra):
+        svoi = all(importlib.util.find_spec(x) for x in PAKETY)
+        venv, pip = os.path.join(kesh(), 'venv'), os.path.join(os.path.dirname(indra), 'pip')
+        for k in ([sys.executable, '-m', 'venv', '--clear', *(['--system-site-packages'] if svoi else []), venv],
+                  [pip, 'install', '-q', '--disable-pip-version-check', *(['--no-deps'] if svoi else []), PAKET]):
+            r = subprocess.run(k, capture_output=True, text=True)
+            if r.returncode:
+                return False, 'не встановлено пакет indra-ocr: ' + (r.stderr or r.stdout or '').strip()[-300:]
+    prychyna = modeli_na_mistse(modeli, spaty)
+    if prychyna:
+        return False, prychyna
     with open(gotovo + '.tmp', 'w', encoding='utf-8') as f:
         json.dump({'paket': PAKET, 'reviziia': REVIZIIA}, f)
     os.replace(gotovo + '.tmp', gotovo)
