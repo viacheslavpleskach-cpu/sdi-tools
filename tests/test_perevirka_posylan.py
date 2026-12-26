@@ -603,6 +603,11 @@ class TestVkhid(unittest.TestCase):
                 self.assertEqual(argy[argy.index("--id") + 1], "140000001")
                 with open(argy[argy.index("--out") + 1], "w", encoding="utf-8") as h:
                     h.write("doc_id\tcause_num\tadjudication_date\tcourt_code\n140000001\t999/10/25\t2026-03-05 00:00:00\t9921\n")
+            elif argy[0] == "meta":                          # 1.8.0: усі акти справ, на які посилається документ
+                with open(argy[argy.index("--case-file") + 1], encoding="utf-8") as h:
+                    self.assertEqual(h.read(), "999/10/25")
+                with open(argy[argy.index("--out") + 1], "w", encoding="utf-8") as h:
+                    h.write("doc_id\tcause_num\tadjudication_date\tcourt_code\tjudgment_code\n140000001\t999/10/25\t2026-03-05 00:00:00\t9921\t2\n")
             else:
                 t = argy[argy.index("--dir") + 1]
                 os.makedirs(t)
