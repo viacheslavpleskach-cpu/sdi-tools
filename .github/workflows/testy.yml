@@ -8,6 +8,7 @@ on:
     paths:   # по одному файлу на рядок, за абеткою: паралельні чати не конфліктують (tests/test_paths_testiv.py; з 25.12.2026)
       - '.github/workflows/testy.yml'
       - 'akty_poshuk.py'
+      - 'apeliatsiia_kolehii.py'
       - 'audyt_edrsr_matrytsia.json'
       - 'audyt_kontrol_praktyky.py'
       - 'audyt_matrytsia.py'

@@ -1,4 +1,4 @@
-"""Офлайн-тести zvirka_kalendaria.py (реєстр пропозицій СДІ, № 397, 408, 410): нові постанови палат і відступи порівняно з таблицею позицій
+"""Офлайн-тести zvirka_kalendaria.py (реєстр пропозицій СДІ, № 397, 408, 410, 444): нові постанови палат і відступи порівняно з таблицею позицій
 і документами Word, склад суду, згадки справ з аркушів «Не цитувати» після відступу.
 
 Автор: В'ячеслав Плескач. Номери справ, дати й обставини вигадані; звороти — за зразком постанов ВС.
@@ -45,6 +45,26 @@ def word(shliakh, *abzatsy):
 def run(dokumenty, teksty, osnovni=("999/10/20",), zhadani=()):
     k = z.ks.kliuch
     return z.analiz(dokumenty, lambda i: teksty.get(str(i)), {k(s): "Пенсії, рядок 2" for s in osnovni}, {k(s): "Не цитувати, рядок 3" for s in zhadani})
+
+
+class TestOznaky(unittest.TestCase):
+    def test_zbih(self):
+        o = z.oznaky("№ 393 ; пільгов* вислуг* | кратн* обчисленн* ; обов'яз*")
+        t = "Постанова №393 визначає порядок обчислення вислуги років для військових.\nСуд вважає, що пільгову  вислугу за №393 орган зобов`язаний зарахувати, це його обов’язок."
+        k, abz = z.zbih(o, t)
+        self.assertEqual(k, 1)
+        self.assertTrue(abz.startswith("Суд вважає"))
+        self.assertIsNone(z.zbih(o, "Постанова № 393: пільгова вислуга."))                # бракує третьої умови
+        self.assertIsNone(z.zbih(z.oznaky("382"), "Стаття 3821"))
+
+    def test_poriadok_i_povtory(self):
+        p = [dict(nomer=1, pytannia="П", stan="", de="Розбіжності, рядок 2", oznaky=z.oznaky("надбавк*"), spravy={z.ks.kliuch("999/3/25"): {"2026-05-05"}, z.ks.kliuch("999/4/25"): set()})]
+        slova = "\nКолегія суддів звертає увагу на розмір надбавки за вислугу років."
+        akty = z.zibraty([dok(1, "999/1/25"), dok(2, "999/2/25"), dok(3, "999/3/25"), dok(4, "999/4/25")],
+                         {"1": KOL + slova + KIN, "2": PAL + slova + KIN, "3": KOL + slova + KIN, "4": KOL + "\nПро інше." + KIN}.get)[0]
+        r = z.za_pytanniamy(akty, p)
+        self.assertEqual([(x["doc_id"], x["vaha"]) for x in r], [("4", 3), ("2", 2), ("1", 1)])   # № 3 уже на аркуші (та сама дата)
+        self.assertIn("ПАЛАТА, № 999/2/25", "\n".join(z.rozdil6(p, r)))
 
 
 class TestSklad(unittest.TestCase):
@@ -340,6 +360,37 @@ class TestZapusk(unittest.TestCase):
         self.assertIn("Документи: Картки.docx.", o)
         self.assertIn("## 2. Відступи від постанов із таблиці і документів: 1", o)
         self.assertIn("(Пенсії, рядок 2; «Картки», розділ «Картка 1»)", o)
+
+    def _arkush(self, *riadky, shapka=("№", "Питання", "Стан", "Підхід 1", "Ознаки для пошуку")):
+        wb = openpyxl.load_workbook(self.x)
+        s = wb.create_sheet("Розбіжності апеляції")
+        s.append(shapka)
+        for r in riadky:
+            s.append(r)
+        wb.save(self.x)
+
+    def test_rozbizhnosti(self):
+        self._arkush((1, "Розмір надбавки", "розходяться", "№ 999/77/25 від 01.02.2026\n№ 999/80/25 від 03.04.2026", "надбавк* ; довідк* | № 45"), (2, "Без ознак", "", "№ 999/81/25", None))
+        pyt, uv = z.rozbizhnosti(self.x)
+        self.assertEqual([(p["nomer"], p["pytannia"], p["stan"]) for p in pyt], [(1, "Розмір надбавки", "розходяться")])
+        self.assertEqual(pyt[0]["spravy"][z.ks.kliuch("999/77/25")], {"2026-02-01"})
+        self.assertIn("немає ознак", uv[0])
+        self.assertNotIn(z.ks.kliuch("999/77/25"), z.z_tablytsi(self.x)[0])              # справа з аркуша розбіжностей не стає «позицією таблиці»
+        with self._merezha():
+            o = self.main("--vid", "2026-05-01", "--do", "2026-05-21")
+        self.assertIn("## 6. Питання, де практика розходиться: 1; переглянуто справ з аркуша або вирішено палатою: 1", o)
+        self.assertIn("СПРАВА З АРКУША, № 999/77/25 від 2026-04-01, палата", o)
+        self.assertIn("Розбіжності апеляції, рядок 3: немає ознак", o)
+
+    def test_bez_arkusha_rozdilu_nemaie(self):
+        with self._merezha():
+            self.assertNotIn("## 6.", self.main("--vid", "2026-05-01", "--do", "2026-05-21"))
+
+    def test_khybni_oznaky_ne_hubliatsia(self):
+        self._arkush((1, "Питання", "", "", "надбавк* ; | довідк*"))
+        with self.assertRaises(SystemExit) as e:
+            z.rozbizhnosti(self.x)
+        self.assertIn("порожня умова", str(e.exception))
 
     def test_dokument_bez_sprav(self):
         d = os.path.join(self.t.name, "Інший.docx")
