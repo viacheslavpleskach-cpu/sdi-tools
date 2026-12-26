@@ -351,6 +351,19 @@ class TestKilkaAktivSpravy(unittest.TestCase):
             self.assertEqual(s, "увага")
             self.assertIn("не видно, котрого рішення", pr)
 
+    def test_chuzhi_daty(self):
+        """1.5.0: дата постанови КМУ, відступленої постанови чи «станом на» — не другий акт цієї справи."""
+        for k in ("Діє постанова № 1046 від 02.01.2026 | {} | 01.01.2026 | ", "Дата постанови, від якої відступлено, – 02.01.2026 | {} | 01.01.2026 | ",
+                  "Довідка на 02.01.2026: чи видавати | {} від 01.01.2026 | 02.01.2026 | "):
+            k = k.format("123/1/26")
+            with self.subTest(k):
+                self.assertEqual({d for d, v in p.daty_spravy(k, p.kliuch_porivniannia("123/1/26"))[0] if v}, {"2026-01-01"})
+                self.assertEqual(self.zvir([dict(doc_id=self.A, napys="", kontekst=k, de="")]), [("збіг", "")])
+                s, pr = self.zvir([dict(doc_id=self.B, napys="", kontekst=k, de="")])[0]      # акт від 02.01.2026: чужа дата «збігу» не дає
+                self.assertEqual(s, "увага", pr)
+        for k in ("Ухвала № 15 від 02.01.2026 у справі № 123/1/26, рішення від 01.01.2026", "№ 123/1/26 | рішення від 01.01.2026 | ухвала від 02.01.2026"):
+            self.assertEqual({d for d, v in p.daty_spravy(k, p.kliuch_porivniannia("123/1/26"))[0] if v}, {"2026-01-01", "2026-01-02"}, k)
+
     def test_data_zaiavy(self):
         """«Ухвалою … розглянуто заяву від …» — дата заяви, а не ухвали."""
         for k in ("Ухвалою у справі № 123/1/26 розглянуто заяву від 02.01.2026 (", "Рішенням у справі № 123/1/26 задоволено позов від 02.01.2026 ("):
