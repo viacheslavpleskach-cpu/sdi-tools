@@ -1360,6 +1360,28 @@ class AudytRaund3Smysl(unittest.TestCase):
         self.assertFalse(os.path.isdir(d1))
         self.assertEqual(len(self._teky()), 2)
 
+    def test_zamok_pislia_zboiu(self):
+        """Зовнішній аудит, п'ятий раунд: замок читача звільняється, коли процес упав з винятком або його вбито."""
+        import subprocess
+        d1, _ = self._aktyvuvaty("indeks-A", z_pokhidnym=False)
+        kod = ("import importlib.util,sys,time\n"
+               "s=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n"
+               "m._trymaty(sys.argv[2]);print('ok',flush=True);sys.stdin.readline()\nraise RuntimeError('збій')\n")
+        for vbyty in (False, True):
+            with self.subTest(vbyty=vbyty):
+                pr = subprocess.Popen([sys.executable, "-I", "-c", kod, self.m.__file__, d1], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
+                self.assertEqual(pr.stdout.readline().strip(), "ok")
+                self.assertIsNone(self.m._zamok(d1, vykliuchnyi=True, cekaty=False))      # поки процес живий — зайнято
+                if vbyty:
+                    pr.kill()
+                _, err = pr.communicate("" if vbyty else "\n", timeout=30)
+                self.assertNotEqual(pr.returncode, 0)
+                self.assertEqual("збій" in err, not vbyty)
+                z = self.m._zamok(d1, vykliuchnyi=True, cekaty=False)
+                self.assertIsNotNone(z)
+                z.close()
+
     def test_N6_kontrol(self):
         symptom, vyvid = kontrol.pN6s(self.m)
         self.assertFalse(symptom, vyvid)

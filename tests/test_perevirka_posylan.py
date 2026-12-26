@@ -441,6 +441,77 @@ class TestChyiaData(unittest.TestCase):
         self.assertEqual(self.stany(f"Ухвала у справі {self.N} (", ("тут", "X"), "), 01.01.2026.")[0], ("збіг", ""))
 
 
+class TestOrhanyINomerPosylannia(unittest.TestCase):
+    """1.7.0 (зовнішній аудит, п'ятий раунд): рішення органу — за формою слів, а не за переліком; дата перед номером, який сам є посиланням."""
+    N, A, R, U = "№ 123/1/26", TestKilkaAktivSpravy.A, TestKilkaAktivSpravy.R, TestKilkaAktivSpravy.U
+    zvir, docx, stany = TestKilkaAktivSpravy.zvir, TestKilkaAktivSpravy.docx, TestChyiaData.stany
+
+    def md(self, *shm, rozsh=".md"):
+        vyd = "[{}]({})" if rozsh == ".md" else '<a href="{1}">{0}</a>'
+        s = "".join(q if isinstance(q, str) else vyd.format(q[0], {"X": self.R, "Y": self.U}[q[1]]) for q in shm)
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "a" + rozsh)
+            with open(f, "w", encoding="utf-8") as h:
+                h.write(f"<p>{s}</p>" if rozsh == ".html" else s)
+            return self.zvir(p.z_tekstu(f)[0])
+
+    def test_orhany(self):
+        for orhan in ("ВРП", "Вищої ради правосуддя", "Другої Дисциплінарної палати Вищої ради правосуддя", "Третьої Дисциплінарної палати ВРП", "ВККС України", "ВККСУ",
+                      "Вищої кваліфікаційної комісії суддів України", "Ради суддів України", "Державної судової адміністрації України", "НКРЗІ", "Київської міської ради",
+                      "приватного нотаріуса", "тендерного комітету", "військово-лікарської комісії", "Правління Пенсійного фонду України", "ДПІ у Печерському районі"):
+            k = f"Постановою Верховного Суду від 02.01.2026 скасовано рішення {orhan} від 01.01.2026 у справі {self.N} ("
+            with self.subTest(orhan):
+                self.assertEqual(self.stany(k, ("тут", "Y"), ").")[0], ("збіг", ""))
+                self.assertEqual(self.stany(k, ("тут", "X"), ").")[0][0], "увага")
+
+    def test_sudovi(self):
+        """Орган — лише сторона спору або суд названо незвично: дата лишається судовою."""
+        for k in ("Рішення суду за позовом до ВРП від", "Рішення за позовом судді до Вищої ради правосуддя у справі про звільнення; постанова від", "Рішення від",
+                  "Постанова Великої Палати Верховного Суду від", "Рішення суду першої інстанції від", "Постанова колегії суддів від", "Рішення КОАС від", "Постанова Шостого ААС від",
+                  "Рішення Окружного адміністративного міста Києва від", "Ухвала слідчого судді від", "Ухвала про відмову від", "Рішення, залишене без змін, від"):
+            with self.subTest(k):
+                self.assertEqual(self.stany(f"{k} 01.01.2026 у справі {self.N} (", ("тут", "X"), ").")[0], ("збіг", ""))
+
+    def test_ukaz(self):
+        k = f"Ухвалою від 01.01.2026 у справі {self.N} відкрито провадження за позовом до Президента України про скасування Указу від 02.01.2026 ("
+        self.assertEqual(self.stany(k, ("тут", "X"), ").")[0], ("збіг", ""))
+        self.assertEqual(self.stany(k, ("тут", "Y"), ").")[0][0], "увага")
+
+    def test_nomer_yak_posylannia(self):
+        for k in ("Ухвала від 01.01.2026 у справі ", "Ухвалою від 01.01.2026 розглянуто заяву від 02.01.2026 у справі ", "01.01.2026, "):
+            for zapusk in (self.stany, self.md, lambda *a: self.md(*a, rozsh=".html"), lambda *a: self.stany(*a, chast="footnotes")):
+                with self.subTest(k):
+                    self.assertEqual(zapusk(k, (self.N, "X"), ".")[0], ("збіг", ""))
+                    s, pr = zapusk(k, (self.N, "Y"), ".")[0]
+                    self.assertEqual(s, "увага")
+                    self.assertIn("01.01.2026 (перед посиланням)", pr)
+
+    def test_nomer_yak_posylannia_ne_ta_data(self):
+        """Дата заяви, періоду, іншого акта чи попереднього посилання не приписується номерові."""
+        N = self.N
+        for k in ("Заява від 02.01.2026 у справі ", "Рішення ВРП від 02.01.2026 у справі ", "Нараховано (з 02.01.2026) і "):
+            with self.subTest(k):
+                self.assertEqual(self.stany(k, (N, "X"), ".")[0], ("збіг", "дату не названо"))
+        self.assertEqual(self.stany("Рішення від 02.01.2026 скасовано ", (f"постановою у справі {N}", "X"), ".")[0], ("збіг", "дату не названо"))
+        a, b = self.stany("", (N, "X"), " від 01.01.2026, ", (N, "Y"), ".")
+        self.assertEqual((a, b), (("збіг", ""), ("збіг", "дату не названо")))
+
+    def test_dvi_daty_navkolo(self):
+        k = ("Ухвала від 01.01.2026 у справі ", (self.N, "X"), " від 02.01.2026.")
+        s, pr = self.stany(*k)[0]
+        self.assertEqual(s, "увага")
+        self.assertIn("01.01.2026 (перед посиланням) і 02.01.2026 (одразу після посилання)", pr)
+
+    def test_riadok_tablytsi(self):
+        for dest, ochik in (("X", "збіг"), ("Y", "увага")):
+            s, pr = self.stany(["Ухвала"], ["01.01.2026"], [(self.N, dest)], tablytsia=True)[0]
+            self.assertEqual((s, "дату не названо" in pr), (ochik, False), pr)
+        s, pr = self.stany(["№ 456/2/26"], ["01.01.2026"], [(self.N, "Y")], tablytsia=True)[0]      # у рядку інша справа: чия дата — не видно
+        self.assertEqual((s, pr), ("збіг", "дату не названо"))
+        s, pr = self.stany(["01.01.2026"], [(self.N, "Y"), " від 02.01.2026"], tablytsia=True)[0]      # дата біля посилання важить більше
+        self.assertEqual((s, pr), ("збіг", ""))
+
+
 class TestVersiia11(unittest.TestCase):
     """1.1.0, № 467: схожі літери в номері, номери «2а-…», склад суду поруч із посиланням."""
 

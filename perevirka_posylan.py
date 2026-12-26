@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.6.0 (26.12.2026).
+"""perevirka_posylan.py — чи правильні реквізити судових рішень у готовому документі: номер справи, дата, склад суду. Версія 1.7.0 (26.12.2026).
 
-Автор: В'ячеслав Плескач. Реєстр пропозицій, № 409, 467, 473, 483, 485–487. Перевіряє кожне посилання на ЄДРСР (reyestr.court.gov.ua/Review/<номер>) за
+Автор: В'ячеслав Плескач. Реєстр пропозицій, № 409, 467, 473, 483, 485–487, 490. Перевіряє кожне посилання на ЄДРСР (reyestr.court.gov.ua/Review/<номер>) за
 метаданими реєстру й шапкою тексту і знаходить справи, які таблиця позицій велить не цитувати. Документа не змінює.
 
   python3 -I perevirka_posylan.py --dokument analiz.docx [інший.md таблиця.xlsx] [--tablytsia kalendar.xlsx] [--teka posylannia_dani] [--out posylannia]
@@ -44,6 +44,9 @@
 повідомлення-рішення, рішення органу; раніша дата ухвали з того самого речення не губиться. Посилання без власної дати, коли дату
 названо біля іншої згадки: інший вид акта — «увага», повторений номер справи — «збіг» із приміткою.
 
+З 1.7.0 (п'ятий раунд): «рішення ВРП від …», «постанова НКРЗІ від …» — не судові: орган упізнається за формою слів, а не за переліком. Коли
+посиланням є сам номер справи, дата перед ним («ухвала від … у справі [№ …]») і в рядку таблиці звіряється так само, як після нього.
+
 Що означає позначка:
   РОЗБІЖНІСТЬ     номер, дата чи склад суду в документі інші, ніж у реєстрі;
   НЕ ЦИТУВАТИ     рішення (справа й дата) є на аркуші «Не цитувати»; збіг лише за справою — «увага»: у справі може бути інше, чинне рішення;
@@ -59,7 +62,7 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 import kliuch_spravy as ks  # noqa: E402
 
-VERSIIA = '1.6.0'
+VERSIIA = '1.7.0'
 DAVNI = 23_900_000        # до цього номера адреса Review/<n> на сайті веде на інше рішення, ніж doc_id набору
 PACHKA = 200
 ADRESA = re.compile(r'https?://(?:www\.)?reyestr\.court\.gov\.ua/Review/(\d+)', re.I)
@@ -95,12 +98,18 @@ PERELIK = re.compile(r'^[\s,;|()]*(?:та|і|й|або)?\s*(?:[ув]\s+)?(?:сп
 KINETS_RECHENNIA = re.compile(r'[;|]|(?<=[^\W\d_]{3})[.!?]\s+(?=[«"(]?[А-ЯІЇЄҐ№])|(?<=\d)[.]\s+(?=[«"(]?[А-ЯІЇЄҐ№])|(?<=[)»])[.]\s+')
 AKT = r'(?:постанов|рішен|ухвал|вирок|окрем\w+\s+думк|судов\w+\s+(?:наказ|акт))\w*'
 NE_AKT = (r'(?:заяв|позов|скар[гз]|клопотан|відзив|лист(?!опад)|запит|звернен|довід[кц]|договор|закон|вимо[гз]|повідомлен\w*-\s*рішен|повідомлен|наказ|протокол|припис'      # не «7 листопада»
-          r'|доручен|розпорядж|рапорт|акт\w{0,2}\s+(?:[^\W\d]+\s+)?перевір)\w*')
+          r'|доручен|розпорядж|рапорт|указ(?:у|ом|и|ів)?\b|акт\w{0,2}\s+(?:[^\W\d]+\s+)?перевір)\w*')
 PODIIA = re.compile(r'(?:\bпода(?:н|л|в|є|но)\w*|\bнадійш\w+|\bнаді(?:сл|йд)\w+|\bзареєстр\w+|\bзверн\w+|\bотрима\w+|\bвручен\w+|\bстаном\s+на|\bчинност\w*|\bвідкри\w+(?:\s+провадженн\w*)?'
                     r'|\bпризначен\w+|\bвідкладен\w+|\bнародж\w+|\bукладен\w+)(?:\s+[^\W\d]+){0,3}\s*$', re.I)
-ORHAN = (r'(?:\s+(?:[^\W\d]+(?:ого|ої|их|ий|а|є|ю)\s+)?(?:ГУ|ПФУ|ДПС|КМУ|КМ|Кабінет\w*|Уряд\w*|управлінн\w*|комісі\w*|відповідач\w*|міністерств\w*'      # 1.6.0: «рішення ГУ ПФУ від …»,
-         r'|служб\w*|виконавц\w*|митниц\w*|інспекці\w*|орган\w*|ради|Конституційн\w+\s+Суд\w*|Європейськ\w+\s+суд\w*)\b)')                                                                              # «постанова державного виконавця від …» — не судові
-OBIEKT = re.compile(rf'\b(?:(?P<akt>{AKT})(?P<orhan>{ORHAN})?|{NE_AKT})', re.I)
+OBIEKT = re.compile(rf'\b(?:(?P<akt>{AKT})|{NE_AKT})', re.I)
+# Хто ухвалив «рішення» чи «постанову» (1.7.0): слова одразу після назви акта до «від», прийменника, номера, лапок чи коми. Суд — SUD_NAZVA;
+# решта органів — не за переліком (ВРП, НКРЗІ, ВЛК, міська рада, нотаріус …), а за формою: абревіатура, прикметник чи іменник у родовому.
+KINETS_ORHANU = re.compile(r'''[\s]*(?:[,;:(«"“|№\d]|\bN\s*\d|\b(?:від|про|у|в|по|за|щодо|до|на|з|із|зі|та|і|й|або|що|як\w*|при|між|проти|без|не|є|а|але|для)\b)''', re.I)
+SUD_NAZVA = re.compile(r'суд(?!но)|окружн\w+\s+адміністративн|апеляційн|касаційн|інстанці|колегі|палат|\bпленум|\b(?:ВС|ВП|ОП|КАС|КЦС|КГС|ККС|ВСУ|ВАСУ|ВГСУ|ВССУ|\w*ВАКС|\w*ААС|\w*ОАС|\w*АГС|\w*ГСУ?)\b', re.I)
+NE_SUD_NAZVA = re.compile(r'дисциплінарн|комісі|\bрад(?:а|и|і|у|ою)\b|конституційн|європейськ|міжнародн|третейськ|судов\w+\s+адміністрац|\bслужб', re.I)
+ORHAN = re.compile(r'(?-i:[А-ЯІЇЄҐ]{2,}[А-ЯІЇЄҐа-яіїєґ]*)\b|(?!\w*(?:ен|ан|ят|ут)(?:ого|ої|их|им|ою)\b)[^\W\d]+(?:ого|ої|их)\b|уповноважен'
+                   r'|(?:кабінет|кабмін|уряд|президент|міністр|міністерств|управлінн|правлінн|департамент|фонд|банк|комітет|комісі|служб|інспекц|митниц|виконавц|нотаріус'
+                   r'|відповідач|позивач|пенсійн|орган|держ|прокур|директор|начальник|командир|виконком|рад(?:и|ою)\b|серії|форми)', re.I)
 ANAFORA = re.compile(r'\b(?:ц(?:ьому|ього|им|ією|ій|ієї|е|я|ю)|т(?:ому|ій|ого|ієї)\s+(?:ж|самому?)|зазначен\w+|вказан\w+|згадан\w+|наведен\w+|назван\w+)\s+(?:\w+\s+)?$', re.I)      # «у цьому рішенні»
 SUD_PISLIA = re.compile(r'^\s*(?:року|р\.)?[^.;|]{0,60}?(?:Верховн\w+\s+Суд|\bпалат|\bколегі|\bВС\b|\bВП\b|\bКАС\b|\bсуд\w*\s+(?:ухвал|постанов|виріш|скасув|залиш|відмов|задоволь))')
 
@@ -115,7 +124,7 @@ def okremo(tekst, a, b):
 NE_SPRAVA = re.compile(r'(?<!\w)(?:№|N)\s*\d{1,5}(?:-[^\W\d_]{1,4})?\s+від\s*$', re.I)                      # «постанова № 1046 від …», «Закон № 2136-IX від …»: у номері немає «/»
 SUDOVYI_AKT = re.compile(r'\b(?:ухвал|вирок)\w*\s*(?:№|N)[^№|;]*$', re.I)
 VIDSTUP = re.compile(r'\bвід\s+як(?:ої|ого|их)\s+(?:\w+\s+){0,2}відступ\w*[\s,(–—-]*(?:від\s*)?$', re.I)            # «дата постанови, від якої відступлено, – …»
-STANOM_NA = re.compile(r'\bна\s*$', re.I)                                                                    # «довідка на 01.01.2026»
+STANOM_NA = re.compile(r'\b(?:на|з|із|до|по)\s*$', re.I)                                                                    # «довідка на 01.01.2026»; «з 01.12.2019 по 31.12.2020» — період (1.7.0)
 
 
 def chuzha_data(tekst, a, b):
@@ -125,12 +134,21 @@ def chuzha_data(tekst, a, b):
     if NE_SPRAVA.search(pered) and not SUDOVYI_AKT.search(pered) or VIDSTUP.search(pered) or STANOM_NA.search(pered):
         return True
     den = daty(tekst[a:b])                                   # та сама дата окремо в іншій клітинці: «Довідка на 01.01.2026 … | 01.01.2026 | …»
-    return okremo(tekst, a, b) and any(daty(m[0]) == den and STANOM_NA.search(tekst[max(0, m.start() - 10):m.start()]) for m in DATA.finditer(tekst))
+    return okremo(tekst, a, b) and any(daty(m[0]) == den and re.search(r'\bна\s*$', tekst[max(0, m.start() - 10):m.start()], re.I) for m in DATA.finditer(tekst))
 
 
 def sudovyi(m):
     """Чи назва документа m (збіг OBIEKT) — судовий акт, а не заява, податкове повідомлення-рішення чи рішення органу."""
-    return bool(m['akt']) and not m['orhan']
+    if not m['akt']:
+        return False
+    if not re.match(r'рішен|постанов', m['akt'], re.I):      # ухвала, вирок, судовий наказ, окрема думка — лише судові
+        return True
+    khto = m.string[m.end():m.end() + 160]
+    kinets = KINETS_ORHANU.search(khto)
+    khto = khto[:kinets.start()].strip() if kinets else khto.strip()
+    if NE_SUD_NAZVA.search(khto):
+        return False
+    return bool(SUD_NAZVA.search(khto)) or not ORHAN.match(khto)
 
 
 def ne_data_akta(tekst, a, b):
@@ -140,7 +158,8 @@ def ne_data_akta(tekst, a, b):
     pered = KINETS_RECHENNIA.split(tekst[max(0, a - 250):a])[-1]
     if PODIIA.search(pered) or chuzha_data(tekst, a, b):
         return True
-    obiekty = list(OBIEKT.finditer(pered))
+    obiekty = [m for m in OBIEKT.finditer(pered) if m['akt'] or not (                   # «рішення суду за позовом … до ВРП від …»: позов лише описує спір
+        re.search(r'\bза\s+(?:[^\W\d]+\s+)?$', pered[:m.start()], re.I) and re.match(r'позов', m[0], re.I) and re.match(r'[^,;]{0,80}?\sдо\s', pered[m.end():]))]
     if not obiekty:
         return False
     nomer = [m for m in SPRAVA.finditer(pered)][-1:]
@@ -243,6 +262,32 @@ def data_poruch(x):
     return daty(m[0])[0] if m and re.match(r'^[\s,()]*від\s+$|^\s*\(\s*$', k[i + len(n):m.start()], re.I) else ''
 
 
+def data_pered_nomerom(x, k):
+    """1.7.0: дата судового акта перед номером, який сам є посиланням («ухвала від … у справі [№ А]»), або ''. Правила ті самі, що й для посилання «тут» після номера: дата заяви чи рішення органу не рахується."""
+    if any(map(sudovyi, OBIEKT.finditer(x['napys']))):       # «рішення від … скасовано [постановою у справі № А]»: дата — іншого акта
+        return ''
+    pered = KINETS_RECHENNIA.split(x.get('pered', ''))[-1]
+    if spravy(x.get('poperednie', '')) and not daty(x['poperednie']):      # «[№ А] від …, [№ Б]»: перша дата — справи А
+        pered = re.sub(rf'^[\s(]*(?:від\s+)?(?:{DATA.pattern})', ' ', pered, count=1, flags=re.I)
+    d = [m for m in DATA.finditer(pered)][-1:]
+    n = SPRAVA.search(x['napys'])
+    if d and n and DO_NOMERA.match(pered[d[0].end():] + x['napys'][:n.start()]):
+        roli, vydno = daty_spravy(pered + x['napys'], k)
+        akty = [v for v in ({q for q, r in roli if r == 2}, {q for q, r in roli if r == 1}) if v][:1]
+        if vydno and akty and len(akty[0]) == 1:
+            return akty[0].pop()
+    return ''
+
+
+def data_riadka(x, k):
+    """1.7.0: єдина клітинка рядка таблиці, у якій лише дата, коли інших справ у рядку немає, або ''."""
+    riadok = x.get('riadok_tekst') or x['kontekst']
+    if '|' in riadok and {kliuch_porivniannia(s) for s in spravy(riadok)} == {k}:
+        akty = {daty(c)[0] for c in riadok.split('|') if DATA.fullmatch(c.strip())}      # клітинка, у якій лише дата
+        return akty.pop() if len(akty) == 1 else ''
+    return ''
+
+
 def susidnia_sprava(x, k):
     """Номер іншої справи, одразу після якого (і її дати) стоїть посилання: «№ А від … (тут), № Б від … (тут)» з переставленими адресами; або ''."""
     i = x.get('poz', -1)
@@ -320,6 +365,7 @@ def otochennia(t, posyl):
     """Текст перед посиланням і після нього до сусідніх посилань того самого абзацу; posyl — [(посилання, початок, кінець)]."""
     for i, (x, a, b) in enumerate(posyl):
         x['pered'] = ADRESA.sub(' ', t[posyl[i - 1][2] if i else 0:a])
+        x['poperednie'] = posyl[i - 1][0]['napys'] if i else ''
         x['pislia'] = ADRESA.sub(' ', t[b:posyl[i + 1][1] if i + 1 < len(posyl) else len(t)])
 
 
@@ -549,12 +595,14 @@ def zvirka(x, r, tekst, zaborony, nazvani=()):
                 (uvahy if riven == 2 else zauvahy).append(t)
     if k and not vlasnyi and k in map(kliuch_porivniannia, nom) and susidnia_sprava(x, k):
         uvahy.append(f"посилання стоїть одразу після № {susidnia_sprava(x, k)}, а веде на рішення в іншій справі")
-    if vlasnyi and not dd and not daty(x['napys']) and data_poruch(x):
-        d = data_poruch(x)
-        dd = [d]
-        if d != o['data']:                                   # дата поруч, а не в самому посиланні — для перегляду
-            uvahy.append(f"дата: у реєстрі {ua(o['data'])}, у документі {ua(d)} (одразу після посилання)")
-            dd = [d, o['data']]
+    if vlasnyi and not dd and not daty(x['napys']):          # дата поруч, а не в самому посиланні — для перегляду
+        poruch = {v: d for v, d in (('перед посиланням', data_pered_nomerom(x, k)), ('одразу після посилання', data_poruch(x))) if d}
+        if not poruch and data_riadka(x, k):                 # у таблиці — лише коли біля самого посилання дати немає
+            poruch = {'у рядку таблиці': data_riadka(x, k)}
+        if poruch and set(poruch.values()) != {o['data']}:
+            uvahy.append(f"дата: у реєстрі {ua(o['data'])}, у документі " + ' і '.join(f'{ua(d)} ({v})' for v, d in poruch.items()))
+        if poruch:
+            dd = [*poruch.values(), o['data']]
     if not dd:
         bez_daty = True
     elif o['data'] not in dd:
