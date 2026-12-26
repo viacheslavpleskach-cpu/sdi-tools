@@ -34,6 +34,7 @@ class TestZapyt(unittest.TestCase):
         self.docs = pathlib.Path(t.name)
         for i in range(3):
             (self.docs / f"claude_{i}.md").write_text("x", encoding="utf-8")
+        (self.docs / ".in_memory").write_text("", encoding="utf-8")   # службовий файл /mnt/project — не документ
         self.svizhyi = json.dumps({"data": "2026-12-26", "kilkist": {"dokumenty": 3}})
 
     def sklasty(self, dz):

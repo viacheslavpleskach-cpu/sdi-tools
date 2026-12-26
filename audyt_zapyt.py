@@ -2,7 +2,8 @@
 """Запит (стартовий промт) зовнішньому аудитору СДІ, який читає репозиторії напряму через GitHub, — без пакета файлів.
 
 Автор: В'ячеслав Плескач. Версія 1.0 (26.12.2026; «Можливості покращення» оновлення запиту аудитору). Раніше коміти,
-версії й перелік нового збирали вручну, і запит застарівав за кілька днів.
+версії й перелік нового збирали вручну, і запит застарівав за кілька днів. 1.0.1 (26.12.2026): прихований службовий файл
+/mnt/project не рахується документом проєкту (75 замість 74).
 
 Запуск — командою skily_audyt.py (з іншої теки, ніж тека скрипта):
   python3 -I <sdi-tools>/skily_audyt.py zapyt --out /home/claude/zapyt_audytoru.md [--kloni /home/claude/repos:/home/claude]
@@ -28,7 +29,7 @@ import re
 import subprocess
 import urllib.request
 
-VERSIIA = "1.0"
+VERSIIA = "1.0.1"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt_zapyt.json"
 SHABLON = TUT / "skily_audyt_zapyt.md"
@@ -165,7 +166,8 @@ def sklasty(cfg, shablon, data, kloni=(), dokumenty=None, dzherela=None):
         manifest = None
     zhyvykh = None
     if dokumenty and pathlib.Path(dokumenty).is_dir():
-        zhyvykh = sum(1 for p in pathlib.Path(dokumenty).iterdir() if p.is_file()) or None
+        zhyvykh = sum(1 for p in pathlib.Path(dokumenty).iterdir()
+                      if p.is_file() and not p.name.startswith(".")) or None  # .in_memory — службовий файл середовища
     if zhyvykh is None:
         uvaha.append("документів проєкту не видно (--dokumenty) — кількість у знімку не порівняно")
     znimok, uv = stan_znimka(manifest, zhyvykh, data)
