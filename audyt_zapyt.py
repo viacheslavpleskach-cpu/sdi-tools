@@ -3,7 +3,8 @@
 
 Автор: В'ячеслав Плескач. Версія 1.0 (26.12.2026; «Можливості покращення» оновлення запиту аудитору). Раніше коміти,
 версії й перелік нового збирали вручну, і запит застарівав за кілька днів. 1.0.1 (26.12.2026): прихований службовий файл
-/mnt/project не рахується документом проєкту (75 замість 74).
+/mnt/project не рахується документом проєкту (75 замість 74). 1.0.2 (26.12.2026): коли останній запис журналу — саме версія, якою
+закрито аудит, у запиті «нових версій немає», а не застереження «перевірити формат журналу».
 
 Запуск — командою skily_audyt.py (з іншої теки, ніж тека скрипта):
   python3 -I <sdi-tools>/skily_audyt.py zapyt --out /home/claude/zapyt_audytoru.md [--kloni /home/claude/repos:/home/claude]
@@ -29,7 +30,7 @@ import re
 import subprocess
 import urllib.request
 
-VERSIIA = "1.0.1"
+VERSIIA = "1.0.2"
 TUT = pathlib.Path(__file__).resolve().parent
 KONFIG = TUT / "skily_audyt_zapyt.json"
 SHABLON = TUT / "skily_audyt_zapyt.md"
@@ -154,7 +155,12 @@ def sklasty(cfg, shablon, data, kloni=(), dokumenty=None, dzherela=None):
             continue
         zapysy = nove_z_zhurnalu(t, z["vzirets"], z["pislia_versii"])
         if not zapysy:
-            uvaha.append(f"журнал {z['nazva']}: записів після {z['pislia_versii']} не знайдено — перевірити формат журналу")
+            usi = nove_z_zhurnalu(t, z["vzirets"], "0.0.0")
+            if usi and versiia_kliuch(usi[0][0]) == versiia_kliuch(z["pislia_versii"]):
+                nove.append(f"   {z['nazva']} — після версії {z['pislia_versii']} нових версій немає; коміти після неї — в історії main")
+                continue
+            uvaha.append(f"журнал {z['nazva']}: записів після {z['pislia_versii']} не знайдено — перевірити "
+                         + (f"pislia_versii (остання — {usi[0][0]})" if usi else "формат журналу"))
             nove.append(f"   {z['nazva']} — після версії {z['pislia_versii']} записів у журналі не знайдено; перевір {z['fail']}")
             continue
         nove.append(f"   {z['nazva']} — від {zapysy[-1][0]} до {zapysy[0][0]} ({len(zapysy)} записів; повні — у {z['fail']}):")

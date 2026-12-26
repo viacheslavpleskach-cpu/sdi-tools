@@ -90,6 +90,16 @@ class TestZapyt(unittest.TestCase):
             self.assertIn("журнал sdi-tools", uvaha[0])
             self.assertIn("CHANGELOG.md", t)
 
+    def test_novykh_versii_nemaie(self):
+        """Верхній запис журналу — саме межа аудиту: нових версій немає, це не збій формату."""
+        t, uvaha = self.sklasty(dzherela(self.svizhyi, edr="- **6.13.0** (24.12.2026): межа\n- **6.9.9** (01.12.2026): старе\n"))
+        self.assertEqual(uvaha, [])
+        self.assertIn("edrsr-tool — після версії 6.13.0 нових версій немає", t)
+        # журнал закінчується раніше за межу — конфіг і журнал розійшлися: попередження лишається
+        _, uvaha = self.sklasty(dzherela(self.svizhyi, edr="- **6.9.9** (01.12.2026): старе\n"))
+        self.assertEqual(len(uvaha), 1)
+        self.assertIn("остання — 6.9.9", uvaha[0])
+
     def test_skorotyty(self):
         s = Z.skorotyty("слово " * 100)
         self.assertLessEqual(len(s), Z.DOVZHYNA + 2)
