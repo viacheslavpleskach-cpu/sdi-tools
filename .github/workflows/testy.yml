@@ -83,6 +83,7 @@ on:
       - 'vrp_vidkryti_dani.py'
       - 'vysnovok_lint.py'
       - 'zaholovky_akta.py'
+      - 'zvedennia_koas.py'
       - 'zvirka_kalendaria.py'
       - 'Навантаження_*.csv'
       - 'Реєстр_ВРП_звірена_підстава.csv'
