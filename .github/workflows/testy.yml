@@ -80,6 +80,7 @@ on:
       - 'ua_dodatky.py'
       - 'ua_dubli.csv'
       - 'ua_dysc.py'
+      - 'ua_nomery.csv'
       - 'ua_osoby_diahnostyka.py'
       - 'ua_perekhid.py'
       - 'ua_porivniannia.py'

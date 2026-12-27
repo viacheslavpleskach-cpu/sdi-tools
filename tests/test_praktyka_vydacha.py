@@ -137,7 +137,8 @@ class PraktykaVydacha(Tymchasova):
                 else:
                     self.assertIn((x["obsiah"], x["qual_zvirena"]), {("лише п. 2", "п. 2"), ("лише п. 2", "не п. 2"), ("", "")})
                 if x["rezultat"]:
-                    self.assertEqual(reiestr[x["number"], x["date"]]["result"], "")
+                    # з 27.12.2026 (№ 239, п. «д») результат внесено й до реєстру; таблиця потрібна індексу практики
+                    self.assertEqual(reiestr[x["number"], x["date"]]["result"], x["rezultat"])
 
     def test_rekvizyty_i_nomer_punktu(self):
         o = self.zapusk("навантаження", "--context", "0", "--max", "99")

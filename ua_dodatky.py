@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки ресурсу «Judex» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.9 (26.12.2026; зовнішній аудит СДІ, другий раунд, № 12): dajdzhest не записує нічого, якщо
+Автор: В'ячеслав Плескач. Версія 1.10 (27.12.2026; другий випуск української вкладки, реєстр № 239): команда teksty —
+паралельне заповнення кешу текстів; osoby читає «пропоную» замість «вирішила» лише для актів з ухвалою про виправлення
+описки (поле vo); судді перегляду зіставляються й за зміненим прізвищем, якщо зміну прямо названо в тексті; pozytsii
+приймає номери 990/… з провадженням «11-…сап…». Версія 1.9 (26.12.2026; зовнішній аудит СДІ, другий раунд, № 12): dajdzhest не записує нічого, якщо
 оприлюднення раніше за дату постанови. Версія 1.8 (20.12.2026; аудит Judex, другий раунд, п. 4): команда osoby — результати
 резолютивної частини за особами («суддя N» у межах акта; імен і ключів у файлі немає) для рішень ДП і переглядів ВРП
 (особи перегляду — за нумерацією рішення ДП); резолютивна частина — після останнього «вирішила» (не «ухвалила»: ухвала
@@ -32,14 +35,18 @@ ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}
       запис: {doc_id, case, provadzhennia, date, oprylyudneno, grupa, vyd, sut, rezultat, rez, vidstup[, vr_ranishe]} — vr_ranishe: дата оприлюднення
       вступної та резолютивної частин, оприлюднених раніше за повну постанову (дд.мм.рррр) → поле vrr
   python3 -I ua_dodatky.py tekst --dani ua/dani.json --id <id> [--teksty <тека>]   (текст рішення для резюме)
+  python3 -I ua_dodatky.py teksty [--teksty <тека кешу>] [--paralelno 6] [--paket 40] [--lyshe <id Диска через кому>]
+      заповнити кеш текстами всіх рішень ДП і ВРП з Реєстр_рішень_ВРП.csv, яких у ньому ще немає (той самий формат
+      <кеш>/<id Диска>.txt, що й поодинці); завантаження паралельне, LibreOffice — пакетами; код 1 — були невдачі
 """
-import argparse, csv, datetime, glob, json, os, re, shutil, subprocess, sys, tempfile, types
+import argparse, concurrent.futures, csv, datetime, glob, json, os, re, shutil, subprocess, sys, tempfile, types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 NUM = {"один": 1, "одного": 1, "два": 2, "двох": 2, "три": 3, "трьох": 3, "чотири": 4, "чотирьох": 4,
        "п'ять": 5, "п’ять": 5, "п'яти": 5, "п’яти": 5, "шість": 6, "шести": 6}
 VYRISH = re.compile(r"(?i)\b(?:в\s*и\s*р\s*і\s*ш\s*и\s*л\s*а|ухвалила)\s*:?")
+PROPON = re.compile(r"(?i)дисциплінарна\s+палата\s+вищої\s+ради\s+правосуддя,?\s+(п\s*р\s*о\s*п\s*о\s*н\s*у\s*[ює])\b\s*:?")
 STJ = re.compile(r"(?i)(?:стягнення|відповідальності)\s+(?:у|в)\s+(?:виді|вигляді)\s+(.{0,200})"
                  r"|застосувати до (?:неї|нього|судді)\s+(?!дисциплінарн\w+ стягнення)(.{0,200})")
 
@@ -59,13 +66,19 @@ def klas(s):
     return ""
 
 
-def rezolutyvna(t):
-    """Резолютивна частина: після останнього «вирішила» (рішення); «ухвалила» — лише якщо «вирішила» немає.
+def rezolutyvna(t, opyska=False):
+    """opyska — акт має ухвалу про виправлення описки (поле vo): якщо «вирішила» немає, резолютивна частина починається після
+    «… Дисциплінарна палата Вищої ради правосуддя пропоную» (2319/2дп/15-25, виправлено ухвалою № 2437/2дп/15-25).
+    Резолютивна частина: після останнього «вирішила» (рішення); «ухвалила» — лише якщо «вирішила» немає.
     До 20.12.2026 бралося останнє з обох слів, і там, де до тексту рішення доклеєно ухвалу про виправлення описки
     (1651/1дп/15-18, 3836/3дп/15-18), резолютивною ставала частина ухвали — стягнення не знаходилося."""
     t = re.sub(r"\s+", " ", t)
     ms = list(VYRISH.finditer(t))
     vyr = [m for m in ms if not re.match(r"(?i)ухвал", m[0])]
+    if opyska and not vyr:
+        pr = list(PROPON.finditer(t))
+        if pr:
+            return t[pr[-1].end():]
     ms = vyr or ms
     return t[ms[-1].end():] if ms else ""
 
@@ -200,7 +213,7 @@ def _dii(cl):
     return [d for d, rx in DII if rx.search(cl)]
 
 
-def rezultaty_osib(t):
+def rezultaty_osib(t, opyska=False):
     """Результати резолютивної частини рішення ДП за особами:
     [{"k": ключ, "diia": "притягнення"|"відмова у притягненні"|"справу закрито"|"", "stj": вид, "doplaty": "…",
       "prypyneno": bool, "neodn": bool}].
@@ -210,7 +223,7 @@ def rezultaty_osib(t):
     Стягнення: у частині «… у виді X» — її особам; якщо в частині притягнення виду немає, а в реченні рівно один вид — його.
     neodn — особа з тими самими ініціалами і схожою основою прізвища, що й інша в акті (можливе злиття чи розщеплення) —
     потребує ручної перевірки. Порядок — перша згадка. Порожній список — резолютивної частини чи осіб не знайдено."""
-    rz = re.sub(r"\([^()]{0,300}відрядж[^()]{0,300}\)", "", rezolutyvna(t))
+    rz = re.sub(r"\([^()]{0,300}відрядж[^()]{0,300}\)", "", rezolutyvna(t, opyska))
     rz = re.split(r"(?i)Рішення\s+(?:\S+\s+){0,4}?може\s+бути\s+оскаржен|Головуючий\s+на\s+засіданні", rz)[0]
     os_, por = {}, []
 
@@ -321,12 +334,32 @@ def rezultaty_perehliadu(t):
     return [os_[k] for k in por if os_[k]["diia"]]
 
 
-def poznachky_perehliadu(t_vrp, t_dp):
+_ZMINA_PRIZV = re.compile(rf"(?i:змін(?:ено|ила|ив|ення)\s+(?:сво[єг]\w*\s+)?прізвищ\w*\s+(?:з\s+)?)[«\"“]([{_UP}][{_LO}]+(?:-[{_UP}][{_LO}]+)?)[»\"”]"
+                          rf"\s+на\s+[«\"“]([{_UP}][{_LO}]+(?:-[{_UP}][{_LO}]+)?)[»\"”]")
+
+
+def zminy_prizvyshch(*teksty):
+    """Пари основ прізвищ (колишнє, нове) з прямої фрази «змінено прізвище «…» на «…»» (459/0/15-18 і 1418/3дп/15-17)."""
+    return {(_osnova(m[1]), _osnova(m[2])) for t in teksty for m in _ZMINA_PRIZV.finditer(re.sub(r"\s+", " ", t or ""))}
+
+
+def _nomer_za_zminoiu(k, nomer, zminy):
+    """Номер судді в рішенні ДП за зміненим прізвищем: ініціали ті самі, пара основ названа в тексті, кандидат один."""
+    kand = {nomer[q] for q in nomer if q[1:] == k[1:] and ((q[0], k[0]) in zminy or (k[0], q[0]) in zminy)}
+    return kand.pop() if len(kand) == 1 else None
+
+
+def poznachky_perehliadu(t_vrp, t_dp, opyska_dp=False):
     """Особи рішення ВРП з позначками «суддя N» за нумерацією рішення ДП (тексти обох рішень; ключі — лише в пам’яті)."""
-    dp = rezultaty_osib(t_dp)
+    dp = rezultaty_osib(t_dp, opyska_dp)
     nomer = {o["k"]: n for n, o in enumerate(dp, 1)}
+    zminy = zminy_prizvyshch(t_dp, t_vrp)
+    pereh = rezultaty_perehliadu(t_vrp)
+    for o in pereh:
+        if o["k"] not in nomer and (n := _nomer_za_zminoiu(o["k"], nomer, zminy)):
+            nomer[o["k"]] = n
     out = []
-    for o in rezultaty_perehliadu(t_vrp):
+    for o in pereh:
         x = {"o": f"суддя {nomer[o['k']]}" if o["k"] in nomer else "суддя (не знайдено в рішенні ДП)", "diia": o["diia"]}
         if o.get("stj"):
             x["stj"] = o["stj"]
@@ -387,14 +420,14 @@ def pozytsii(md):
         m = re.match(r"^\d+\.\s+\*\*(.+?)\*\*\s*(.*)", line)
         if m and 1 <= sec <= 9:
             teza, rest = m[1].strip().rstrip("."), m[2]
-            c = re.search(r"№\s*(990SCGC/\d+/\d+|11-\d+сап\d+)(?:\s*\((11-\d+сап\d+)\))?[^:;]*?(пп?\.\s*[\d,\s–-]+(?:і\s*\d+)?)?", rest)
+            c = re.search(r"№\s*(990SCGC/\d+/\d+|990/\d+/\d+(?=\s*\(11-\d+сап\d+\))|11-\d+сап\d+)(?:\s*\((11-\d+сап\d+)\))?[^:;]*?(пп?\.\s*[\d,\s–-]+(?:і\s*\d+)?)?", rest)
             if c:
                 p = (c[3] or "").strip().rstrip(",")
                 if len(teza.split()) < 4 and not p:      # заголовок групи («Міжнародні стандарти»), а не теза
                     continue
                 for k in {c[1], c[2]} - {None}:
                     out.setdefault(k.lower(), []).append(teza + (f" ({p})" if p else ""))
-        t = re.match(r"^\|\s*\d\d\.\d\d\.\d{4}\s*\|\s*(990SCGC/\d+/\d+)\s*\((11-\d+сап\d+)\)\s*\|[^|]*\|[^|]*\|[^|]*\|\s*([^|]+?)\s*\|", line)
+        t = re.match(r"^\|\s*\d\d\.\d\d\.\d{4}\s*\|\s*(990(?:SCGC)?/\d+/\d+)\s*\((11-\d+сап\d+)\)\s*\|[^|]*\|[^|]*\|[^|]*\|\s*([^|]+?)\s*\|", line)
         if t and sec == 10:
             for k in (t[1], t[2]):
                 out.setdefault(k.lower(), []).append(t[3])
@@ -449,7 +482,9 @@ def nabir_fail(r):
                 if "_od" not in f:
                     _NB.setdefault(re.sub(r"\s", "", x["decisionNum"]).lower(), []).append(f)
     d = r.get("d") or ""
-    kand = list(dict.fromkeys(_NB.get(re.sub(r"\s", "", r.get("n") or "").lower(), [])))
+    # номер з опискою, під яким акт лежить у наборі (vo[].nn, ua_nomery.csv: 1942/2дп/15-26 — «829/0/15-26»)
+    nomery = [r.get("n") or ""] + [u["nn"] for u in r.get("vo") or [] if u.get("nn")]
+    kand = list(dict.fromkeys(f for n in nomery for f in _NB.get(re.sub(r"\s", "", n).lower(), [])))
     for f in kand:
         m = re.match(r"\d+_(\d{2})\.(\d{2})\.(\d{4})", f)
         if m and f"{m[3]}-{m[2]}-{m[1]}" == d:
@@ -481,6 +516,39 @@ def tekst(r, cache):
     return t if t else tekst_naboru(r, cache)
 
 
+def _zavantazhyty(fid, td):
+    """Файл рішення з Диска → шлях «<td>/<fid>.<розширення за вмістом>» або "" (не завантажено чи менше 1000 байт)."""
+    raw = os.path.join(td, fid + ".raw")
+    r1 = subprocess.run(["curl", "-sS", "-L", "-m", "120", "--retry", "2", "-o", raw,
+                         f"https://drive.google.com/uc?export=download&id={fid}"], capture_output=True)
+    if r1.returncode or not os.path.exists(raw) or os.path.getsize(raw) < 1000:
+        return ""
+    with open(raw, "rb") as f:
+        head = f.read(8)
+    ext = "rtf" if head.startswith(b"{\\rtf") else "doc" if head.startswith(b"\xd0\xcf\x11\xe0") else "docx"
+    src = os.path.join(td, f"{fid}.{ext}")
+    os.rename(raw, src)
+    return src
+
+
+def _peretvoryty(srcs, td, timeout=300):
+    """LibreOffice: файли → «<td>/<fid>.txt» (UTF-8); один запуск на весь перелік."""
+    try:
+        subprocess.run(["soffice", f"-env:UserInstallation=file://{td}/prof", "--headless", "--convert-to",
+                        "txt:Text (encoded):UTF8", "--outdir", td] + srcs, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if len(srcs) == 1:
+            raise
+
+
+def _u_kesh(out, tp):
+    """Запис у кеш цілим файлом: інший процес не прочитає половини."""
+    os.makedirs(os.path.dirname(os.path.abspath(tp)), exist_ok=True)
+    tym = f"{tp}.{os.getpid()}.part"
+    shutil.copy(out, tym)
+    os.replace(tym, tp)
+
+
 def tekst_dysk(r, cache):
     fid = drive_id(r)
     if not fid:
@@ -491,23 +559,51 @@ def tekst_dysk(r, cache):
     if not shutil.which("soffice"):
         sys.exit("Немає LibreOffice (soffice) — перетворити файли рішень на текст неможливо.")
     with tempfile.TemporaryDirectory() as td:
-        raw = os.path.join(td, "f")
-        r1 = subprocess.run(["curl", "-sS", "-L", "-m", "120", "--retry", "2", "-o", raw,
-                             f"https://drive.google.com/uc?export=download&id={fid}"], capture_output=True)
-        if r1.returncode or not os.path.exists(raw) or os.path.getsize(raw) < 1000:
+        src = _zavantazhyty(fid, td)
+        if not src:
             return ""
-        head = open(raw, "rb").read(8)
-        ext = "rtf" if head.startswith(b"{\\rtf") else "doc" if head.startswith(b"\xd0\xcf\x11\xe0") else "docx"
-        src = os.path.join(td, f"{fid}.{ext}")
-        os.rename(raw, src)
-        subprocess.run(["soffice", f"-env:UserInstallation=file://{td}/prof", "--headless", "--convert-to",
-                        "txt:Text (encoded):UTF8", "--outdir", td, src], capture_output=True, timeout=300)
+        _peretvoryty([src], td)
         out = os.path.join(td, f"{fid}.txt")
         if not os.path.exists(out):
             return ""
-        os.makedirs(cache, exist_ok=True)
-        shutil.copy(out, tp)
+        _u_kesh(out, tp)
         return open(tp, encoding="utf-8", errors="ignore").read()
+
+
+def cmd_teksty(a):
+    """Кеш текстів для всіх рішень ДП і ВРП реєстру: паралельне завантаження, LibreOffice пакетами. Готові не чіпає."""
+    if not shutil.which("soffice"):
+        sys.exit("Немає LibreOffice (soffice) — перетворити файли рішень на текст неможливо.")
+    drive_id({"id": ""})                      # заповнює _DR переліком із Реєстр_рішень_ВРП.csv
+    usi = [i.strip() for i in a.lyshe.split(",") if i.strip()] or list(dict.fromkeys(_DR.values()))
+    os.makedirs(a.teksty, exist_ok=True)
+    ids = [i for i in usi if not os.path.exists(os.path.join(a.teksty, i + ".txt"))]
+    print(f"у переліку {len(usi)}, уже в кеші {len(usi) - len(ids)}, до завантаження {len(ids)}", flush=True)
+    nevdacha = []
+    for k in range(0, len(ids), a.paket):
+        with tempfile.TemporaryDirectory() as td:
+            pak = ids[k:k + a.paket]
+            with concurrent.futures.ThreadPoolExecutor(max(1, a.paralelno)) as ex:
+                src = dict(zip(pak, ex.map(lambda f: _zavantazhyty(f, td), pak)))
+            nevdacha += [f for f in pak if not src[f]]
+            ye = [f for f in pak if src[f]]
+            if ye:
+                _peretvoryty([src[f] for f in ye], td, 60 + 30 * len(ye))
+            for f in ye:
+                out = os.path.join(td, f + ".txt")
+                if not os.path.exists(out):   # один пошкоджений файл зриває пакет — повторити поодинці
+                    try:
+                        _peretvoryty([src[f]], td)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if os.path.exists(out):
+                    _u_kesh(out, os.path.join(a.teksty, f + ".txt"))
+                else:
+                    nevdacha.append(f)
+        print(f"готово {min(k + a.paket, len(ids))} з {len(ids)}, невдач {len(nevdacha)}", flush=True)
+    if nevdacha:
+        print("не отримано: " + " ".join(nevdacha))
+        sys.exit(1)
 
 
 def cmd_stjahnennia(a):
@@ -743,9 +839,9 @@ def cmd_osoby(a):
         if r["o"] == "ВРП":
             dp = recs.get(r.get("dp") or "")
             td = getattr(a, "read_text", tekst)(dp, a.teksty) if dp else ""
-            os_ = poznachky_perehliadu(t, td) if td else []
+            os_ = poznachky_perehliadu(t, td, *([True] if dp.get("vo") else [])) if td else []
         else:
-            os_ = osoby_publ(rezultaty_osib(t))
+            os_ = osoby_publ(rezultaty_osib(t, *([True] if r.get("vo") else [])))
         if not os_:
             st["без осіб"].append(i); continue
         d = dod.setdefault(i, {})
@@ -893,6 +989,11 @@ def main():
         p.add_argument("--teksty", default=os.path.expanduser("~/.cache/ua_teksty"))
         if n != "tekst":
             p.add_argument("--dodatky", required=True)
+    p = sp.add_parser("teksty")
+    p.add_argument("--teksty", default=os.path.expanduser("~/.cache/ua_teksty"))
+    p.add_argument("--paralelno", type=int, default=6)
+    p.add_argument("--paket", type=int, default=40)
+    p.add_argument("--lyshe", default="", help="лише ці id файлів Диска (через кому)")
     sp.choices["stjahnennia"].add_argument("--usi", action="store_true")
     sp.choices["kvalifikatsii"].add_argument("--usi", action="store_true")
     sp.choices["pozytsii"].add_argument("--indeks", required=True)
@@ -900,7 +1001,7 @@ def main():
     sp.choices["osoby"].add_argument("--id", default="", help="id записів через кому; без нього — усі ДП і ВРП без osoby")
     a = ap.parse_args()
     {"stjahnennia": cmd_stjahnennia, "kvalifikatsii": cmd_kvalifikatsii, "nazvy": cmd_nazvy, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst,
-     "dajdzhest": cmd_dajdzhest, "osoby": cmd_osoby}[a.cmd](a)
+     "dajdzhest": cmd_dajdzhest, "osoby": cmd_osoby, "teksty": cmd_teksty}[a.cmd](a)
 
 
 if __name__ == "__main__":

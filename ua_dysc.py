@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки ресурсу «Judex» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.13 (20.12.2026, аудит Judex, раунд 5): повтори id — до згортання за ключем
+Автор: В'ячеслав Плескач. Версія 1.14 (27.12.2026; другий випуск, реєстр № 239): номери з опискою в наборі 16a4fb23 —
+адресно з ухвал про виправлення (ua_nomery.csv, з погодженням власника); поле vo — ухвали про виправлення описки; файл
+акта з набору — за датою в назві. Версія 1.13 (20.12.2026, аудит Judex, раунд 5): повтори id — до згортання за ключем
 (--poperedni, реєстр постанов ВП ВС, ключі JSON у --dodatky і --poperedni; повтор номера в наборі 16a4fb23 — у звіт);
 у доповнюваних рядках реєстру відмінні непорожні зв'язки з ДП (_dp) — конфлікт, що потребує рішення, а відмінні непорожні
 назви — окрема позначка «назви відмінні — звірити джерела» (не вважаються помилкою без звірки); погодження skhvalyv —
@@ -336,6 +338,68 @@ def vypravlennia(p=VYPR, nepohodzheni=False):
                 z = json.loads(z)
             zm.append({"id": i, "pole": pole, "bulo": x["bulo"], "z": z, "prychyna": x["pidstava"], "pohodzheno": pohodzheno})
     return perenapr, zm, prop
+
+
+NOMERY = os.path.join(HERE, "ua_nomery.csv")
+
+
+def nomery_vypravleni(p=NOMERY):
+    """Номери з опискою в наборі 16a4fb23, виправлені ухвалами (ua_nomery.csv) → {(номер набору, дата): рядок}.
+    Лише адресно, за номером і датою: загальної заміни «/0/» немає (реєстр СДІ, № 239). Рядок без погодження не діє."""
+    out = {}
+    if not p or not os.path.exists(p):
+        return out
+    with open(p, encoding="utf-8-sig") as f:
+        for k, x in enumerate(csv.DictReader(f, delimiter=";"), 2):
+            x = {a: (b or "").strip() for a, b in x.items() if a}
+            misce = f"{os.path.basename(p)}, рядок {k}"
+            if not all(x.get(c) for c in ("nomer_naboru", "data", "organ", "nomer", "ukhvala", "data_ukhvaly", "pidstava", "dzherelo")):
+                sys.exit(f"{misce}: заповнено не всі стовпці")
+            if f"/{'0' if x['organ'] == 'ВРП' else x['organ']}/" not in x["nomer"]:
+                sys.exit(f"{misce}: номер {x['nomer']} не відповідає органу {x['organ']}")
+            kl = (nnum(x["nomer_naboru"]), x["data"])
+            if kl in out:
+                sys.exit(f"{misce}: повтор {x['nomer_naboru']} від {x['data']}")
+            if pohodzhennia(x.get("skhvalyv"), misce):
+                out[kl] = x
+    return out
+
+
+def zastosuvaty_nomery(nabir, nomery, opysky):
+    """Замінити в наборі номери з опискою на виправлені: лише якщо орган той самий і в наборі є ухвала про виправлення
+    саме цього акта. Старий номер — у ключі «nomer_naboru» запису. → перелік замін (для звіту)."""
+    zrobleno = []
+    for x in nabir:
+        v = nomery.get((nnum(x["decisionNum"]), x["day"]))
+        if not v or (x.get("org") or "").lower() != v["organ"].lower():
+            continue
+        if not any(nnum(u["n"]) == nnum(v["ukhvala"]) and u["d"] == v["data_ukhvaly"]
+                   for u in opysky.get((nnum(x["decisionNum"]), x["day"]), [])):
+            continue
+        x["nomer_naboru"], x["decisionNum"] = x["decisionNum"], v["nomer"]
+        zrobleno.append(f"{x['nomer_naboru']} → {x['decisionNum']}")
+    return sorted(set(zrobleno))
+
+
+def fajly_akta(texts, day):
+    """Файли акта з набору без окремих думок: спершу з датою акта в назві («829_23.09.2026.rtf»). Набір добирає файли за
+    номером, тож під номером з опискою лежить і чужий акт («829_04.05.2026.doc»)."""
+    fl = [f for f in texts or [] if "_od" not in f]
+    svoi = [f for f in fl if (m := re.match(r"\d+_(\d{2}\.\d{2}\.\d{4})", f)) and iso(m[1]) == day]
+    return svoi or fl
+
+
+def pole_vo(uu, nomer_naboru=""):
+    """Поле vo запису: ухвали про виправлення описки — [{"n", "d", "u" (файл на hcj.gov.ua)[, "nn" (номер з опискою)]}]."""
+    out = []
+    for u in sorted(uu, key=lambda q: (q["d"], q["n"])):
+        x = {"n": u["n"], "d": u["d"]}
+        if u.get("fajly"):
+            x["u"] = HCJF + u["fajly"][0]
+        if nomer_naboru:
+            x["nn"] = nomer_naboru
+        out.append(x)
+    return out
 
 
 PROSYV = re.compile(r"(?:просив|просила|просили|просить|просять|просило)\w*[\s:][^№]{0,400}?№\s*(\d{1,5}/0/15-\d{2})(.{0,220})", re.I)
@@ -784,6 +848,9 @@ def main():
         xl[(nnum(x.get("number")), d)] = x
     js = {}
     nabir = vod.load_json(na)
+    opysky = vod.opysky(nabir)                                  # виправлені акти: ключ — номер, як у назві ухвали, і дата
+    vypr_nomery = zastosuvaty_nomery(nabir, nomery_vypravleni(), opysky)
+    nomery_naboru = {(nnum(x["decisionNum"]), x["day"]): x["nomer_naboru"] for x in nabir if x.get("nomer_naboru")}
     nabir_do = max((x["day"] for x in nabir), default="")      # останній день голосувань у наборі 16a4fb23
     for x in nabir:
         k = (nnum(x["decisionNum"]), x["day"])
@@ -896,7 +963,7 @@ def main():
                 continue
             v_reiestri.add(n)
             z_naboru_nomery[n] = x["day"]
-            fl = [f for f in (x.get("texts") or []) if "_od" not in f]
+            fl = fajly_akta(x.get("texts"), x["day"])
             r = {"id": f"{org}:{x['decisionNum']}", "o": org, "d": x["day"], "n": x["decisionNum"],
                  "t": anon(t0), "s": sud_naz(sud_iz(anon(t0))), "v": vyd(org, t0), "rz": [REZ.get(vyd(org, t0), "")] if REZ.get(vyd(org, t0)) else [],
                  "kv": [], "tm": [], "hcj": "", "hcjf": HCJF + fl[0] if fl else "",
@@ -954,6 +1021,14 @@ def main():
         else:
             r["od"] = [HCJ_OD + x for x in hcj_faily(nnum(r["n"]), r["d"], od=True)]
         od_hcj += bool(r["od"])
+
+    # ухвали про виправлення описки (vo): позначка на картці; для актів з vo ua_dodatky.py osoby читає «пропоную»
+    z_opyskamy = 0
+    for r in rec.values():
+        nn = nomery_naboru.get((nnum(r["n"]), r["d"]), "")
+        uu = opysky.get((nnum(r["n"]), r["d"]), []) + (opysky.get((nnum(nn), r["d"]), []) if nn else [])
+        if uu:
+            r["vo"] = pole_vo(uu, nn); z_opyskamy += 1
 
     zviryty_dp(rec)
     # ланцюжки ДП → ВРП
@@ -1534,6 +1609,7 @@ def main():
           + "".join(f"; {i} — {p}" for i, p in sorted(karantyn.items())))
     print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; окремі думки з hcj.gov.ua: {od_hcj} рішень; "
           f"ланцюжки ДП→ВРП: {chains_dp}; ВРП→ВП ВС: {chains_vp}; ланцюжків ВП ВС з попереднього файлу: {z_poperednogo}; "
+          f"з ухвалою про виправлення описки: {z_opyskamy}; номер виправлено: {vypr_nomery}; "
           f"з посиланням hcj.gov.ua: {sum(1 for r in out if r.get('hcj') or r.get('hcjf'))}; додано з набору 16a4fb23: {z_naboru}; "
           f"назв ВП ВС уточнено: {vp_tit}; справ із повторним розглядом після скасування ВП ВС: {povt}; назв ВРП, складених за рішенням ДП: {tit_dp}; обрізаних назв: {sum(1 for r in out if r.get('t', '').endswith('…'))}")
     if KV_POZA:

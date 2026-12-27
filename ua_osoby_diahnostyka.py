@@ -30,9 +30,9 @@ def stan_zapysu(r, recs, ud, teksty):
         td = ud.tekst(dp, teksty)
         if not td:
             return "ВРП: немає тексту ДП", []
-        os_ = ud.poznachky_perehliadu(t, td)
+        os_ = ud.poznachky_perehliadu(t, td, *([True] if dp.get("vo") else []))
     else:
-        os_ = ud.osoby_publ(ud.rezultaty_osib(t))
+        os_ = ud.osoby_publ(ud.rezultaty_osib(t, *([True] if r.get("vo") else [])))
     if not os_:
         return "немає учасників", []
     if any(o.get("perevirka") or "не знайдено" in o.get("o", "") for o in os_):

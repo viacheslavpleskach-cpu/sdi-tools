@@ -3,7 +3,8 @@
 Дисциплінарної палати на дату, звірка «Реєстру_рішень_ВРП.csv», пошук у текстах актів, одноосібні акти;
 автоматизований розподіл матеріалів, проєкти порядків денних, стягнення, відсторонення, звільнення, втручання.
 
-Автор: В'ячеслав Плескач. Версія 2.2 (18.12.2026): кеш ~/.cache/vrp_od — незавершені завантаження процесів, яких уже немає (`<файл>.part.<pid>` після тайм-ауту картки справи), видаляються перед новим завантаженням і перед побудовою індексу розподілу; перед завантаженням перевіряється вільне місце (розмір ресурсу × 1,1), а помилка curl — зрозуміле повідомлення з вільним місцем замість traceback; у файлі замка — хто його тримає, той, хто чекає, щохвилини пише, скільки чекає і скільки завантажено, і після VRP_ZAMOK_KHV хвилин (типово 40) зупиняється з поясненням (раніше паралельні картки, що чекали набору розподілу 1,8 ГБ, висіли без повідомлень, а перервані завантаження лишали гігабайти в кеші й заповнили диск 18.12.2026). Версія 2.1 (13.12.2026): `rozpodil --novishi` — спершу найновіші надходження; `stiahnennia` з ПІБ наприкінці друкує рядок «⚠ …», якщо щодо судді
+Автор: В'ячеслав Плескач. Версія 2.3 (27.12.2026; реєстр № 239): команда `opysky` — покажчик «акт → ухвала про виправлення
+описки». Версія 2.2 (18.12.2026): кеш ~/.cache/vrp_od — незавершені завантаження процесів, яких уже немає (`<файл>.part.<pid>` після тайм-ауту картки справи), видаляються перед новим завантаженням і перед побудовою індексу розподілу; перед завантаженням перевіряється вільне місце (розмір ресурсу × 1,1), а помилка curl — зрозуміле повідомлення з вільним місцем замість traceback; у файлі замка — хто його тримає, той, хто чекає, щохвилини пише, скільки чекає і скільки завантажено, і після VRP_ZAMOK_KHV хвилин (типово 40) зупиняється з поясненням (раніше паралельні картки, що чекали набору розподілу 1,8 ГБ, висіли без повідомлень, а перервані завантаження лишали гігабайти в кеші й заповнили диск 18.12.2026). Версія 2.1 (13.12.2026): `rozpodil --novishi` — спершу найновіші надходження; `stiahnennia` з ПІБ наприкінці друкує рядок «⚠ …», якщо щодо судді
 є записи про притягнення, звільнення чи відсторонення (картка справи kartka.py 1.4 виносить його в «Що перевірити насамперед»).
 Версія 2.0 (13.12.2026): команди `rozpodil` (набір 83d567d1 — розподіл матеріалів між
 членами ВРП та інспекторами; JSON 1,7 ГБ стискається в компактний індекс у кеші без повних звітів, звіт — `--zvit`),
@@ -50,6 +51,8 @@
                                            практики (--xlsx — також переліки 2017–2024 набору «Акти ВРП»)
   poshuk "регулярний вираз" [--organ 1дп|2дп|3дп|vrp] [--vid РРРР-ММ-ДД] [--do РРРР-ММ-ДД] [--context 300]
                                          — пошук у текстах актів (наприклад, номер скарги «К-2972/6/7-24»)
+  opysky [--teksty]                      — які акти виправлено ухвалами про описки (за назвами ухвал): акт, його дата,
+                                           ухвала; --teksty — ще й новий номер, якщо описка була в номері акта
   tekst <номер> [--data РРРР-ММ-ДД] [--dir тека]
                                          — витягти файл(и) акта з архіву
   odnoosibni [--khto "Прізвище"] [--rik 2026] [--nazva "регулярний вираз"]
@@ -769,6 +772,49 @@ def cmd_poshuk(a):
     print(f'\n# Документів зі збігом: {hits}')
 
 
+MIS_ROD = {m: i for i, m in enumerate(('січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня',
+                                      'вересня', 'жовтня', 'листопада', 'грудня'), 1)}
+OP_AKT = re.compile(r'від\s+(\d{1,2})\s+([а-яі]+)\s+(\d{4})\s+року\s+(?:№\s*)?(\d+(?:-\d+)?/(?:[123]дп|0)/\d{2}-\d{2})', re.I)
+OP_NOMER = re.compile(r'замінивши\s+номер\s+(?:№\s*)?(\S+?)\s+на\s+(?:№\s*)?(\d+(?:-\d+)?/(?:[123]дп|0)/\d{2}-\d{2})', re.I)
+
+
+def opysky(d):
+    """Покажчик виправлених актів: {(номер акта (norm_num), дата ISO): [{'n', 'd', 'org', 'fajly'}, …]} — за назвами ухвал
+    «Про виправлення описки (помилки) в рішенні / ухвалі … від … № …» набору 16a4fb23. Відмови у виправленні й виправлення
+    протоколів засідань не беруться. Номер акта — такий, як у назві ухвали (виправлений номер — лише в її тексті)."""
+    out, bulo = {}, set()
+    for x in d:
+        t = re.sub(r'\s+', ' ', x.get('title') or '')
+        if not re.search(r'(?i)виправлення\s+(?:описк|описок|(?:арифметичн\w+\s+)?помил)', t) or re.match(r'(?i)\s*про\s+відмову', t) \
+                or re.search(r'(?i)протокол\w*\s+засідання', t):
+            continue
+        for m in OP_AKT.finditer(t):
+            if m[2].lower() not in MIS_ROD:
+                continue
+            k = (norm_num(m[4]), f'{m[3]}-{MIS_ROD[m[2].lower()]:02d}-{int(m[1]):02d}')
+            if (k, norm_num(x['decisionNum']), x['day']) in bulo:
+                continue
+            bulo.add((k, norm_num(x['decisionNum']), x['day']))
+            out.setdefault(k, []).append({'n': x['decisionNum'], 'd': x['day'], 'org': x['org'],
+                                          'fajly': [f for f in x.get('texts') or [] if '_od' not in f]})
+    return out
+
+
+def cmd_opysky(a):
+    tdir = texts_dir(a) if a.teksty else ''
+    rows = []
+    for (n, day), uu in sorted(opysky(load_json(a)).items(), key=lambda q: q[0][1]):
+        for u in uu:
+            r = {'akt': n, 'data_akta': day, 'ukhvala': u['n'], 'data_ukhvaly': u['d'], 'organ': u['org'], 'fajl': ' '.join(u['fajly'])}
+            if tdir:
+                t = re.sub(r'\s+', ' ', ' '.join(to_text(p) for f in u['fajly'] if (p := file_path(tdir, f))))
+                t = re.sub(r'(/\d{2})-\s+(\d{2})\b', r'\1-\2', t)      # «838/0/15- 25» — розрив рядка в номері
+                r['novyi_nomer'] = next((m[2] for m in OP_NOMER.finditer(t) if norm_num(m[1]) == n), '') if t.strip() else 'тексту немає'
+            rows.append(r)
+    write(rows, ['akt', 'data_akta', 'ukhvala', 'data_ukhvaly', 'organ', 'fajl'] + (['novyi_nomer'] if tdir else []), a)
+    print(f'# Виправлених актів: {len({(r["akt"], r["data_akta"]) for r in rows})}; ухвал: {len({r["ukhvala"] for r in rows})}')
+
+
 def cmd_tekst(a):
     d = load_json(a)
     n = norm_num(a.nomer)
@@ -1292,6 +1338,7 @@ def main():
     p = sp.add_parser('zvirka', parents=[com]); p.add_argument('--reiestr'); p.add_argument('--xlsx', action='store_true')
     p = sp.add_parser('poshuk', parents=[com]); p.add_argument('vyraz'); p.add_argument('--organ'); p.add_argument('--vid'); p.add_argument('--do')
     p.add_argument('--context', type=int, default=300); p.add_argument('--max', type=int, default=3); p.add_argument('--limit', type=int, default=0)
+    p = sp.add_parser('opysky', parents=[com]); p.add_argument('--teksty', action='store_true')
     p = sp.add_parser('tekst', parents=[com]); p.add_argument('nomer'); p.add_argument('--data'); p.add_argument('--dir', default='vrp_teksty')
     p = sp.add_parser('odnoosibni', parents=[com]); p.add_argument('--khto'); p.add_argument('--rik'); p.add_argument('--nazva')
     per = argparse.ArgumentParser(add_help=False)
@@ -1316,7 +1363,7 @@ def main():
             except ValueError:
                 sys.exit(f'--{k}: дата РРРР-ММ-ДД або ДД.ММ.РРРР, а не «{v}»')
     {'stan': cmd_stan, 'skarzhnyk': cmd_skarzhnyk, 'suddia': cmd_suddia, 'sklad': cmd_sklad, 'zvirka': cmd_zvirka,
-     'poshuk': cmd_poshuk, 'tekst': cmd_tekst, 'odnoosibni': cmd_odnoosibni, 'rozpodil': cmd_rozpodil,
+     'poshuk': cmd_poshuk, 'tekst': cmd_tekst, 'opysky': cmd_opysky, 'odnoosibni': cmd_odnoosibni, 'rozpodil': cmd_rozpodil,
      'poriadok': cmd_poriadok, 'stiahnennia': cmd_stiahnennia}[a.cmd](a)
 
 
