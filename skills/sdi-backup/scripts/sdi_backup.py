@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.6.0 (27.12.2026; реєстр пропозицій, № 531): ZMINY.md і `porivniaty` показують, що саме змінилося
+Автор: В'ячеслав Плескач. Версія 1.7.0 (27.12.2026; реєстр пропозицій, № 535, 536): стара копія завдання, яку видалено після
+перестворення, і разове завдання, час якого минув, — не в «Зникло», а в «Не втрати». Нова команда `reiestr` і розділ ZMINY.md —
+завдання знімка проти «Реєстр_запланованих_завдань.md» за ID: наявність, назва, розклад, стан.
+Версія 1.6.0 (27.12.2026; реєстр пропозицій, № 531): ZMINY.md і `porivniaty` показують, що саме змінилося
 в запланованих завданнях — поля (розклад, модель, сповіщення…) і рядки промту з початком кожного, а не лише назви файлів.
 Версія 1.5.0 (27.12.2026; реєстр пропозицій, № 521, 522): змінений, але не прочитаний файл пам'яті —
 рядок «неповно», а у знімку лишаються і старий текст, і його стара дата, тож наступний `plan` знову його називає (раніше дата
@@ -43,11 +46,12 @@ README_ВІДНОВЛЕННЯ.md, MANIFEST.json, SHA256SUMS.txt і ZMINY.md (щ�
   vydannia                  опублікувати bundle як реліз bundli-РРРР-ММ у sdi-backup і лишити останні N
   zip     --znimok DIR      архів знімка для Google Диска (без .git)
   perevirka --znimok DIR    живий стан (проміжна тека + маніфест GitHub) проти знімка: що зникло чи змінилося
+  reiestr --znimok DIR      завдання знімка (або --zavdannia FILE) проти реєстру завдань (або --reiestr FILE): чого немає, назва, розклад, стан
   porivniaty A B            різниця двох знімків (теки чи zip), зокрема що змінилося в завданнях та їхніх промтах
   skil NAME --znimok DIR    ZIP скіла зі знімка, готовий до Customize → Skills → Upload a skill
   zavdannia ID --znimok DIR параметри create_trigger для відновлення завдання (вимкнене чи прострочене — лише з --arkhivne)
 
-Коди виходу: 0 — гаразд; 1 — є втрати чи помилки (perevirka, zibraty); 2 — помилка запуску.
+Коди виходу: 0 — гаразд; 1 — є втрати, помилки чи розбіжності (perevirka, zibraty, reiestr); 2 — помилка запуску.
 """
 import argparse
 import datetime
@@ -63,8 +67,9 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zoneinfo
 
-VERSIIA = "1.6.0"
+VERSIIA = "1.7.0"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -1090,10 +1095,33 @@ def nazva_promtu(z):
     return re.sub(r"[^\w-]+", "_", z.get("name") or z["id"]).strip("_")[:60] + f"__{z['id'][-6:]}.md"
 
 
-def ne_vtraty(vydaleno, anthropic, stari_zav, novi_zav):
-    """Файли, що зникли зі знімка, але не є втратою (№ 468): {файл: пояснення}. anthropic — теки скілів Anthropic у попередньому знімку."""
+def chas(s):
+    """Час ISO → datetime з поясом (без поясу — UTC); None, якщо його немає або не розібрано."""
+    try:
+        t = datetime.datetime.fromisoformat((s or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+
+
+def zamina(z, stari_zav, novi_zav):
+    """Чинна копія завдання z, якого вже немає: та сама назва, а завдання нове або (обидві копії були в знімку, № 535) створене пізніше."""
+    stari_id = {x["id"] for x in stari_zav}
+    for n in novi_zav:
+        if n.get("name") != z.get("name") or n["id"] == z["id"]:
+            continue
+        if n["id"] not in stari_id:
+            return n
+        t_z, t_n = chas(z.get("created_at")), chas(n.get("created_at"))
+        if t_z and t_n and t_n > t_z:
+            return n
+    return None
+
+
+def ne_vtraty(vydaleno, anthropic, stari_zav, novi_zav, zaraz=None):
+    """Файли, що зникли зі знімка, але не є втратою (№ 468, 535): {файл: пояснення}. anthropic — теки скілів Anthropic у попередньому знімку."""
     rez = {}
-    novi_id, novi_nazvy = {z["id"] for z in novi_zav}, {z.get("name") for z in novi_zav if z["id"] not in {x["id"] for x in stari_zav}}
+    novi_id, zaraz = {z["id"] for z in novi_zav}, zaraz or datetime.datetime.now(datetime.timezone.utc)
     prompty = {"zavdannia/prompty/" + nazva_promtu(z): z for z in stari_zav}
     for f in vydaleno:
         ch = f.split("/")
@@ -1103,8 +1131,11 @@ def ne_vtraty(vydaleno, anthropic, stari_zav, novi_zav):
             z = prompty[f]
             if z["id"] in novi_id:
                 rez[f] = "завдання перейменовано"
-            elif z.get("name") in novi_nazvy:
+            elif zamina(z, stari_zav, novi_zav):
                 rez[f] = "завдання перестворено з тією самою назвою"
+            elif not z.get("cron_expression") and (t := chas(z.get("run_once_at"))) and t <= zaraz:
+                # list_triggers ховає разові завдання, що спрацювали; зникле до свого часу лишається втратою
+                rez[f] = f"разове завдання, час якого минув ({kyiv(t):%d.%m.%Y})"
     return rez
 
 
@@ -1196,6 +1227,150 @@ def zminy_zavdan(stari, novi):
         if len(rizn) > RIADKIV_PROMTU:
             riadky.append(f"  - … ще рядків: {len(rizn) - RIADKIV_PROMTU}")
     return ([f"## Завдання: що змінилося — {kilkist}"] + riadky) if riadky else []
+
+
+# ---------------------------------------------------------------- завдання проти реєстру (№ 536)
+
+REIESTR = "claude/Реєстр_запланованих_завдань.md"
+TRIG = re.compile(r"trig_[A-Za-z0-9]+")
+DNI = ("нд", "пн", "вт", "ср", "чт", "пт", "сб")
+MISIATSI = ("січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня", "листопада", "грудня")
+
+
+def kyiv(t):
+    try:
+        return t.astimezone(zoneinfo.ZoneInfo("Europe/Kyiv"))
+    except zoneinfo.ZoneInfoNotFoundError:
+        return t.astimezone(KYIV)
+
+
+def pole_cron(s, vid, do):
+    """Поле cron → множина чисел або None («будь-яке»); ValueError — вираз не з тих, якими задано розклади проєкту."""
+    if s == "*":
+        return None
+    rez = set()
+    for ch in s.split(","):
+        a, _, b = ch.partition("-")
+        rez |= set(range(int(a), int(b or a) + 1))
+    if not rez or min(rez) < vid or max(rez) > do:
+        raise ValueError(s)
+    return rez
+
+
+def rozklad_cron(vyraz):
+    """Вираз cron → (час, дні тижня, числа, місяці) за Києвом; None — не зведено до одного запуску на день за Києвом."""
+    m = re.fullmatch(r"CRON_TZ=(\S+)\s+(.+)", vyraz.strip())
+    if not m or m.group(1) not in ("Europe/Kyiv", "Europe/Kiev"):
+        return None
+    try:
+        khv, hod, chysla, misiatsi, dni = m.group(2).split()
+        dni = pole_cron(dni, 0, 7)
+        return (f"{int(hod):02d}:{int(khv):02d}", dni and {d % 7 for d in dni}, pole_cron(chysla, 1, 31), pole_cron(misiatsi, 1, 12))
+    except ValueError:
+        return None
+
+
+def rozklad_reiestru(s):
+    """Клітинка «Розклад» («вт, чт 06:47», «щодня 1–5 числа 07:45», «3 січня, квітня 10:37», «6-го 13:37») → те саме, що rozklad_cron."""
+    m = re.search(r"\b(\d{1,2}):(\d{2})\b", s)
+    if not m:
+        return None
+    pochatok = s[:m.start()].lower()
+    slova = re.findall(r"[^\W\d_]+", pochatok)
+    dni = {DNI.index(x) for x in slova if x in DNI} or None
+    misiatsi = {MISIATSI.index(x) + 1 for x in slova if x in MISIATSI} or None
+    chysla = set()
+    for a, b in re.findall(r"(\d{1,2})(?:\s*[–-]\s*(\d{1,2}))?", pochatok):
+        chysla |= set(range(int(a), int(b or a) + 1))
+    if not (dni or chysla or "щодня" in slova):
+        return None
+    return (f"{int(m.group(1)):02d}:{m.group(2)}", dni, chysla or None, misiatsi)
+
+
+def nazva_skhozha(a, b):
+    """Чи та сама назва з поправкою на скорочення й відмінки: спільні початки слів — не менш як 60 % коротшої назви."""
+    x, y = ({w[:4] for w in re.findall(r"\w+", s.lower()) if len(w) > 2} for s in (a, b))
+    return not x or not y or len(x & y) >= 0.6 * min(len(x), len(y))
+
+
+def riadky_reiestru(tekst):
+    """Рядки таблиць реєстру з ID у першій клітинці: {id: {rozdil, nazva, rozklad, tekst}}. Чинна копія — перший ID; Actions і NAS ID не мають."""
+    rez, rozdil = {}, ""
+    for r in tekst.split("\n"):
+        if r.startswith("## "):
+            rozdil = r[3:].strip()
+        if not r.startswith("|"):
+            continue
+        kl = [k.strip() for k in r.strip().strip("|").split("|")]
+        m = TRIG.search(kl[0])
+        if m and len(kl) > 1:
+            rez.setdefault(m.group(), {"rozdil": rozdil, "nazva": re.sub(r"[\s(*]+$", "", kl[0][:m.start()]), "rozklad": kl[1], "tekst": r})
+    return rez
+
+
+def zvirka_reiestru(zavdannia, tekst, zaraz=None):
+    """→ (розбіжності [(назва, id, що різниться)], проєктних, сторонніх). Лише наявність, назва, розклад, стан; зміст промтів — ні."""
+    zaraz = zaraz or datetime.datetime.now(datetime.timezone.utc)
+    proekty = [z["chat_project_id"] for z in zavdannia if z.get("chat_project_id")]
+    nash = max(set(proekty), key=lambda x: (proekty.count(x), x)) if proekty else None
+    svoi = {z["id"]: z for z in zavdannia if nash is None or z.get("chat_project_id") == nash}
+    riadky, zghadani, rez = riadky_reiestru(tekst), set(TRIG.findall(tekst)), []
+    for i, z in svoi.items():
+        def dodaty(shcho):
+            rez.append((z.get("name") or "?", i, shcho))
+        r, uvimk, razove = riadky.get(i), z.get("enabled"), chas(z.get("run_once_at"))
+        if r is None:
+            if i not in zghadani:
+                dodaty("у реєстрі немає")
+            elif uvimk:
+                dodaty("увімкнене, а в реєстрі лише згадане — власного рядка немає")
+            continue
+        if not nazva_skhozha(z.get("name") or "", r["nazva"]):
+            dodaty(f"назва: у реєстрі «{r['nazva']}»")
+        if not uvimk and z.get("ended_reason") != "run_once_fired" and not re.search(r"вимкнен|не спрацювало|auto_disabled", r["tekst"], re.I):
+            dodaty(f"вимкнене{' (' + z['ended_reason'] + ')' if z.get('ended_reason') else ''}, а в реєстрі цього не позначено")
+        if razove and not z.get("cron_expression"):
+            t = kyiv(razove)
+            if f"{t:%d.%m.%Y %H:%M}" not in r["tekst"]:
+                dodaty(f"час: {t:%d.%m.%Y %H:%M}, у реєстрі — «{r['rozklad'][:60]}»")
+        elif z.get("cron_expression"):
+            a, b = rozklad_cron(z["cron_expression"]), rozklad_reiestru(r["rozklad"])
+            if a is None or b is None:
+                dodaty(f"розклад не розпізнано, звірити вручну: `{z['cron_expression']}` і «{r['rozklad'][:60]}»")
+            elif a != b:
+                dodaty(f"розклад: `{z['cron_expression']}`, у реєстрі — «{r['rozklad'][:60]}»")
+    for i, r in riadky.items():
+        if i in svoi:
+            continue
+        if not r["rozdil"].startswith("Одноразові"):
+            rez.append((r["nazva"], i, "є в реєстрі, а чинного завдання немає"))
+        elif not re.search(r"спрацю|перевірено|скасован|видален", r["tekst"], re.I):
+            m = re.match(r"(\d{2})\.(\d{2})\.(\d{4})", r["rozklad"])
+            mynulo = m and (int(m[3]), int(m[2]), int(m[1])) <= kyiv(zaraz).timetuple()[:3]
+            rez.append((r["nazva"], i, "разове: час минув, а позначки «Спрацювало» немає" if mynulo else "разове: серед чинних немає, а час ще не настав"))
+    return rez, len(svoi), len(zavdannia) - len(svoi)
+
+
+def rozdil_reiestru(zavdannia, tekst, zaraz=None):
+    rizn, svoi, storonni = zvirka_reiestru(zavdannia, tekst, zaraz)
+    return ([f"## Завдання проти реєстру: розбіжностей — {len(rizn)}", f"Завдань проєкту — {svoi}, сторонніх — {storonni}. Звірено наявність, назву, розклад і стан; зміст промтів — ні."]
+            + [f"- **{n}** (`{i}`): {shcho}" for n, i, shcho in rizn]), rizn
+
+
+def cmd_reiestr(a):
+    znimok, tmp = zavantazhyty_znimok(a.znimok) if a.znimok else (None, None)
+    try:
+        f_z = pathlib.Path(a.zavdannia) if a.zavdannia else znimok and znimok / "zavdannia" / "zavdannia.json"
+        f_r = pathlib.Path(a.reiestr) if a.reiestr else znimok and znimok / "proekt" / "dokumenty" / REIESTR
+        for f, shcho in ((f_z, "переліку завдань"), (f_r, "реєстру завдань")):
+            if not f or not f.is_file():
+                pomylka(f"немає {shcho}: {f or 'потрібен --znimok або файл'}")
+        riadky, rizn = rozdil_reiestru(chytaty_json(f_z, []), f_r.read_text(encoding="utf-8"))
+        print("\n".join(riadky))
+        return 1 if rizn else 0
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def zhrupuvaty(shliakhy):
@@ -1302,6 +1477,9 @@ def cmd_zibraty(a):
             riadky += [f"## Не втрати: {len(ne_vtr)}"] + [f"- `{f}` — {p}" for f, p in ne_vtr.items()] + [""]
         z_zav = zminy_zavdan(stari_zav, novi_zav)
         riadky += z_zav + [""] if z_zav else []
+    f_reiestru = znimok / "proekt" / "dokumenty" / REIESTR
+    if f_reiestru.is_file():
+        riadky += rozdil_reiestru(novi_zav, f_reiestru.read_text(encoding="utf-8"))[0] + [""]
     if nedostupno:
         riadky += ["## Неповно", ""] + [f"- {n}" for n in nedostupno]
     pysaty(znimok / "ZMINY.md", "\n".join(riadky))
@@ -1481,8 +1659,9 @@ def cmd_perevirka(a):
                 for i in sorted(set(buly) - set(zhyvi)):
                     z = buly[i]
                     odnorazove = bool(z.get("run_once_at"))
-                    (info if odnorazove else vtraty).append(
-                        f"завдання зникло: «{z.get('name')}» ({i}){' — одноразове, могло спрацювати' if odnorazove else ''}")
+                    nova = None if odnorazove else zamina(z, list(buly.values()), zav)
+                    (info if odnorazove or nova else vtraty).append(
+                        f"завдання зникло: «{z.get('name')}» ({i})" + (" — одноразове, могло спрацювати" if odnorazove else f" — перестворено: {nova['id']}" if nova else ""))
                 for i in sorted(set(buly) & set(zhyvi)):
                     s, n = buly[i], zhyvi[i]
                     if s.get("enabled") and not n.get("enabled"):
@@ -1713,6 +1892,10 @@ def main(argv=None):
     x.add_argument("--skily", default="~/.claude/skills/synced")
     x.add_argument("--github")
     x.add_argument("--md")
+    x = sp.add_parser("reiestr")
+    x.add_argument("--znimok", help="знімок (тека чи zip): перелік завдань і реєстр беруться з нього")
+    x.add_argument("--zavdannia", help="інший перелік завдань, напр. staging/zavdannia.json")
+    x.add_argument("--reiestr", help="інший файл реєстру, напр. staging/dokumenty/claude/Реєстр_запланованих_завдань.md")
     x = sp.add_parser("porivniaty")
     x.add_argument("a")
     x.add_argument("b")
@@ -1729,7 +1912,7 @@ def main(argv=None):
         print(OPYS)
         return 0
     return {"rozibraty": cmd_rozibraty, "plan": cmd_plan, "z-zhurnalu": cmd_z_zhurnalu, "github": cmd_github, "zibraty": cmd_zibraty, "bundli": cmd_bundli, "vydannia": cmd_vydannia,
-            "zip": cmd_zip, "perevirka": cmd_perevirka, "porivniaty": cmd_porivniaty, "skil": cmd_skil,
+            "zip": cmd_zip, "perevirka": cmd_perevirka, "reiestr": cmd_reiestr, "porivniaty": cmd_porivniaty, "skil": cmd_skil,
             "zavdannia": cmd_zavdannia}[a.cmd](a)
 
 

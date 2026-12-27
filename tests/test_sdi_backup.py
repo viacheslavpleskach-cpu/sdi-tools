@@ -284,6 +284,38 @@ class TestZnimok(Seredovyshche):
         self.assertIn("## Не втрати: 4", t)
         self.assertEqual(json.loads((self.znimok / "MANIFEST.json").read_text(encoding="utf-8"))["zminy"]["vydaleno"], 1)
 
+    def test_znyklo_stara_kopiia_i_razovi(self):
+        """№ 535: стара копія, яка була в знімку разом із новою, і разове завдання, час якого минув, — не втрати."""
+        x = {"cron_expression": "1 1 * * *"}
+        self.zavdannia({"id": "trig_000001", "name": "Копія", "enabled": False, "created_at": "2026-12-20T06:54:00Z", **x},
+                       {"id": "trig_000002", "name": "Копія", "created_at": "2026-12-26T11:57:19.640107Z", **x},
+                       {"id": "trig_000003", "name": "Спрацювало", "run_once_at": "2020-01-01T08:00:00Z"},
+                       {"id": "trig_000004", "name": "Майбутнє", "run_once_at": "2099-01-01T08:00:00Z"},
+                       {"id": "trig_000005", "name": "Пара", "created_at": "2026-12-20T06:54:00Z", **x},
+                       {"id": "trig_000006", "name": "Пара", "created_at": "2026-12-26T06:54:00Z", **x},
+                       {"id": "trig_000007", "name": "Без дат", **x}, {"id": "trig_000008", "name": "Без дат", **x})
+        # зникли: стара «Копія», обидва разові, НОВІША «Пара» і одна «Без дат»
+        self.zavdannia({"id": "trig_000002", "name": "Копія", "created_at": "2026-12-26T11:57:19.640107Z", **x},
+                       {"id": "trig_000005", "name": "Пара", "created_at": "2026-12-20T06:54:00Z", **x}, {"id": "trig_000008", "name": "Без дат", **x})
+        t = (self.znimok / "ZMINY.md").read_text(encoding="utf-8")
+        self.assertIn("## Зникло: 3\n- **zavdannia** (3): `zavdannia/prompty/Без_дат__000007.md`, `zavdannia/prompty/Майбутнє__000004.md`, `zavdannia/prompty/Пара__000006.md`", t)
+        self.assertIn("## Не втрати: 2\n", t)
+        self.assertIn("`zavdannia/prompty/Копія__000001.md` — завдання перестворено", t)
+        self.assertIn("`zavdannia/prompty/Спрацювало__000003.md` — разове завдання, час якого минув (01.01.2020)", t)
+
+    def test_perevirka_stara_kopiia(self):
+        """№ 535: те саме в `perevirka` проти давнішого знімка."""
+        x = {"cron_expression": "1 1 * * *", "enabled": True, "updated_at": "1"}
+        nova = {"id": "trig_000002", "name": "Копія", "created_at": "2026-12-26T11:57:19Z", **x}
+        self.zavdannia({"id": "trig_000001", "name": "Копія", "created_at": "2026-12-20T06:54:00Z", **x}, nova, {"id": "trig_000003", "name": "Видалене", **x})
+        zapysaty(self.st / "zavdannia.json", json.dumps([nova], ensure_ascii=False))
+        kod, o = tykho(None, "perevirka", "--znimok", str(self.znimok), "--staging", str(self.st))
+        self.assertEqual(kod, 1)
+        vtraty = o.split("## Втрати")[1].split("## Зміни")[0]
+        self.assertIn("«Видалене»", vtraty)
+        self.assertNotIn("«Копія»", vtraty)
+        self.assertIn("«Копія» (trig_000001) — перестворено: trig_000002", o)
+
     def test_zminy_zavdan(self):
         """№ 531: ZMINY.md показує, що саме змінилося в завданні й промті, а не лише назву файла."""
         x = {"cron_expression": "1 1 * * *", "enabled": True}
@@ -313,6 +345,16 @@ class TestZnimok(Seredovyshche):
         self.assertNotIn("**Незмінне**", t)
         self.assertIn("- **Сторож** (`trig_000001`): промт — додано: 1", tykho(None, "porivniaty", str(stara), str(self.znimok))[1])
 
+    def test_zminy_rozdil_reiestru(self):
+        """№ 536: розділ є у ZMINY.md, коли у знімку є реєстр завдань, зокрема в першому знімку."""
+        d = json.loads((self.st / "proekt.json").read_text(encoding="utf-8"))
+        zapysaty(self.st / "proekt.json", json.dumps({**d, "dokumenty": d["dokumenty"] + [sb.REIESTR]}, ensure_ascii=False))
+        zapysaty(self.docs / sb.REIESTR.replace("/", "_"), "## Завдання\n| Сторож (trig_1) | щодня 21:14 | опис |\n")
+        self.zibraty()
+        t = (self.znimok / "ZMINY.md").read_text(encoding="utf-8")
+        self.assertIn("## Завдання проти реєстру: розбіжностей — 2\n", t)
+        self.assertIn("(`trig_2`): у реєстрі немає", t)
+
     def test_zminy_promtu_mezhi(self):
         def z(prompt):
             return [{"id": "trig_1", "name": "А", "derived_state": {"prompt": prompt}}]
@@ -337,6 +379,100 @@ class TestZnimok(Seredovyshche):
         with self.assertRaises(ValueError):
             sb.bezpechnyi_shliakh("/projects/../../etc/passwd")
         self.assertEqual(sb.bezpechnyi_shliakh("/profile.md").as_posix(), "profile.md")
+
+
+REIESTR = """# Реєстр
+## Ресурс
+| Завдання | Розклад | Що робить |
+|---|---|---|
+| Сторож: перевірка завдань (**trig_a1 — чинна копія**; копію trig_a0 видалено) | щодня 21:13 (з 11.12.2026) | опис |
+| Збір через Chrome (trig_a2) | щодня 1–5 числа 07:45 (до того — 1-го) | опис |
+| Перевірка IUROPA (trig_a3) | 3 січня, квітня, липня, жовтня 10:37 | опис |
+| Дайджест (trig_a4) | вт, чт, сб 06:47 | опис |
+| Обробка (trig_a5) | 6-го 13:37 | опис |
+| GitHub Actions «Збірка» | щонеділі 02:17 UTC | опис |
+## Одноразові нагадування
+| Нагадування | Дата | Про що |
+|---|---|---|
+| Статистика (trig_b1) | 25.02.2027 10:13 | опис |
+| Перенесене (trig_b2) | 21.12.2026 09:13 | перенесено на **29.12.2026 20:47** |
+| Минуле (trig_b3) | 20.12.2026 09:00 | **Спрацювало** 20.12.2026 |
+| Заміна (trig_b4) | 31.12.2026 10:17 | замінило trig_b5, його вимкнено |
+"""
+
+
+class TestReiestr(unittest.TestCase):
+    """№ 536: завдання проти «Реєстр_запланованих_завдань.md» за ID."""
+    ZARAZ = sb.datetime.datetime(2026, 12, 27, 11, 0, tzinfo=sb.datetime.timezone.utc)
+
+    def setUp(self):
+        def c(i, nazva, vyraz, **k):
+            return {"id": i, "name": nazva, "cron_expression": "CRON_TZ=Europe/Kyiv " + vyraz, "enabled": True, "chat_project_id": "p", **k}
+
+        def r(i, nazva, chas, **k):
+            return {"id": i, "name": nazva, "run_once_at": chas, "enabled": True, "chat_project_id": "p", **k}
+        self.zav = {z["id"]: z for z in (
+            c("trig_a1", "Сторож Judex: щоденна перевірка завдань", "13 21 * * *"), c("trig_a2", "Щомісячний збір через Chrome", "45 7 1-5 * *"),
+            c("trig_a3", "Суд ЄС: перевірка IUROPA", "37 10 3 1,4,7,10 *"), c("trig_a4", "Дайджест", "47 6 * * 2,4,6"), c("trig_a5", "Обробка", "37 13 6 * *"),
+            r("trig_b1", "Перевірити статистику", "2027-02-25T08:13:00Z"), r("trig_b2", "Перенесене", "2026-12-29T18:47:00Z"),
+            r("trig_b4", "Заміна", "2026-12-31T08:17:00Z"), r("trig_b5", "Старе", "2026-12-31T08:17:00Z", enabled=False),
+            {"id": "trig_x", "name": "Heartbeat", "cron_expression": "24 5 * * *", "enabled": True})}
+
+    def rizn(self, tekst=REIESTR, zaraz=None):
+        rez, self.svoi, self.storonni = sb.zvirka_reiestru(list(self.zav.values()), tekst, zaraz or self.ZARAZ)
+        return {i: s for _, i, s in rez}
+
+    def test_zbih(self):
+        self.assertEqual(self.rizn(), {})
+        self.assertEqual((self.svoi, self.storonni), (9, 1))
+
+    def test_rozklad(self):
+        for i, vyraz in (("trig_a1", "14 21 * * *"), ("trig_a2", "45 7 1-6 * *"), ("trig_a3", "37 10 3 1,4,7 *"), ("trig_a4", "47 6 * * 2,4"), ("trig_a5", "37 13 6 1 *")):
+            staryi = self.zav[i]["cron_expression"]
+            self.zav[i]["cron_expression"] = "CRON_TZ=Europe/Kiev " + vyraz
+            self.assertEqual(list(self.rizn()), [i], vyraz)
+            self.zav[i]["cron_expression"] = staryi
+        for vyraz in ("13 21 * * *", "CRON_TZ=Europe/Kyiv */5 * * * *", "CRON_TZ=Europe/Kyiv 13 9,21 * * *"):
+            self.zav["trig_a1"]["cron_expression"] = vyraz
+            self.assertIn("не розпізнано", self.rizn()["trig_a1"], vyraz)
+
+    def test_dni(self):
+        self.assertEqual(sb.rozklad_cron("CRON_TZ=Europe/Kyiv 5 4 * * 7"), sb.rozklad_reiestru("нд 04:05"))
+        self.assertEqual(sb.rozklad_cron("CRON_TZ=Europe/Kyiv 5 4 * * 1-5"), sb.rozklad_reiestru("пн, вт, ср, чт, пт 04:05"))
+        self.assertIsNone(sb.rozklad_reiestru("вручну"))
+
+    def test_razove(self):
+        self.zav["trig_b1"]["run_once_at"] = "2027-07-25T07:13:00Z"
+        self.assertIn("25.07.2027 10:13", self.rizn()["trig_b1"])  # літній час
+        del self.zav["trig_b1"], self.zav["trig_b4"]
+        r = self.rizn(zaraz=self.ZARAZ + sb.datetime.timedelta(days=5))
+        self.assertIn("час ще не настав", r["trig_b1"])
+        self.assertIn("позначки «Спрацювало» немає", r["trig_b4"])
+        self.assertNotIn("trig_b3", r)
+
+    def test_naiavnist_nazva_stan(self):
+        self.zav["trig_n"] = {**self.zav["trig_a4"], "id": "trig_n", "name": "Нове"}
+        self.zav["trig_b5"]["enabled"] = True
+        self.zav["trig_a4"]["name"] = "Зовсім інше завдання"
+        self.zav["trig_a5"].update(enabled=False, ended_reason="auto_disabled_session_gone")
+        del self.zav["trig_a3"]
+        r = self.rizn()
+        self.assertEqual(set(r), {"trig_n", "trig_b5", "trig_a4", "trig_a5", "trig_a3"})
+        for i, slovo in (("trig_n", "у реєстрі немає"), ("trig_b5", "власного рядка немає"), ("trig_a4", "назва"), ("trig_a5", "auto_disabled"), ("trig_a3", "чинного завдання немає")):
+            self.assertIn(slovo, r[i])
+
+    def test_komanda(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            self.assertRaises(SystemExit, tykho, None, "reiestr", "--znimok", str(t))
+            zapysaty(t / "zavdannia" / "zavdannia.json", json.dumps([z for i, z in self.zav.items() if i not in ("trig_b1", "trig_b2", "trig_b4")]))
+            zapysaty(t / "proekt" / "dokumenty" / sb.REIESTR, REIESTR.split("## Одноразові")[0] + "trig_b5 вимкнено")
+            kod, o = tykho(None, "reiestr", "--znimok", str(t))
+            self.assertEqual(kod, 0, o)
+            self.assertIn("розбіжностей — 0\nЗавдань проєкту — 6, сторонніх — 1.", o)
+            zapysaty(t / "z.json", "[]")
+            kod, o = tykho(None, "reiestr", "--znimok", str(t), "--zavdannia", str(t / "z.json"))
+            self.assertEqual((kod, o.count("чинного завдання немає")), (1, 5))
 
 
 class TestDokumentyZaDatoiu(Seredovyshche):
