@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import unittest
@@ -282,6 +283,47 @@ class TestZnimok(Seredovyshche):
         self.assertIn("## Зникло: 1\n- **zavdannia** (1): `zavdannia/prompty/Видалене__000003.md`", t)
         self.assertIn("## Не втрати: 4", t)
         self.assertEqual(json.loads((self.znimok / "MANIFEST.json").read_text(encoding="utf-8"))["zminy"]["vydaleno"], 1)
+
+    def test_zminy_zavdan(self):
+        """№ 531: ZMINY.md показує, що саме змінилося в завданні й промті, а не лише назву файла."""
+        x = {"cron_expression": "1 1 * * *", "enabled": True}
+        dovhyi = "Перевір " + "слово " * 300
+        staryi = f"Вступ.\n{dovhyi}межа 48 год, далі\nКрок 2.\nКінець."
+        novyi = f"Вступ.\n{dovhyi}межа 72 год, далі\n\nНовий пункт про звірку.\nКінець."
+        self.zavdannia({"id": "trig_000001", "name": "Сторож", "updated_at": "1", "derived_state": {"prompt": staryi}, **x},
+                       {"id": "trig_000002", "name": "Розклад", "derived_state": {"prompt": "П"}, **x},
+                       {"id": "trig_000003", "name": "Копія", "updated_at": "1", "derived_state": {"prompt": "Той самий"}, **x},
+                       {"id": "trig_000004", "name": "Незмінне", "derived_state": {"prompt": "П"}, **x},
+                       {"id": "trig_000005", "name": "Лише час", "updated_at": "1", "derived_state": {"prompt": "П"}, **x})
+        stara = pathlib.Path(self.tmp.name) / "stara"
+        shutil.copytree(self.znimok, stara)
+        self.zavdannia({"id": "trig_000001", "name": "Сторож", "updated_at": "2", "derived_state": {"prompt": novyi}, **x},
+                       {"id": "trig_000002", "name": "Розклад", "derived_state": {"prompt": "П"}, "cron_expression": "2 2 * * *", "enabled": False},
+                       {"id": "trig_000009", "name": "Копія", "updated_at": "2", "derived_state": {"prompt": "Той самий"}, **x},
+                       {"id": "trig_000004", "name": "Незмінне", "derived_state": {"prompt": "П"}, **x},
+                       {"id": "trig_000005", "name": "Лише час", "updated_at": "2", "derived_state": {"prompt": "П"}, **x})
+        t = (self.znimok / "ZMINY.md").read_text(encoding="utf-8")
+        self.assertIn("## Завдання: що змінилося — 4\n", t)
+        self.assertIn("- **Сторож** (`trig_000001`): промт — додано: 1, вилучено: 1, змінено: 1\n"
+                      "  - вилучено, рядок 3: «Крок 2.»\n  - змінено, рядок 2: після «слово слово межа»: «48» → «72»\n"
+                      "  - додано, рядок 4: «Новий пункт про звірку.»\n", t)
+        self.assertIn("- **Розклад** (`trig_000002`): розклад: 1 1 * * * → 2 2 * * *; увімкнено: так → ні\n", t)
+        self.assertIn("- **Копія** (`trig_000009`, перестворено): поля й промт ті самі\n", t)
+        self.assertIn("- **Лише час** (`trig_000005`): лише час оновлення\n", t)
+        self.assertNotIn("**Незмінне**", t)
+        self.assertIn("- **Сторож** (`trig_000001`): промт — додано: 1", tykho(None, "porivniaty", str(stara), str(self.znimok))[1])
+
+    def test_zminy_promtu_mezhi(self):
+        def z(prompt):
+            return [{"id": "trig_1", "name": "А", "derived_state": {"prompt": prompt}}]
+        t = sb.zminy_zavdan(z("Початок"), z("Початок\n" + "\n".join(f"рядок {n} " + "я" * 500 for n in range(40))))
+        self.assertIn("додано: 40", t[1])
+        self.assertEqual((len(t), t[-1]), (2 + sb.RIADKIV_PROMTU + 1, f"  - … ще рядків: {40 - sb.RIADKIV_PROMTU}"))
+        self.assertLess(max(map(len, t)), 260)
+        self.assertEqual(sb.zminy_zavdan(z("а\nб"), z("а\n\nб"))[1], "- **А** (`trig_1`): промт — лише порожні рядки")
+        self.assertIn("лише пробіли", sb.zminy_zavdan(z("один два три"), z("один  два три"))[2])
+        self.assertIn("ще замін: 2", sb.zaminy_riadka("а 1 б 2 в 3 г 4 ґ 5 д", "а 9 б 8 в 7 г 6 ґ 0 д"))
+        self.assertEqual(sb.zminy_zavdan(z("а"), z("а")), [])
 
     def test_rozibraty(self):
         dump = pathlib.Path(self.tmp.name) / "dump.txt"

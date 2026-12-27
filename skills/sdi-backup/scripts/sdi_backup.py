@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.5.0 (27.12.2026; реєстр пропозицій, № 521, 522): змінений, але не прочитаний файл пам'яті —
+Автор: В'ячеслав Плескач. Версія 1.6.0 (27.12.2026; реєстр пропозицій, № 531): ZMINY.md і `porivniaty` показують, що саме змінилося
+в запланованих завданнях — поля (розклад, модель, сповіщення…) і рядки промту з початком кожного, а не лише назви файлів.
+Версія 1.5.0 (27.12.2026; реєстр пропозицій, № 521, 522): змінений, але не прочитаний файл пам'яті —
 рядок «неповно», а у знімку лишаються і старий текст, і його стара дата, тож наступний `plan` знову його називає (раніше дата
 ставала новою, і пропуск не було видно). `z-zhurnalu` бере з журналу також інструкцію проєкту (project_info) і перелік пам'яті (memory_list).
 Версія 1.4.0 (27.12.2026; реєстр пропозицій, № 469, 519): `plan --proekt` — які документи проєкту змінилися
@@ -41,7 +43,7 @@ README_ВІДНОВЛЕННЯ.md, MANIFEST.json, SHA256SUMS.txt і ZMINY.md (щ�
   vydannia                  опублікувати bundle як реліз bundli-РРРР-ММ у sdi-backup і лишити останні N
   zip     --znimok DIR      архів знімка для Google Диска (без .git)
   perevirka --znimok DIR    живий стан (проміжна тека + маніфест GitHub) проти знімка: що зникло чи змінилося
-  porivniaty A B            різниця двох знімків (теки чи zip)
+  porivniaty A B            різниця двох знімків (теки чи zip), зокрема що змінилося в завданнях та їхніх промтах
   skil NAME --znimok DIR    ZIP скіла зі знімка, готовий до Customize → Skills → Upload a skill
   zavdannia ID --znimok DIR параметри create_trigger для відновлення завдання (вимкнене чи прострочене — лише з --arkhivne)
 
@@ -49,6 +51,7 @@ README_ВІДНОВЛЕННЯ.md, MANIFEST.json, SHA256SUMS.txt і ZMINY.md (щ�
 """
 import argparse
 import datetime
+import difflib
 import hashlib
 import io
 import json
@@ -61,7 +64,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSIIA = "1.5.0"
+VERSIIA = "1.6.0"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -72,6 +75,8 @@ SLUZHBOVI = ("README_ВІДНОВЛЕННЯ.md", "MANIFEST.json", "SHA256SUMS.tx
 # Поля завдання, що змінюються з кожним запуском — у знімок не потрапляють, щоб git показував лише справжні зміни.
 ZAVDANNIA_ZAIVI = {"next_run_at", "last_run", "last_fired_at", "updated_at_run", "spend_tags", "api_token_hint",
                    "creator", "extra_marketplaces", "enabled_plugins", "browser_site_grants"}
+# Межі розділу «Завдання: що змінилося» (№ 531): рядків промту на завдання, замін у рядку, знаків фрагмента.
+RIADKIV_PROMTU, ZAMIN_U_RIADKU, ZNAKIV_FRAHMENTA = 12, 3, 160
 # Скіли Anthropic у кеші synced — не копіюються (відновлюються самі); копіюються лише скіли користувача.
 SKILY_ANTHROPIC = {"android-widget-builder", "artifact-emulator", "built-in-browser", "chrome-browser", "computer-use",
                    "deep-research", "docs", "docx", "google-workspace", "import-memory", "iphone-widget-builder", "morning", "pdf", "pptx",
@@ -1110,6 +1115,89 @@ def zminy(stari, novi):
     return dodano, vydaleno, zmineno
 
 
+def frahment(tekst, mezha=ZNAKIV_FRAHMENTA):
+    tekst = " ".join(tekst.split())
+    return f"«{tekst[:mezha].rstrip()}{'…' if len(tekst) > mezha else ''}»" if tekst else "(порожньо)"
+
+
+def zaminy_riadka(bulo, stalo):
+    """Що замінено в межах рядка промту — за словами, з трьома словами перед заміною: рядки промтів мають тисячі знаків, і їхні початки однакові."""
+    a, b = re.findall(r"\s*\S+|\s+$", bulo), re.findall(r"\s*\S+|\s+$", stalo)
+    ops = [o for o in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if o[0] != "equal"]
+    rez = []
+    for _, i1, i2, j1, j2 in ops[:ZAMIN_U_RIADKU]:
+        pered = " ".join("".join(a[max(0, i1 - 3):i1]).split())
+        x, y = "".join(a[i1:i2]), "".join(b[j1:j2])
+        zamina = "лише пробіли" if x.split() == y.split() else f"{frahment(x, 80)} → {frahment(y, 80)}"
+        rez.append((f"після «{pered}»: " if pered else "") + zamina)
+    return "; ".join(rez) + (f"; … ще замін: {len(ops) - ZAMIN_U_RIADKU}" if len(ops) > ZAMIN_U_RIADKU else "")
+
+
+def riznytsia_promtu(bulo, stalo):
+    """→ [(«додано» / «вилучено» / «змінено», номер рядка, опис)]. Схожі рядки однієї ділянки — «змінено», решта — вилучено й додано."""
+    A, B = bulo.split("\n"), stalo.split("\n")
+    rez = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, A, B, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        pary, vid = {}, j1
+        for i in range(i1, i2):
+            for j in range(vid, j2):
+                if difflib.SequenceMatcher(None, A[i].split(), B[j].split(), autojunk=False).ratio() >= 0.5:
+                    pary[j], vid = i, j + 1
+                    break
+        rez += [("вилучено", i + 1, frahment(A[i])) for i in range(i1, i2) if i not in pary.values()]
+        rez += [("змінено", j + 1, zaminy_riadka(A[pary[j]], B[j])) if j in pary else ("додано", j + 1, frahment(B[j])) for j in range(j1, j2)]
+    return rez
+
+
+def polia_zavdannia(z):
+    ds = z.get("derived_state") or {}
+    return {"назва": z.get("name"), "розклад": z.get("cron_expression") or z.get("run_once_at"), "увімкнено": "так" if z.get("enabled") else "ні",
+            "модель": ds.get("model"), "автоматичне схвалення": ds.get("permission_mode"),
+            "сповіщення": json.dumps((z.get("notifications") or {}).get("channel"), ensure_ascii=False, sort_keys=True),
+            "конектори": ", ".join(sorted(c.get("name") or "?" for c in z.get("mcp_connections") or [])),
+            "комп'ютер": (z.get("bound_device") or {}).get("display_name"), "теки": ", ".join(ds.get("folders") or []),
+            "сесія": z.get("persistent_session_id")}
+
+
+def zminy_zavdan(stari, novi):
+    """Рядки розділу «Завдання: що змінилося» (№ 531). Перестворене завдання порівнюється з попереднім із тією самою назвою."""
+    za_id, novi_id = {z["id"]: z for z in stari}, {z["id"] for z in novi}
+    znykli = {}
+    for z in stari:
+        if z["id"] not in novi_id:
+            znykli.setdefault(z.get("name"), []).append(z)
+    riadky, kilkist = [], 0
+    for z in novi:
+        s = za_id.get(z["id"])
+        perestvoreno = s is None and len(znykli.get(z.get("name"), [])) == 1
+        if perestvoreno:
+            s = znykli[z.get("name")][0]
+        if s is None:
+            continue
+        ps, pn = polia_zavdannia(s), polia_zavdannia(z)
+        opys = [f"{k}: {ps[k] or '—'} → {pn[k] or '—'}" for k in pn if (ps[k] or None) != (pn[k] or None)]
+        bulo, stalo = ((x.get("derived_state") or {}).get("prompt") or "" for x in (s, z))
+        rizn = riznytsia_promtu(bulo, stalo) if bulo != stalo else []
+        zmist = [x for x in rizn if x[2] != "(порожньо)"]
+        if rizn and not zmist:
+            opys.append("промт — лише порожні рядки")
+        rizn = zmist
+        if rizn:
+            opys.append("промт — " + ", ".join(f"{v}: {n}" for v in ("додано", "вилучено", "змінено") if (n := sum(1 for r in rizn if r[0] == v))))
+        elif not opys and s.get("updated_at") != z.get("updated_at"):
+            opys.append("поля й промт ті самі" if perestvoreno else "лише час оновлення")
+        if not opys:
+            continue
+        kilkist += 1
+        riadky.append(f"- **{z.get('name')}** (`{z['id']}`{', перестворено' if perestvoreno else ''}): " + "; ".join(opys))
+        riadky += [f"  - {v}, рядок {n}: {o}" for v, n, o in rizn[:RIADKIV_PROMTU]]
+        if len(rizn) > RIADKIV_PROMTU:
+            riadky.append(f"  - … ще рядків: {len(rizn) - RIADKIV_PROMTU}")
+    return ([f"## Завдання: що змінилося — {kilkist}"] + riadky) if riadky else []
+
+
 def zhrupuvaty(shliakhy):
     rez = {}
     for s in shliakhy:
@@ -1197,7 +1285,8 @@ def cmd_zibraty(a):
         stari.pop(s, None)
         novi.pop(s, None)
     dodano, vydaleno, zmineno = zminy(stari, novi)
-    ne_vtr = ne_vtraty(vydaleno, anthropic, stari_zav, chytaty_json(znimok / "zavdannia" / "zavdannia.json", []))
+    novi_zav = chytaty_json(znimok / "zavdannia" / "zavdannia.json", [])
+    ne_vtr = ne_vtraty(vydaleno, anthropic, stari_zav, novi_zav)
     vydaleno = [f for f in vydaleno if f not in ne_vtr]
     manifest["zminy"] = {"dodano": len(dodano), "vydaleno": len(vydaleno), "ne_vtraty": len(ne_vtr), "zmineno": len(zmineno)}
     riadky = [f"# Зміни знімка {manifest['data']} порівняно з попереднім", ""]
@@ -1211,6 +1300,8 @@ def cmd_zibraty(a):
             riadky.append("")
         if ne_vtr:
             riadky += [f"## Не втрати: {len(ne_vtr)}"] + [f"- `{f}` — {p}" for f, p in ne_vtr.items()] + [""]
+        z_zav = zminy_zavdan(stari_zav, novi_zav)
+        riadky += z_zav + [""] if z_zav else []
     if nedostupno:
         riadky += ["## Неповно", ""] + [f"- {n}" for n in nedostupno]
     pysaty(znimok / "ZMINY.md", "\n".join(riadky))
@@ -1475,6 +1566,8 @@ def cmd_porivniaty(a):
             print(f"{nazva}: {len(spysok)}")
             for f in spysok:
                 print("  " + f)
+        for l in zminy_zavdan(*(chytaty_json(k / "zavdannia" / "zavdannia.json", []) for k in (ka, kb))):
+            print(l)
         return 0
     finally:
         for t in (ta, tb):
