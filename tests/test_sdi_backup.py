@@ -5,10 +5,12 @@
 import contextlib
 import io
 import json
+import os
 import pathlib
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "skills" / "sdi-backup" / "scripts"))
@@ -278,6 +280,256 @@ class TestZnimok(Seredovyshche):
         with self.assertRaises(ValueError):
             sb.bezpechnyi_shliakh("/projects/../../etc/passwd")
         self.assertEqual(sb.bezpechnyi_shliakh("/profile.md").as_posix(), "profile.md")
+
+
+class TestDokumentyZaDatoiu(Seredovyshche):
+    """1.4.0 (№ 469): документи проєкту вибираються за updated_at, як файли пам'яті."""
+
+    def daty(self, **zminy):
+        d = {"claude/Каталог.md": "2026-12-20T10:00:00.5Z", "claude/План.md": "2026-12-21T10:00:00Z", **zminy}
+        zapysaty(self.st / "proekt.json", json.dumps({"nazva": "СДІ", "instruktsiia": "1.", "dokumenty": [
+            {"path": k, "updated_at": v} for k, v in d.items()]}, ensure_ascii=False))
+
+    def plan(self, *dodatkovo):
+        _, vyvid = tykho(None, "plan", "--znimok", str(self.znimok), "--proekt", str(self.st / "proekt.json"), "--json", *dodatkovo)
+        return json.loads(vyvid)["dokumenty"]
+
+    def bez_teky(self):
+        return tykho(None, "zibraty", "--znimok", str(self.znimok), "--staging", str(self.st),
+                     "--dokumenty", str(self.docs / "nema"), "--skily", str(self.skily.parent), "--plahiny", str(self.plahiny.parent))
+
+    def proekt(self):
+        return json.loads((self.znimok / "proekt" / "proekt.json").read_text(encoding="utf-8"))
+
+    def nepovni(self):
+        return [n for n in json.loads((self.znimok / "MANIFEST.json").read_text(encoding="utf-8"))["nedostupno"] if n.startswith("документ")]
+
+    def test_lyshe_zmineni(self):
+        self.daty()
+        self.assertEqual(self.plan(), ["claude/Каталог.md", "claude/План.md"])
+        self.zibraty()
+        self.assertEqual(self.proekt()["dokumenty"], ["claude/Каталог.md", "claude/План.md"])
+        self.assertEqual(self.plan(), [])
+        self.daty(**{"claude/План.md": "2026-12-27T01:00:00Z", "claude/Новий.md": "2026-12-27T02:00:00Z"})
+        self.assertEqual(self.plan(), ["claude/Новий.md", "claude/План.md"])
+        # сесія без /mnt/project: прочитано лише названі; незмінений — з попереднього знімка без рядка «неповно»
+        zapysaty(self.st / "dokumenty" / "claude" / "План.md", "# План 2\n")
+        zapysaty(self.st / "dokumenty" / "claude" / "Новий.md", "# Новий\n")
+        self.bez_teky()
+        self.assertEqual(self.nepovni(), [])
+        dok = self.znimok / "proekt" / "dokumenty" / "claude"
+        self.assertEqual((dok / "План.md").read_text(encoding="utf-8"), "# План 2\n")
+        self.assertTrue((dok / "Каталог.md").read_text(encoding="utf-8").startswith("# Каталог"))
+        self.assertEqual(self.plan(), [])
+
+    def test_neprochytanyi_lyshaietsia_v_plani(self):
+        """Зміненого документа не прочитано: у знімку стара копія зі старою датою — наступний план знову його називає."""
+        self.daty()
+        self.zibraty()
+        self.daty(**{"claude/План.md": "2026-12-27T01:00:00Z"})
+        self.bez_teky()
+        self.assertEqual(len(self.nepovni()), 1)
+        self.assertEqual(self.proekt()["dokumenty_onovleno"]["claude/План.md"], "2026-12-21T10:00:00Z")
+        self.assertEqual(self.plan(), ["claude/План.md"])
+
+    def test_teka_dokumentiv(self):
+        """Свіжого в /mnt/project документа читати не треба; старішого за останню зміну — треба."""
+        self.daty()
+        self.assertEqual(self.plan("--dokumenty", str(self.docs)), [])
+        davno = 1700000000
+        os.utime(self.docs / "claude_План.md", (davno, davno))
+        self.assertEqual(self.plan("--dokumenty", str(self.docs)), ["claude/План.md"])
+        self.zibraty()
+        self.assertEqual(len(self.nepovni()), 1)
+        self.assertNotIn("claude/План.md", self.proekt()["dokumenty_onovleno"])
+        self.assertEqual(self.plan(), ["claude/План.md"])
+
+    def test_znimok_bez_dat(self):
+        """Знімок 1.3.0: дат немає — чинними є документи, змінені до доби знімка (за Києвом) і не названі неповними."""
+        self.zibraty()
+        self.assertNotIn("dokumenty_onovleno", self.proekt())
+        man = json.loads((self.znimok / "MANIFEST.json").read_text(encoding="utf-8"))
+        man["data"] = "2026-12-27"
+        zapysaty(self.znimok / "MANIFEST.json", json.dumps(man))
+        self.daty(**{"claude/Каталог.md": "2026-12-26T21:59:59Z", "claude/План.md": "2026-12-26T22:00:00Z"})
+        self.assertEqual(self.plan(), ["claude/План.md"])
+        man["nedostupno"] = ["документ claude/Каталог.md: тексту немає в проміжній теці — лишено копію з попереднього знімка"]
+        zapysaty(self.znimok / "MANIFEST.json", json.dumps(man))
+        self.assertEqual(self.plan(), ["claude/Каталог.md", "claude/План.md"])
+
+    def test_perevirka_bere_prochytane(self):
+        self.daty()
+        zapysaty(self.st / "dokumenty" / "claude" / "План.md", "# План, новіший за теку\n")
+        self.zibraty()
+        kod, vyvid = tykho(None, "perevirka", "--znimok", str(self.znimok), "--staging", str(self.st), "--dokumenty", str(self.docs),
+                           "--skily", str(self.skily.parent))
+        self.assertEqual(kod, 0)
+        self.assertNotIn("документ змінено", vyvid)
+
+
+class TestZhurnal(unittest.TestCase):
+    """1.4.0 (№ 519): z-zhurnalu. Вигляд виводу інструментів — як у сесії 27.12.2026, вміст вигаданий."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = pathlib.Path(self.tmp.name)
+        self.st, self.zh = self.t / "stage", self.t / "projects" / "-home-claude" / "sesiia-1.jsonl"
+        self.zapysy = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def vyklyk(self, nazva, vkhid, vyvid, pomylka=False, blokom=True):
+        n = f"toolu_{len(self.zapysy)}"
+        self.zapysy.append({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "…"}, {"type": "tool_use", "id": n, "name": nazva, "input": vkhid}]}})
+        self.zapysy.append({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": n, "is_error": pomylka, "content": [{"type": "text", "text": vyvid}] if blokom else vyvid}]}})
+
+    def dokument(self, shliakh, tekst, data="2026-12-27T01:00:00Z", **kw):
+        self.vyklyk("Projects", {"method": "project_read", "path": shliakh}, json.dumps(
+            {"method": "project_read", "path": shliakh, "content": tekst, "created_at": "2026-12-01T00:00:00Z", "updated_at": data}, ensure_ascii=False), **kw)
+
+    @staticmethod
+    def blok(shliakh, tekst, rozmir=None):
+        return (f"=== {shliakh} ===\n[updated: 2026-12-15T09:11:47+00:00] [size: {rozmir or len(tekst.encode())} of 49152 bytes — 1 free] "
+                f"[version: 18c6b7550057] (pass as if_version on your next write)\n{tekst}")
+
+    def run_(self, *dodatkovo):
+        self.zh.parent.mkdir(parents=True, exist_ok=True)
+        zapysaty(self.zh, '{"type":"summary"}\n"рядок"\n' + "".join(json.dumps(z, ensure_ascii=False) + "\n" for z in self.zapysy) + '{"type":"user","mess')
+        return tykho(None, "z-zhurnalu", "--zhurnal", str(self.zh), "--staging", str(self.st), *dodatkovo)
+
+    def test_dokumenty_doslivno(self):
+        tekst = "# План\n\n=== /profile.md ===\n«лапки» \\| \"x\"\t\n\n\n"
+        self.dokument("claude/План.md", "стара версія", "2026-12-26T01:00:00Z")
+        self.dokument("claude/План.md", tekst)
+        self.dokument("claude/Рядком.md", "без нового рядка в кінці", blokom=False)
+        self.vyklyk("Projects", {"method": "project_info"}, json.dumps({"method": "project_info", "name": "СДІ", "instructions": "1.", "docs": [
+            {"path": "claude/План.md", "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-27T01:00:00Z"},
+            {"path": "claude/Рядком.md", "created_at": "2026-12-02T00:00:00Z"}]}) + "\n\n<system-reminder>примітка</system-reminder>")
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 0, vyvid)
+        self.assertEqual((self.st / "dokumenty" / "claude" / "План.md").read_bytes(), tekst.encode())
+        self.assertEqual((self.st / "dokumenty" / "claude" / "Рядком.md").read_bytes(), "без нового рядка в кінці".encode())
+        self.assertEqual(json.loads((self.st / "dokumenty_onovleno.json").read_text())["claude/План.md"], "2026-12-27T01:00:00Z")
+        self.assertEqual(sb.daty_dokumentiv(json.loads((self.st / "proekt.json").read_text())),
+                         {"claude/План.md": "2026-12-27T01:00:00Z", "claude/Рядком.md": "2026-12-02T00:00:00Z"})
+        self.assertNotIn("лапки", vyvid, "вмісту в консолі не показує")
+
+    def test_zminene_pislia_chytannia(self):
+        self.dokument("claude/План.md", "a")
+        self.assertEqual(self.run_()[0], 0)
+        self.vyklyk("Projects", {"method": "project_write", "path": "claude/План.md", "edits": "…"}, "{}")
+        self.vyklyk("mcp__memory__memory_read", {"path": "/a.md"}, self.blok("/a.md", "- a\n"))
+        self.vyklyk("mcp__memory__memory_append", {"path": "/a.md", "content": "b"}, "ok")
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 1)
+        self.assertIn("claude/План.md: змінено після читання", vyvid)
+        self.assertFalse((self.st / "dokumenty" / "claude" / "План.md").exists())
+        self.assertFalse((self.st / "pamiat" / "a.md").exists())
+        self.dokument("claude/План.md", "b")
+        self.vyklyk("mcp__memory__memory_read", {"path": ["/a.md"]}, self.blok("/a.md", "- a\nb\n"))
+        self.assertEqual(self.run_()[0], 0)
+        self.assertEqual((self.st / "dokumenty" / "claude" / "План.md").read_text(), "b")
+
+    def test_nevdali_vyklyky(self):
+        self.dokument("claude/План.md", "Error", pomylka=True)
+        self.vyklyk("Projects", {"method": "project_read", "path": "claude/Б.md"}, "не JSON")
+        self.vyklyk("Bash", {"command": "cat"}, json.dumps({"path": "claude/В.md", "content": "чуже"}))
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 1)
+        self.assertIn("claude/Б.md: вивід не є JSON-об'єктом", vyvid)
+        self.assertFalse((self.st / "dokumenty").exists())
+
+    def test_pamiat(self):
+        a, b = "---\nname: a\n---\n=== /b.md ===\n- рядок\n", "---\nname: b\n---\n- б\n"
+        self.vyklyk("mcp__memory__memory_read", {"path": ["/projects/u/a.md", "/b.md", "/nema.md"]},
+                    self.blok("/projects/u/a.md", a, len(a.encode()) - 1) + "\n=== /nema.md ===\n[error: not found in memory — x]\n\n" + self.blok("/b.md", b))
+        odyn = self.blok("/c.md", "- c\n").split("\n", 1)[1].rstrip("\n")  # один шлях рядком — без заголовка; size — з новим рядком або без
+        self.vyklyk("mcp__memory__memory_read", {"path": "/c.md"}, odyn.replace("[size: 4 ", "[size: 3 "))
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 1)
+        self.assertIn("/nema.md: error: not found in memory", vyvid)
+        self.assertEqual((self.st / "pamiat" / "c.md").read_text(encoding="utf-8"), "- c\n")
+        self.assertEqual((self.st / "pamiat" / "projects" / "u" / "a.md").read_text(encoding="utf-8"), a)
+        self.assertEqual((self.st / "pamiat" / "b.md").read_text(encoding="utf-8"), b)
+
+    def test_pamiat_obrizana(self):
+        self.vyklyk("mcp__memory__memory_read", {"path": "/a.md"}, self.blok("/a.md", "- початок\n", 21))
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 1)
+        self.assertIn("текст не відповідає size", vyvid)
+        self.assertFalse((self.st / "pamiat").exists())
+
+    def zavdannia(self, i, prompt="Промт\nдругий рядок"):
+        return {"id": f"trig_{i}", "name": f"З{i}", "updated_at": "2026-12-27", "derived_state": {"model": "m", "prompt": prompt},
+                "notifications": {"channel": {"push": True, "email": False}}}
+
+    def storinka(self, zavdannia, dali=None, **vkhid):
+        self.vyklyk("mcp__claude-code-remote__list_triggers", {"limit": 2, **vkhid},
+                    json.dumps({"data": zavdannia, "has_more": bool(dali), "next_cursor": dali or ""}, ensure_ascii=False))
+
+    def test_list_triggers_storinky(self):
+        self.storinka([self.zavdannia(9)], enabled=False)  # з фільтром — не повний перелік
+        self.storinka([self.zavdannia(1), self.zavdannia(2)], "c1")
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 1)
+        self.assertIn("прочитано не всі сторінки", vyvid)
+        self.assertFalse((self.st / "zavdannia.json").exists())
+        self.storinka([self.zavdannia(3, "")], cursor="c1")
+        self.assertEqual(self.run_()[0], 0)
+        zav = json.loads((self.st / "zavdannia.json").read_text(encoding="utf-8"))
+        self.assertEqual([z["id"] for z in zav], ["trig_1", "trig_2", "trig_3"])
+        self.assertNotIn("prompt", zav[0]["derived_state"])
+        self.assertEqual(list(zav[0]["notifications"]["channel"]), ["push", "email"], "порядок ключів збережено")
+        self.assertEqual((self.st / zav[0]["prompt_file"]).read_text(encoding="utf-8"), "Промт\nдругий рядок\n")
+        self.assertNotIn("prompt_file", zav[2])
+        self.vyklyk("mcp__claude-code-remote__update_trigger", {"trigger_id": "trig_1"}, "{}")
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 1)
+        self.assertIn("list_triggers: змінено після читання", vyvid)
+
+    def test_vynesenyi_u_fail(self):
+        teka = self.zh.with_suffix("") / "tool-results"
+        povnyi = json.dumps({"method": "project_read", "path": "claude/В.md", "content": "великий", "updated_at": "2026-12-27T01:00:00Z"}, ensure_ascii=False)
+        zapysaty(teka / "a.txt", povnyi)
+        zapysaty(teka / "b.txt", json.dumps([{"type": "text", "text": povnyi.replace("В.md", "Г.md")}], ensure_ascii=False))
+        zapysaty(self.t / "chuzhyi.txt", povnyi.replace("В.md", "Ґ.md"))
+        vk = {"method": "project_read"}
+        self.vyklyk("Projects", {**vk, "path": "claude/В.md"}, f"<persisted-output>\nOutput too large (57.0KB). Full output saved to: {teka / 'a.txt'}\n\nPreview (first 2KB):\n{{\"meth")
+        self.vyklyk("Projects", {**vk, "path": "claude/Г.md"}, f"Error: result (60,000 characters) exceeds maximum allowed tokens. Output has been saved to {teka / 'b.txt'}.\nFormat: JSON")
+        self.vyklyk("Projects", {**vk, "path": "claude/Ґ.md"}, f"<persisted-output>\nFull output saved to: {self.t / 'chuzhyi.txt'}\n")
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 1)
+        self.assertIn("claude/Ґ.md: повного тексту немає в теці виводів сесії", vyvid)
+        self.assertEqual(sorted(p.name for p in (self.st / "dokumenty" / "claude").iterdir()), ["В.md", "Г.md"])
+
+    def test_plan_nazyvaie_brak(self):
+        plan = self.t / "plan.json"
+        zapysaty(plan, json.dumps({"pamiat": ["/a.md"], "zavdannia": [], "dokumenty": ["claude/План.md"]}, ensure_ascii=False))
+        self.dokument("claude/План.md", "a")
+        self.vyklyk("Projects", {"method": "project_read", "path": "claude/Поза_планом.md"}, "збій")
+        kod, vyvid = self.run_("--plan", str(plan))
+        self.assertEqual(kod, 1)
+        self.assertIn("За планом бракує: 1\n  пам'ять /a.md", vyvid)
+        self.vyklyk("mcp__memory__memory_read", {"path": "/a.md"}, self.blok("/a.md", "- a\n"))
+        self.assertEqual(self.run_("--plan", str(plan))[0], 0)
+
+    def test_nebezpechnyi_shliakh(self):
+        self.dokument("claude/../../x.md", "a")
+        with self.assertRaises(ValueError):
+            self.run_()
+
+    def test_lyshe_svii_zhurnal(self):
+        zapysaty(self.zh, "")
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "sesiia-1"}):
+            self.assertEqual(sb.znaity_zhurnal(self.t / "projects"), self.zh)
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "insha"}):
+            self.assertIsNone(sb.znaity_zhurnal(self.t / "projects"))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
+            sb.main(["z-zhurnalu", "--staging", str(self.st), "--zhurnal", str(self.t / "nema.jsonl")])
+        self.assertEqual(e.exception.code, 2)
 
 
 class TestPerelikRepozytoriiv(unittest.TestCase):

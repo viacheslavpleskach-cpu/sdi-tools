@@ -5,7 +5,7 @@ description: "Резервна копія проєкту СДІ і віднов�
 
 # Резервна копія проєкту «СДІ» (sdi-backup)
 
-Версія плагіна sdi-tools: 1.135.1 (26.12.2026).
+Версія плагіна sdi-tools: 1.136.0 (27.12.2026).
 
 Автор: В'ячеслав Плескач. Скрипти — `scripts/sdi_backup.py` (знімок, маніфест GitHub, bundle, перевірка, відновлення скіла й завдання), `scripts/nas_dzerkalo.py` (дзеркало на NAS), `scripts/nas_zvit.py` (щоденний звіт NAS у sdi-backup) і `scripts/dzerkalo_tsykl.sh` (їхній щоденний цикл у контейнері NAS), лише стандартна бібліотека Python, git і gh. Теку скіла названо в рядку «Base directory for this skill» — підставляй її замість `<тека скіла>`. Запуск — з `/home/claude`, через `python3 -I`, окремими командами. Формат проміжної теки — `python3 -I <тека скіла>/scripts/sdi_backup.py opys`.
 
@@ -37,12 +37,16 @@ B="<тека скіла>/scripts/sdi_backup.py"
 Якщо репозиторій порожній — це перший знімок.
 
 ### Крок 2. Проміжна тека (інструменти Claude → файли)
-Пиши файли інструментом Write. Вміст — дослівно з виводу інструментів, нічого не скорочуючи.
-1. **Проєкт.** `Projects project_info` → `$S/proekt.json`: `{"nazva", "dokumenty" (шляхи docs)}`; поле `instructions` дослівно й повністю → `$S/instruktsiia.md` (без екранування). Тексти документів — з `/mnt/project` (`--dokumenty /mnt/project`; крапки в назві, які середовище замінює на «_», скрипт враховує з 1.1.1); якщо теки немає — `project_read` кожного в `$S/dokumenty/<шлях>`.
+Вивід `project_info` (перелік документів із датами), `list_triggers`, `memory_read` і `project_read` переносить у файли скрипт — із журналу сесії, дослівно (`sdi_backup.py` 1.4.0+):
+```bash
+python3 -I $B z-zhurnalu --staging $S
+```
+Запускай окремим повідомленням після викликів інструментів, а не паралельно з ними. Код 1 — рядки «увага» називають, що прочитати ще раз (збій, обрізаний вивід, запис змінено після читання, не всі сторінки `list_triggers`). Код 2 «журналу цієї сесії на диску немає» — так буває (у чаті 27.12.2026 його не було): обхідних шляхів не шукати, писати файли інструментом Write — дослівно, нічого не скорочуючи, у форматі з `opys`. Решту файлів (п. 1 — інструкція, п. 2, 3, 6, 7) пиши інструментом Write завжди.
+1. **Проєкт.** `Projects project_info` → `$S/proekt.json` (`z-zhurnalu`; вручну — `{"nazva", "dokumenty": [{"path", "updated_at"}, …]}`, без `updated_at` — `created_at`); поле `instructions` дослівно й повністю → `$S/instruktsiia.md` (без екранування). Тексти документів — з `/mnt/project` (`--dokumenty /mnt/project`; крапки в назві, які середовище замінює на «_», скрипт враховує з 1.1.1); якщо теки немає — `project_read` лише тих, що назвав план (п. 5).
 2. **Налаштування користувача** (блок userPreferences, якщо він є в контексті сесії) → `$S/korystuvach.md`. Якщо блоку немає — файл не створювати (лишиться попередній).
 3. **Пам'ять.** `memory_list` (усі сторінки, без прев'ю) → `$S/pamiat_perelik.json`: `[{"path", "size", "updated"}]`.
-4. **Завдання.** `list_triggers` (усі сторінки, `include_completed` не ставити) → `$S/zavdannia.json`: кожен об'єкт як є, але без `derived_state.prompt`, з полем `"prompt_file": "zavdannia_prompty/<id>.txt"`.
-5. **План:** `python3 -I $B plan --znimok /home/claude/sdi-backup --pamiat-perelik $S/pamiat_perelik.json --zavdannia-perelik $S/zavdannia.json` — які файли пам'яті й промти завдань змінилися. Лише для них: `memory_read` (кілька шляхів одним викликом) → `$S/pamiat/<path без першого />`; промт з `list_triggers` → `$S/zavdannia_prompty/<id>.txt`. Решту скрипт візьме з попереднього знімка. Багато записів — одним файлом-дампом із блоками «=== <шлях або id> ===»: `python3 -I $B rozibraty <дамп> --kudy $S/pamiat` (промти — `--kudy $S/zavdannia_prompty --sufiks .txt`).
+4. **Завдання.** `list_triggers` (усі сторінки, без фільтрів, `include_completed` не ставити) → `$S/zavdannia.json` і промти (`z-zhurnalu`; вручну — кожен об'єкт як є, але без `derived_state.prompt`, з полем `"prompt_file": "zavdannia_prompty/<id>.txt"`).
+5. **План:** `python3 -I $B plan --znimok /home/claude/sdi-backup --pamiat-perelik $S/pamiat_perelik.json --zavdannia-perelik $S/zavdannia.json --proekt $S/proekt.json --dokumenty /mnt/project --json > /home/claude/plan.json` — які файли пам'яті, промти завдань і документи змінилися після знімка (документи — за `updated_at`; свіжі в `/mnt/project` план не називає). Лише для них: `memory_read` (кілька шляхів одним викликом), `project_read`; потім `python3 -I $B z-zhurnalu --staging $S --plan /home/claude/plan.json` — код 0, коли з плану нічого не бракує. Решту скрипт візьме з попереднього знімка. Без журналу: `$S/pamiat/<path без першого />`, `$S/zavdannia_prompty/<id>.txt`, `$S/dokumenty/<шлях>`; багато записів — одним файлом-дампом із блоками «=== <шлях або id> ===»: `python3 -I $B rozibraty <дамп> --kudy $S/pamiat` (промти — `--kudy $S/zavdannia_prompty --sufiks .txt`).
 6. **Переліки:** ListSkills → `$S/skily_perelik.json`, ListPlugins → `$S/plahiny_perelik.json`, ListConnectors → `$S/konektory.json`, `list_repos` (limit 200) → `$S/repozytorii.json`. Якщо `list_repos` у сесії немає (так у запланованому завданні) — `repozytorii.json` не створювати і рядка в `nedostupno.txt` не писати: перелік складе `github` зі звіту NAS (крок 3).
 7. Чого не вдалося отримати (інструмента немає в сесії, помилка) — рядком у `$S/nedostupno.txt`. Не обходити.
 

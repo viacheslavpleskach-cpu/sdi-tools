@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.3.0 (26.12.2026; реєстр пропозицій, № 468, 473): `zavdannia` — вимкнене чи прострочене завдання названо
+Автор: В'ячеслав Плескач. Версія 1.4.0 (27.12.2026; реєстр пропозицій, № 469, 519): `plan --proekt` — які документи проєкту змінилися
+після знімка, за updated_at з project_info (дати зберігаються в proekt/proekt.json); незмінений документ, якого немає в сесії,
+береться з попереднього знімка без рядка «неповно». Нова команда `z-zhurnalu` — тексти project_read, memory_read і list_triggers
+дослівно з журналу сесії, без переписування.
+Версія 1.3.0 (26.12.2026; реєстр пропозицій, № 468, 473): `zavdannia` — вимкнене чи прострочене завдання названо
 архівним, параметри друкуються лише з --arkhivne; окремо — прив'язка до комп'ютера й до чату. ZMINY.md — скіли Anthropic, перестворені
 (та сама назва) й перейменовані завдання не в «Зникло», а в «Не втрати».
 Версія 1.2.0 (26.12.2026): `zibraty --pryznachennia "…"` — для чого зроблено позаплановий знімок
@@ -22,7 +26,8 @@ README_ВІДНОВЛЕННЯ.md, MANIFEST.json, SHA256SUMS.txt і ZMINY.md (щ�
 
 Команди (запуск: python3 -I sdi_backup.py <команда> …, з іншої теки):
   opys                      формат проміжної теки
-  plan                      які файли пам'яті й промти завдань треба вивантажити (решта — з попереднього знімка)
+  plan                      які файли пам'яті, промти завдань і документи проєкту треба вивантажити (решта — з попереднього знімка)
+  z-zhurnalu --staging DIR  вивід project_read, memory_read, list_triggers (і дати документів з project_info) з журналу сесії → проміжна тека
   rozibraty DUMP… --kudy D  дамп «=== шлях ===» (кілька файлів пам'яті чи промтів одним Write) → окремі файли
   github  --out DIR         маніфест репозиторіїв через gh api (видимість, HEAD, workflow і їх стан, назви
                             секретів і змінних, Pages, rulesets, релізи з активами); копії .github/workflows;
@@ -53,7 +58,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSIIA = "1.3.0"
+VERSIIA = "1.4.0"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -126,10 +131,14 @@ def run(cmd, **kw):
 
 OPYS = """Проміжна тека (staging), яку складає Claude перед `zibraty` / `perevirka`. Усі файли — UTF-8.
 
-proekt.json            {"nazva": "СДІ", "dokumenty": ["claude/…md", …]}  — з Projects project_info
+proekt.json            {"nazva": "СДІ", "dokumenty": [{"path": "claude/…md", "updated_at": "…"}, …]}  — docs з Projects project_info
+                       (без updated_at — created_at); самі назви рядками теж приймаються, але тоді plan не бачить, що змінилося.
+                       Складає z-zhurnalu
 instruktsiia.md        повний текст інструкції проєкту (поле instructions project_info) — дослівно
 dokumenty/             тексти документів проєкту з тими самими назвами, що в "dokumenty" (claude/… → dokumenty/claude/…);
-                       можна не створювати, якщо є --dokumenty /mnt/project (файли claude_<назва>.md; крапки в назві — «_»)
+                       можна не створювати, якщо є --dokumenty /mnt/project (файли claude_<назва>.md; крапки в назві — «_»);
+                       якщо теки немає — лише ті, що назвала plan (решта — з попереднього знімка)
+dokumenty_onovleno.json {"claude/…md": "updated_at прочитаного тексту"} — пише z-zhurnalu, вручну не потрібен
 korystuvach.md         налаштування користувача (userPreferences) — необов'язково; якщо немає, береться з попереднього знімка
 pamiat_perelik.json    [{"path": "/projects/…/areas/x.md", "size": 1234, "updated": "2026-12-14"}, …]  — memory_list
 pamiat/<path>          вміст файлів пам'яті (лише ті, що назвала команда plan; решта — з попереднього знімка)
@@ -158,6 +167,59 @@ def normalizuvaty_zavdannia(z):
     return z
 
 
+def daty_dokumentiv(proekt):
+    """{назва: updated_at (або created_at) чи None}. Елемент переліку — назва рядком або об'єкт docs з project_info."""
+    rez = {}
+    for d in (proekt or {}).get("dokumenty") or []:
+        if isinstance(d, dict):
+            rez[d["path"]] = d.get("updated_at") or d.get("created_at")
+        else:
+            rez[d] = None
+    return rez
+
+
+def chas(ryadok):
+    """Мітка часу ISO → datetime з поясом; None — якщо її немає чи не розібрано."""
+    try:
+        t = datetime.datetime.fromisoformat((ryadok or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+
+
+def nezminni_dokumenty(znimok, daty):
+    """Документи, текст яких у знімку чинний: дата тексту в знімку збігається з живою.
+    Знімки до 1.4.0 дат не мають: чинний — змінений раніше від початку доби знімка (за Києвом) і не названий у ньому неповним."""
+    pr = chytaty_json(znimok / "proekt" / "proekt.json", {})
+    ye = {d for d in daty if (znimok / "proekt" / "dokumenty" / bezpechnyi_shliakh(d)).exists()}
+    if "dokumenty_onovleno" in pr:
+        return {d for d in ye if daty[d] and pr["dokumenty_onovleno"].get(d) == daty[d]}
+    man = chytaty_json(znimok / "MANIFEST.json", {})
+    try:
+        pochatok = datetime.datetime.strptime(man.get("data") or "", "%Y-%m-%d").replace(tzinfo=KYIV)
+    except ValueError:
+        return set()
+    nepovni = [n for n in man.get("nedostupno") or [] if n.startswith("документ ")]
+    return {d for d in ye if chas(daty[d]) and chas(daty[d]) < pochatok and not any(n.startswith(f"документ {d}:") for n in nepovni)}
+
+
+def svizhyi(fail, data):
+    """Чи файл теки на зразок /mnt/project не старіший за останню зміну документа (тека — знімок на початок відповіді)."""
+    t = chas(data)
+    return t is None or fail.stat().st_mtime >= t.timestamp()
+
+
+def dokumenty_do_chytannia(znimok, daty, teka):
+    """Документи, які треба прочитати через project_read: змінені після знімка, а в теці документів їх немає або там старіший текст."""
+    nezminni = nezminni_dokumenty(znimok, daty)
+    rez = []
+    for d in sorted(set(daty) - nezminni):
+        f = fail_dokumenta(teka, d, daty) if teka else None
+        if f is None or not svizhyi(f, daty[d]):
+            rez.append(d)
+    return rez, nezminni
+
+
 def cmd_plan(a):
     znimok = pathlib.Path(a.znimok)
     poperedni_pam = {p["path"]: p for p in chytaty_json(znimok / "pamiat" / "_perelik.json", [])}
@@ -175,6 +237,14 @@ def cmd_plan(a):
             if not stare or stare.get("updated_at") != z.get("updated_at") or not (stare.get("derived_state") or {}).get("prompt"):
                 potribno_zav.append(z["id"])
     rez = {"pamiat": potribno_pam, "zavdannia": potribno_zav}
+    if a.proekt:
+        daty = daty_dokumentiv(chytaty_json(a.proekt))
+        if not daty:
+            pomylka(f"у {a.proekt} немає переліку документів")
+        rez["dokumenty"], nezminni = dokumenty_do_chytannia(znimok, daty, a.dokumenty)
+        bez_daty = sum(1 for d in daty.values() if not d)
+        if bez_daty:
+            print(f"увага: без updated_at — {bez_daty} документ(ів); чи змінилися вони, не видно", file=sys.stderr)
     if a.json:
         print(json.dumps(rez, ensure_ascii=False, indent=1))
     else:
@@ -184,6 +254,10 @@ def cmd_plan(a):
         print(f"Завдання — промти для {len(potribno_zav)}:")
         for z in potribno_zav:
             print("  " + z)
+        if a.proekt:
+            print(f"Документи — прочитати через project_read {len(rez['dokumenty'])} (усього {len(daty)}, не змінилися після знімка — {len(nezminni)}):")
+            for d in rez["dokumenty"]:
+                print("  " + d)
     return 0
 
 
@@ -226,6 +300,264 @@ def cmd_rozibraty(a):
         zberehty()
     print(f"Записано файлів: {zapysano} → {kudy}")
     return 0
+
+
+# ---------------------------------------------------------------- z-zhurnalu
+
+# Дії, після яких прочитане раніше в тій самій сесії вже не чинне.
+ZMINY_PAMIATI = {"memory_write", "memory_str_replace", "memory_append", "memory_delete"}
+ZMINY_ZAVDAN = {"create_trigger", "update_trigger", "delete_trigger", "send_later"}
+FILTRY_ZAVDAN = ("enabled", "recurring", "include_completed", "all_in_channel")
+# Великий вивід середовище кладе у файл, а в журналі лишає лише початок і шлях.
+ZBEREZHENO = re.compile(r"saved to:?\s+(/\S+?\.(?:txt|json))\.?(?=\s|$)")
+
+
+def znaity_zhurnal(korin="~/.claude/projects"):
+    """Журнал саме цієї сесії (за CLAUDE_CODE_SESSION_ID); чужих журналів не брати навіть тоді, коли вони поруч."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if not re.fullmatch(r"[\w-]+", sid):
+        return None
+    znaideno = sorted(pathlib.Path(os.path.expanduser(korin)).glob(f"*/{sid}.jsonl"))
+    return znaideno[0] if len(znaideno) == 1 else None
+
+
+def tekst_vyvodu(vmist):
+    """Вміст tool_result: рядок або список блоків {"type": "text", "text": …}."""
+    if isinstance(vmist, str):
+        return vmist
+    if isinstance(vmist, list):
+        return "".join(b.get("text") or "" for b in vmist if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def povnyi_tekst(tekst, zhurnal):
+    """Якщо середовище винесло вивід у файл — текст файла. Файл — лише з теки виводів цієї сесії; інакше ValueError."""
+    if not tekst.lstrip().startswith(("<persisted-output>", "Error: result")):
+        return tekst
+    m = ZBEREZHENO.search(tekst)
+    if not m:
+        raise ValueError("вивід обрізано, а файла з повним текстом не названо")
+    f = pathlib.Path(m.group(1)).resolve()
+    if not f.is_relative_to(zhurnal.resolve().with_suffix("")) or not f.is_file():
+        raise ValueError(f"повного тексту немає в теці виводів сесії: {m.group(1)}")
+    tekst = f.read_text(encoding="utf-8")
+    try:
+        bloky = json.loads(tekst)
+    except ValueError:
+        return tekst
+    return tekst_vyvodu(bloky) if isinstance(bloky, list) else tekst
+
+
+def podii_zhurnalu(zhurnal):
+    """(інструмент без префікса сервера, вхід, текст виводу чи ValueError) — успішні виклики в порядку журналу."""
+    vyklyky = {}
+    with open(zhurnal, encoding="utf-8") as f:
+        for riadok in f:
+            try:
+                zapys = json.loads(riadok)
+            except ValueError:
+                continue  # останній рядок може бути ще недописаний
+            vmist = (zapys.get("message") or {}).get("content") if isinstance(zapys, dict) else None
+            for b in vmist if isinstance(vmist, list) else []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use":
+                    vyklyky[b.get("id")] = ((b.get("name") or "").rsplit("__", 1)[-1], b.get("input") or {})
+                elif b.get("type") == "tool_result" and not b.get("is_error") and b.get("tool_use_id") in vyklyky:
+                    instrument, vkhid = vyklyky[b["tool_use_id"]]
+                    try:
+                        yield instrument, vkhid, povnyi_tekst(tekst_vyvodu(b.get("content")), zhurnal)
+                    except (ValueError, OSError) as e:
+                        yield instrument, vkhid, ValueError(str(e))
+
+
+def json_vyvodu(tekst):
+    """JSON-об'єкт на початку виводу (після нього середовище може дописати свої примітки)."""
+    try:
+        obiekt, _ = json.JSONDecoder().raw_decode(tekst.lstrip())
+    except ValueError:
+        obiekt = None
+    if not isinstance(obiekt, dict):
+        raise ValueError("вивід не є JSON-об'єктом")
+    return obiekt
+
+
+def bloky_pamiati(tekst, shliakhy):
+    """Вивід memory_read → {шлях: текст або ValueError}. Межа блоку — заголовок «=== <запитаний шлях> ===» і під ним рядок
+    «[updated: …]» чи «[error: …]»: такий самий заголовок усередині тексту файлу пам'яті блоку не ділить. Один шлях, заданий рядком, —
+    без заголовка. Повноту тексту звіряє size (байти; кінцевий новий рядок файлу враховано або ні)."""
+    if len(shliakhy) == 1 and tekst.startswith("[updated:"):
+        tekst = f"=== {shliakhy[0]} ===\n{tekst}"
+    riadky, mezhi = tekst.split("\n"), []
+    for i, riadok in enumerate(riadky[:-1]):
+        m = ZAHOLOVOK.match(riadok)
+        if m and m.group(1) in shliakhy and riadky[i + 1].startswith(("[updated:", "[error:")):
+            mezhi.append((i, m.group(1)))
+    rez = {}
+    for n, (i, shliakh) in enumerate(mezhi):
+        kinets = mezhi[n + 1][0] if n + 1 < len(mezhi) else len(riadky)
+        if riadky[i + 1].startswith("[error:"):
+            rez[shliakh] = ValueError(riadky[i + 1].strip("[]"))
+            continue
+        syryi = "\n".join(riadky[i + 2:kinets])
+        vmist = syryi.rstrip()
+        rozmir = re.search(r"\[size: (\d+)", riadky[i + 1])
+        brakuie = int(rozmir.group(1)) - len(vmist.encode("utf-8")) if rozmir else 0
+        rez[shliakh] = vmist + "\n"
+        if not 0 <= brakuie <= len(syryi) - len(vmist):
+            rez[shliakh] = ValueError(f"текст не відповідає size (різниця {brakuie} байтів)")
+    for s in shliakhy:
+        rez.setdefault(s, ValueError("у виводі memory_read немає цього файлу"))
+    return rez
+
+
+def zavdannia_storinky(storinky):
+    """Сторінки list_triggers {cursor запиту: відповідь} → (завдання, чи перелік повний): від першої сторінки за next_cursor."""
+    zavdannia, cursor, buly = {}, None, set()
+    while cursor in storinky and cursor not in buly:
+        buly.add(cursor)
+        s = storinky[cursor]
+        for z_ in s.get("data") or []:
+            zavdannia[z_["id"]] = z_
+        if not s.get("has_more"):
+            return list(zavdannia.values()), True
+        cursor = s.get("next_cursor")
+    return list(zavdannia.values()), False
+
+
+def zibraty_z_zhurnalu(zhurnal):
+    """Останній чинний вивід кожного запису. Записане чи змінене після читання — у `zastarilo`: його треба прочитати ще раз."""
+    d = {"dokumenty": {}, "pamiat": {}, "storinky": {}, "proekt": None, "pomylky": {}, "zastarilo": set()}
+
+    def pryiniaty(vyd, kliuch, znachennia):
+        if isinstance(znachennia, ValueError):
+            if kliuch not in d[vyd]:
+                d["pomylky"][kliuch] = str(znachennia)
+            return
+        d[vyd][kliuch] = znachennia
+        d["pomylky"].pop(kliuch, None)
+        d["zastarilo"].discard(kliuch)
+
+    def zabuty(vyd, kliuch):
+        if d[vyd].pop(kliuch, None) is not None:
+            d["zastarilo"].add(kliuch)
+
+    for instrument, vkhid, tekst in podii_zhurnalu(zhurnal):
+        metod = vkhid.get("method") if instrument == "Projects" else None
+        if metod == "project_read" and not vkhid.get("original"):
+            shliakh = vkhid.get("path") or ""
+            try:
+                if isinstance(tekst, ValueError):
+                    raise tekst
+                o = json_vyvodu(tekst)
+                if o.get("truncated"):
+                    raise ValueError("текст документа обрізано")
+                if not isinstance(o.get("content"), str):
+                    fail = next((v for k, v in o.items() if k != "path" and isinstance(v, str) and v.startswith("/") and pathlib.Path(v).is_file()), None)
+                    if fail is None:
+                        raise ValueError("у виводі немає тексту документа")
+                    o["content"] = pathlib.Path(fail).read_bytes().decode("utf-8")
+                pryiniaty("dokumenty", o.get("path") or shliakh, (o["content"], o.get("updated_at") or o.get("created_at")))
+            except (ValueError, OSError) as e:
+                pryiniaty("dokumenty", shliakh, ValueError(str(e)))
+        elif metod in ("project_write", "project_delete"):
+            zabuty("dokumenty", vkhid.get("path"))
+        elif metod == "project_info" and not isinstance(tekst, ValueError):
+            try:
+                o = json_vyvodu(tekst)
+            except ValueError:
+                continue
+            if isinstance(o.get("docs"), list):
+                d["proekt"] = {"nazva": o.get("name"), "dokumenty": [
+                    {"path": x["path"], "updated_at": x.get("updated_at") or x.get("created_at")} for x in o["docs"]]}
+        elif instrument == "memory_read":
+            shliakhy = vkhid.get("path") or []
+            shliakhy = [shliakhy] if isinstance(shliakhy, str) else shliakhy
+            for s, vmist in ({s: tekst for s in shliakhy} if isinstance(tekst, ValueError) else bloky_pamiati(tekst, shliakhy)).items():
+                pryiniaty("pamiat", s, vmist)
+        elif instrument in ZMINY_PAMIATI:
+            zabuty("pamiat", vkhid.get("path"))
+        elif instrument == "list_triggers" and not any(vkhid.get(k) is not None for k in FILTRY_ZAVDAN):
+            try:
+                if isinstance(tekst, ValueError):
+                    raise tekst
+                if not vkhid.get("cursor"):
+                    d["storinky"] = {}  # перелік читають заново — сторінки попереднього не змішувати
+                d["storinky"][vkhid.get("cursor") or None] = json_vyvodu(tekst)
+                d["pomylky"].pop("list_triggers", None)
+                d["zastarilo"].discard("list_triggers")
+            except ValueError as e:
+                d["pomylky"]["list_triggers"] = str(e)
+        elif instrument in ZMINY_ZAVDAN and d["storinky"]:
+            d["storinky"] = {}
+            d["zastarilo"].add("list_triggers")
+    return d
+
+
+def cmd_z_zhurnalu(a):
+    """Тексти з журналу сесії → проміжна тека дослівно. Код 1 — чогось бракує (з --plan — лише з того, що назвала plan)."""
+    zhurnal = pathlib.Path(a.zhurnal) if a.zhurnal else znaity_zhurnal()
+    if zhurnal is None or not zhurnal.is_file():
+        pomylka("журналу цієї сесії на диску немає" + (f" ({zhurnal})" if zhurnal else " (~/.claude/projects/*/<CLAUDE_CODE_SESSION_ID>.jsonl)")
+                + " — записати тексти файлами або дампом для rozibraty")
+    st = pathlib.Path(a.staging)
+    d = zibraty_z_zhurnalu(zhurnal)
+    if d["proekt"]:
+        pysaty_json(st / "proekt.json", {**(chytaty_json(st / "proekt.json", {}) or {}), **d["proekt"]})
+    onovleno = chytaty_json(st / "dokumenty_onovleno.json", {})
+    for nazva, (tekst, data) in d["dokumenty"].items():
+        f = st / "dokumenty" / bezpechnyi_shliakh(nazva)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(tekst.encode("utf-8"))
+        onovleno.pop(nazva, None)
+        if data:
+            onovleno[nazva] = data
+    for nazva in d["zastarilo"]:  # текст, записаний попереднім запуском команди, після зміни вже не чинний
+        if nazva in onovleno:
+            del onovleno[nazva]
+            (st / "dokumenty" / bezpechnyi_shliakh(nazva)).unlink(missing_ok=True)
+        elif nazva.startswith("/"):
+            (st / "pamiat" / bezpechnyi_shliakh(nazva)).unlink(missing_ok=True)
+    if onovleno or (st / "dokumenty_onovleno.json").exists():
+        pysaty_json(st / "dokumenty_onovleno.json", onovleno)
+    for shliakh, tekst in d["pamiat"].items():
+        pysaty(st / "pamiat" / bezpechnyi_shliakh(shliakh), tekst)
+    zauvahy = [f"{k}: {v}" for k, v in sorted(d["pomylky"].items())]
+    zauvahy += [f"{k}: змінено після читання в цій сесії — прочитати ще раз" for k in sorted(d["zastarilo"])]
+    zavdannia, povnyi = zavdannia_storinky(d["storinky"])
+    zbii_zavdan = "list_triggers" in d["zastarilo"] or bool(d["storinky"] and not povnyi)
+    if povnyi:
+        dlia_znimka = []
+        for z_ in zavdannia:
+            if not re.fullmatch(r"[\w-]+", z_["id"]):
+                pomylka(f"недопустимий id завдання: {z_['id']!r}")
+            ds = dict(z_.get("derived_state") or {})
+            prompt = ds.pop("prompt", None)
+            z_ = {**z_, "derived_state": ds}
+            if prompt:
+                z_["prompt_file"] = f"zavdannia_prompty/{z_['id']}.txt"
+                pysaty(st / z_["prompt_file"], prompt)
+            dlia_znimka.append(z_)
+        # порядок ключів — як у list_triggers: інакше рядок «сповіщення» в zavdannia/prompty/*.md змінився б у всіх завданнях
+        pysaty(st / "zavdannia.json", json.dumps(dlia_znimka, ensure_ascii=False, indent=1))
+    elif d["storinky"]:
+        zauvahy.append(f"list_triggers: прочитано не всі сторінки ({len(zavdannia)} завдань) — zavdannia.json не записано, дочитати за next_cursor")
+    print(f"З журналу {zhurnal.name}: документів — {len(d['dokumenty'])}, файлів пам'яті — {len(d['pamiat'])}, "
+          f"завдань — {len(zavdannia) if povnyi else 0}" + (f"; перелік документів — {len(d['proekt']['dokumenty'])}" if d["proekt"] else ""))
+    for x in zauvahy:
+        print("  увага: " + x)
+    if not a.plan:
+        return 1 if zauvahy else 0
+    plan = chytaty_json(a.plan)
+    if plan is None:
+        pomylka(f"немає {a.plan} (вивід plan --json)")
+    brakuie = [f"документ {x}" for x in plan.get("dokumenty", []) if not (st / "dokumenty" / bezpechnyi_shliakh(x)).exists()]
+    brakuie += [f"пам'ять {x}" for x in plan.get("pamiat", []) if not (st / "pamiat" / bezpechnyi_shliakh(x)).exists()]
+    brakuie += [f"промт {x}" for x in plan.get("zavdannia", []) if not (st / "zavdannia_prompty" / f"{x}.txt").exists()]
+    print(f"За планом бракує: {len(brakuie)}")
+    for x in brakuie:
+        print("  " + x)
+    return 1 if brakuie or zbii_zavdan else 0
 
 
 # ---------------------------------------------------------------- github
@@ -495,29 +827,48 @@ def zibraty_proekt(znimok, staging, dokumenty_teka, nedostupno):
     korystuvach = staging / "korystuvach.md"
     if korystuvach.exists():
         shutil.copyfile(korystuvach, teka / "korystuvach.md")
-    perelik = sorted(proekt.get("dokumenty", []))
+    daty = daty_dokumentiv(proekt)
+    perelik = sorted(daty)
     dok_teka = teka / "dokumenty"
-    novi = {}
+    nezminni = nezminni_dokumenty(znimok, daty)
+    stari_daty = chytaty_json(teka / "proekt.json", {}).get("dokumenty_onovleno", {})
+    prochytano = chytaty_json(staging / "dokumenty_onovleno.json", {})
+    novi, onovleno = {}, {}  # onovleno — дата саме того тексту, що ляже у знімок; невідома — не записується, і plan назве документ знову
     for nazva in perelik:
         rel = bezpechnyi_shliakh(nazva)
+        stara, zhyva = dok_teka / rel, daty[nazva]
         dzh = staging / "dokumenty" / rel
-        if not dzh.exists():
-            dzh = fail_dokumenta(dokumenty_teka, nazva, perelik) if dokumenty_teka else None
+        if dzh.exists():
+            data = prochytano.get(nazva) or zhyva
+            if chas(data) and chas(zhyva) and chas(data) < chas(zhyva):
+                nedostupno.append(f"документ {nazva}: змінено після читання — у знімку старіший текст")
+        else:
+            dzh, data = (fail_dokumenta(dokumenty_teka, nazva, perelik) if dokumenty_teka else None), zhyva
+            if dzh is None or not svizhyi(dzh, zhyva):
+                if nazva in nezminni:
+                    dzh = stara
+                elif dzh is not None:
+                    nedostupno.append(f"документ {nazva}: змінено після того, як складено {dokumenty_teka}, — у знімку старіший текст")
+                    data = None
         if dzh is None:
-            stara = dok_teka / rel
             if stara.exists():
                 novi[rel] = stara.read_bytes()
+                data = stari_daty.get(nazva)
                 nedostupno.append(f"документ {nazva}: тексту немає в проміжній теці — лишено копію з попереднього знімка")
             else:
                 nedostupno.append(f"документ {nazva}: тексту немає ні в проміжній теці, ні в попередньому знімку")
-            continue
-        novi[rel] = dzh.read_bytes()
+                continue
+        else:
+            novi[rel] = dzh.read_bytes()
+        if data:
+            onovleno[nazva] = data
     if dok_teka.exists():
         shutil.rmtree(dok_teka)
     for rel, vmist in novi.items():
         (dok_teka / rel).parent.mkdir(parents=True, exist_ok=True)
         (dok_teka / rel).write_bytes(vmist)
-    pysaty_json(teka / "proekt.json", {"nazva": proekt.get("nazva"), "dokumenty": perelik})
+    pysaty_json(teka / "proekt.json", {"nazva": proekt.get("nazva"), "dokumenty": perelik,
+                                       **({"dokumenty_onovleno": onovleno} if any(daty.values()) else {})})
 
 
 def zibraty_pamiat(znimok, staging, nedostupno):
@@ -948,15 +1299,17 @@ def cmd_perevirka(a):
             proekt = chytaty_json(staging / "proekt.json")
             if proekt:
                 buly = set(chytaty_json(znimok / "proekt" / "proekt.json", {}).get("dokumenty", []))
-                zhyvi = set(proekt.get("dokumenty", []))
+                zhyvi = set(daty_dokumentiv(proekt))
                 vtraty += [f"документ проєкту зник: {d}" for d in sorted(buly - zhyvi)]
                 info += [f"новий документ проєкту: {d}" for d in sorted(zhyvi - buly)]
                 stara_instr = (znimok / "proekt" / "instruktsiia.md")
                 if stara_instr.exists() and stara_instr.read_text(encoding="utf-8").strip() != instruktsiia(staging, proekt).strip():
                     zminy_.append("інструкція проєкту відрізняється від знімка")
-                if a.dokumenty:
+                if a.dokumenty or (staging / "dokumenty").exists():
                     for d in sorted(zhyvi & buly):
-                        zhyvyi = fail_dokumenta(a.dokumenty, d, zhyvi)
+                        zhyvyi = staging / "dokumenty" / bezpechnyi_shliakh(d)
+                        if not zhyvyi.exists():
+                            zhyvyi = fail_dokumenta(a.dokumenty, d, zhyvi) if a.dokumenty else None
                         staryi = znimok / "proekt" / "dokumenty" / bezpechnyi_shliakh(d)
                         if zhyvyi and staryi.exists():
                             rizn = len(zhyvyi.read_bytes()) - len(staryi.read_bytes())
@@ -1161,7 +1514,13 @@ def main(argv=None):
     x.add_argument("--znimok", required=True)
     x.add_argument("--pamiat-perelik")
     x.add_argument("--zavdannia-perelik")
+    x.add_argument("--proekt", help="staging/proekt.json з датами docs із project_info — які документи змінилися після знімка")
+    x.add_argument("--dokumenty", help="тека з документами проєкту (/mnt/project): документ, свіжий у ній, читати не треба")
     x.add_argument("--json", action="store_true")
+    x = sp.add_parser("z-zhurnalu")
+    x.add_argument("--staging", required=True)
+    x.add_argument("--zhurnal", help="файл журналу .jsonl (типово — журнал цієї сесії за CLAUDE_CODE_SESSION_ID)")
+    x.add_argument("--plan", help="файл з виводом plan --json: назвати, чого з плану ще бракує")
     x = sp.add_parser("rozibraty")
     x.add_argument("dump", nargs="+", help="файли з блоками «=== <шлях або id> ===»")
     x.add_argument("--kudy", required=True, help="тека: staging/pamiat або staging/zavdannia_prompty")
@@ -1216,7 +1575,7 @@ def main(argv=None):
     if a.cmd == "opys":
         print(OPYS)
         return 0
-    return {"rozibraty": cmd_rozibraty, "plan": cmd_plan, "github": cmd_github, "zibraty": cmd_zibraty, "bundli": cmd_bundli, "vydannia": cmd_vydannia,
+    return {"rozibraty": cmd_rozibraty, "plan": cmd_plan, "z-zhurnalu": cmd_z_zhurnalu, "github": cmd_github, "zibraty": cmd_zibraty, "bundli": cmd_bundli, "vydannia": cmd_vydannia,
             "zip": cmd_zip, "perevirka": cmd_perevirka, "porivniaty": cmd_porivniaty, "skil": cmd_skil,
             "zavdannia": cmd_zavdannia}[a.cmd](a)
 
