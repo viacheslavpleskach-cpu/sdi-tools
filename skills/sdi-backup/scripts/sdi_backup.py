@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Резервна копія проєкту «СДІ»: знімок конфігурації, маніфест GitHub, git bundle, перевірка втрат.
 
-Автор: В'ячеслав Плескач. Версія 1.4.0 (27.12.2026; реєстр пропозицій, № 469, 519): `plan --proekt` — які документи проєкту змінилися
+Автор: В'ячеслав Плескач. Версія 1.5.0 (27.12.2026; реєстр пропозицій, № 521, 522): змінений, але не прочитаний файл пам'яті —
+рядок «неповно», а у знімку лишаються і старий текст, і його стара дата, тож наступний `plan` знову його називає (раніше дата
+ставала новою, і пропуск не було видно). `z-zhurnalu` бере з журналу також інструкцію проєкту (project_info) і перелік пам'яті (memory_list).
+Версія 1.4.0 (27.12.2026; реєстр пропозицій, № 469, 519): `plan --proekt` — які документи проєкту змінилися
 після знімка, за updated_at з project_info (дати зберігаються в proekt/proekt.json); незмінений документ, якого немає в сесії,
 береться з попереднього знімка без рядка «неповно». Нова команда `z-zhurnalu` — тексти project_read, memory_read і list_triggers
 дослівно з журналу сесії, без переписування.
@@ -27,7 +30,7 @@ README_ВІДНОВЛЕННЯ.md, MANIFEST.json, SHA256SUMS.txt і ZMINY.md (щ�
 Команди (запуск: python3 -I sdi_backup.py <команда> …, з іншої теки):
   opys                      формат проміжної теки
   plan                      які файли пам'яті, промти завдань і документи проєкту треба вивантажити (решта — з попереднього знімка)
-  z-zhurnalu --staging DIR  вивід project_read, memory_read, list_triggers (і дати документів з project_info) з журналу сесії → проміжна тека
+  z-zhurnalu --staging DIR  вивід project_read, memory_read, list_triggers, memory_list, project_info з журналу сесії → проміжна тека
   rozibraty DUMP… --kudy D  дамп «=== шлях ===» (кілька файлів пам'яті чи промтів одним Write) → окремі файли
   github  --out DIR         маніфест репозиторіїв через gh api (видимість, HEAD, workflow і їх стан, назви
                             секретів і змінних, Pages, rulesets, релізи з активами); копії .github/workflows;
@@ -58,7 +61,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSIIA = "1.4.0"
+VERSIIA = "1.5.0"
 KYIV = datetime.timezone(datetime.timedelta(hours=2))  # для дат у звітах достатньо (зима; влітку +3 — лише підпис)
 SKRYPT_TEKA = pathlib.Path(__file__).resolve().parent
 SHABLON = SKRYPT_TEKA.parent / "shablon_vidnovlennia.md"
@@ -220,6 +223,11 @@ def dokumenty_do_chytannia(znimok, daty, teka):
     return rez, nezminni
 
 
+def pamiat_ta_sama(stara, p):
+    """Чи запис переліку пам'яті зі знімка — про ту саму версію файлу, що й у memory_list."""
+    return bool(stara) and stara.get("updated") == p.get("updated") and stara.get("size") == p.get("size")
+
+
 def cmd_plan(a):
     znimok = pathlib.Path(a.znimok)
     poperedni_pam = {p["path"]: p for p in chytaty_json(znimok / "pamiat" / "_perelik.json", [])}
@@ -228,7 +236,7 @@ def cmd_plan(a):
         for p in chytaty_json(a.pamiat_perelik, []):
             stara = poperedni_pam.get(p["path"])
             fail = znimok / "pamiat" / bezpechnyi_shliakh(p["path"])
-            if not stara or stara.get("updated") != p.get("updated") or stara.get("size") != p.get("size") or not fail.exists():
+            if not pamiat_ta_sama(stara, p) or not fail.exists():
                 potribno_pam.append(p["path"])
     poperedni_zav = {z["id"]: z for z in chytaty_json(znimok / "zavdannia" / "zavdannia.json", [])}
     if a.zavdannia_perelik:
@@ -425,9 +433,33 @@ def zavdannia_storinky(storinky):
     return list(zavdannia.values()), False
 
 
+RIADOK_PAMIATI = re.compile(r"^(/\S.*?)  \((\d+) bytes, updated (\S+)\)$")
+
+
+def perelik_pamiati(storinky):
+    """Сторінки memory_list {cursor запиту: вивід} → (записи, чи перелік повний). Наступна сторінка — cursor з останнім шляхом
+    попередньої. Нерозпізнаний рядок останньої сторінки може означати, що далі є ще, — такий перелік повним не вважається."""
+    zapysy, cursor, buly = {}, None, set()
+    while cursor in storinky and cursor not in buly:
+        buly.add(cursor)
+        inshi, ostannii = 0, None
+        for riadok in storinky[cursor].splitlines():
+            m = RIADOK_PAMIATI.match(riadok.rstrip())
+            if m:
+                ostannii = m.group(1)
+                zapysy[ostannii] = {"path": ostannii, "size": int(m.group(2)), "updated": m.group(3)}
+            elif riadok.strip():
+                inshi += 1
+        if ostannii in storinky:
+            cursor = ostannii
+            continue
+        return list(zapysy.values()), bool(zapysy) and not inshi
+    return list(zapysy.values()), False
+
+
 def zibraty_z_zhurnalu(zhurnal):
     """Останній чинний вивід кожного запису. Записане чи змінене після читання — у `zastarilo`: його треба прочитати ще раз."""
-    d = {"dokumenty": {}, "pamiat": {}, "storinky": {}, "proekt": None, "pomylky": {}, "zastarilo": set()}
+    d = {"dokumenty": {}, "pamiat": {}, "storinky": {}, "proekt": None, "instruktsiia": None, "perelik": {}, "pomylky": {}, "zastarilo": set()}
 
     def pryiniaty(vyd, kliuch, znachennia):
         if isinstance(znachennia, ValueError):
@@ -467,6 +499,8 @@ def zibraty_z_zhurnalu(zhurnal):
                 o = json_vyvodu(tekst)
             except ValueError:
                 continue
+            if isinstance(o.get("instructions"), str) and o["instructions"].strip():
+                d["instruktsiia"] = o["instructions"]
             if isinstance(o.get("docs"), list):
                 d["proekt"] = {"nazva": o.get("name"), "dokumenty": [
                     {"path": x["path"], "updated_at": x.get("updated_at") or x.get("created_at")} for x in o["docs"]]}
@@ -477,6 +511,18 @@ def zibraty_z_zhurnalu(zhurnal):
                 pryiniaty("pamiat", s, vmist)
         elif instrument in ZMINY_PAMIATI:
             zabuty("pamiat", vkhid.get("path"))
+            if d["perelik"]:
+                d["perelik"] = {}
+                d["zastarilo"].add("memory_list")
+        elif instrument == "memory_list" and not vkhid.get("path_prefix") and not vkhid.get("include_preview"):
+            if isinstance(tekst, ValueError):
+                d["pomylky"]["memory_list"] = str(tekst)
+                continue
+            if not vkhid.get("cursor"):
+                d["perelik"] = {}
+            d["perelik"][vkhid.get("cursor") or None] = tekst
+            d["pomylky"].pop("memory_list", None)
+            d["zastarilo"].discard("memory_list")
         elif instrument == "list_triggers" and not any(vkhid.get(k) is not None for k in FILTRY_ZAVDAN):
             try:
                 if isinstance(tekst, ValueError):
@@ -504,6 +550,11 @@ def cmd_z_zhurnalu(a):
     d = zibraty_z_zhurnalu(zhurnal)
     if d["proekt"]:
         pysaty_json(st / "proekt.json", {**(chytaty_json(st / "proekt.json", {}) or {}), **d["proekt"]})
+    if d["instruktsiia"]:
+        pysaty(st / "instruktsiia.md", d["instruktsiia"])
+    perelik, perelik_povnyi = perelik_pamiati(d["perelik"])
+    if perelik_povnyi:
+        pysaty_json(st / "pamiat_perelik.json", perelik)
     onovleno = chytaty_json(st / "dokumenty_onovleno.json", {})
     for nazva, (tekst, data) in d["dokumenty"].items():
         f = st / "dokumenty" / bezpechnyi_shliakh(nazva)
@@ -525,7 +576,10 @@ def cmd_z_zhurnalu(a):
     zauvahy = [f"{k}: {v}" for k, v in sorted(d["pomylky"].items())]
     zauvahy += [f"{k}: змінено після читання в цій сесії — прочитати ще раз" for k in sorted(d["zastarilo"])]
     zavdannia, povnyi = zavdannia_storinky(d["storinky"])
-    zbii_zavdan = "list_triggers" in d["zastarilo"] or bool(d["storinky"] and not povnyi)
+    zbii_perelikiv = bool({"list_triggers", "memory_list"} & (d["zastarilo"] | set(d["pomylky"]))
+                          or d["storinky"] and not povnyi or d["perelik"] and not perelik_povnyi)
+    if d["perelik"] and not perelik_povnyi:
+        zauvahy.append(f"memory_list: перелік неповний або незнайомого вигляду ({len(perelik)} файлів) — pamiat_perelik.json не записано")
     if povnyi:
         dlia_znimka = []
         for z_ in zavdannia:
@@ -543,7 +597,8 @@ def cmd_z_zhurnalu(a):
     elif d["storinky"]:
         zauvahy.append(f"list_triggers: прочитано не всі сторінки ({len(zavdannia)} завдань) — zavdannia.json не записано, дочитати за next_cursor")
     print(f"З журналу {zhurnal.name}: документів — {len(d['dokumenty'])}, файлів пам'яті — {len(d['pamiat'])}, "
-          f"завдань — {len(zavdannia) if povnyi else 0}" + (f"; перелік документів — {len(d['proekt']['dokumenty'])}" if d["proekt"] else ""))
+          f"завдань — {len(zavdannia) if povnyi else 0}" + (f"; перелік документів — {len(d['proekt']['dokumenty'])}" if d["proekt"] else "")
+          + (f"; перелік пам'яті — {len(perelik)}" if perelik_povnyi else "") + ("; інструкція" if d["instruktsiia"] else ""))
     for x in zauvahy:
         print("  увага: " + x)
     if not a.plan:
@@ -557,7 +612,7 @@ def cmd_z_zhurnalu(a):
     print(f"За планом бракує: {len(brakuie)}")
     for x in brakuie:
         print("  " + x)
-    return 1 if brakuie or zbii_zavdan else 0
+    return 1 if brakuie or zbii_perelikiv else 0
 
 
 # ---------------------------------------------------------------- github
@@ -877,7 +932,8 @@ def zibraty_pamiat(znimok, staging, nedostupno):
     if perelik is None:
         nedostupno.append("pamiat_perelik.json немає — пам'ять узято з попереднього знімка без змін")
         return
-    zbereg = {}
+    stari = {p["path"]: p for p in chytaty_json(teka / "_perelik.json", [])}
+    zbereg, zapysy = {}, []
     for p in perelik:
         rel = bezpechnyi_shliakh(p["path"])
         novyi = staging / "pamiat" / rel
@@ -886,14 +942,18 @@ def zibraty_pamiat(znimok, staging, nedostupno):
             zbereg[rel] = novyi.read_bytes()
         elif staryi.exists():
             zbereg[rel] = staryi.read_bytes()
+            if not pamiat_ta_sama(stari.get(p["path"]), p):
+                nedostupno.append(f"пам'ять {p['path']}: змінена, а нового тексту немає — лишено копію з попереднього знімка")
+                p = stari.get(p["path"]) or {"path": p["path"]}  # дата саме того тексту, що у знімку
         else:
             nedostupno.append(f"пам'ять {p['path']}: вмісту немає ні в проміжній теці, ні в попередньому знімку")
+        zapysy.append(p)
     if teka.exists():
         shutil.rmtree(teka)
     for rel, vmist in zbereg.items():
         (teka / rel).parent.mkdir(parents=True, exist_ok=True)
         (teka / rel).write_bytes(vmist)
-    pysaty_json(teka / "_perelik.json", sorted(perelik, key=lambda p: p["path"]))
+    pysaty_json(teka / "_perelik.json", sorted(zapysy, key=lambda p: p["path"]))
 
 
 def zibraty_skily(znimok, staging, skily_baza, plahiny_baza, nedostupno):

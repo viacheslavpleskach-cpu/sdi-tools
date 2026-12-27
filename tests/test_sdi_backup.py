@@ -167,6 +167,21 @@ class TestZnimok(Seredovyshche):
         self.assertIn("pamiat/projects/u1/areas/a.md", zminy)
         self.assertIn("Зникло: 0", zminy)
 
+    def test_neprochytana_pamiat_lyshaietsia_v_plani(self):
+        """1.5.0 (№ 521): змінений файл пам'яті не прочитано — рядок «неповно», стара дата, і plan знову його називає."""
+        self.zibraty()
+        perelik = json.loads((self.st / "pamiat_perelik.json").read_text())
+        perelik[0]["updated"] = "2026-12-27"
+        zapysaty(self.st / "pamiat_perelik.json", json.dumps(perelik))
+        for p in ("profile.md", "projects/u1/areas/a.md"):
+            (self.st / "pamiat" / p).unlink()
+        _, vyvid = self.zibraty()
+        self.assertEqual([r.strip() for r in vyvid.splitlines() if "пам'ять" in r],
+                         ["неповно: пам'ять /profile.md: змінена, а нового тексту немає — лишено копію з попереднього знімка"])
+        self.assertEqual(json.loads((self.znimok / "pamiat" / "_perelik.json").read_text())[0]["updated"], "2026-12-11")
+        _, vyvid = tykho(None, "plan", "--znimok", str(self.znimok), "--pamiat-perelik", str(self.st / "pamiat_perelik.json"), "--json")
+        self.assertEqual(json.loads(vyvid)["pamiat"], ["/profile.md"])
+
     def test_perevirka_vtraty(self):
         self.zibraty()
         # живий стан: зникло завдання з розкладом, документ і скіл
@@ -489,6 +504,27 @@ class TestZhurnal(unittest.TestCase):
         kod, vyvid = self.run_()
         self.assertEqual(kod, 1)
         self.assertIn("list_triggers: змінено після читання", vyvid)
+
+    def test_instruktsiia_i_perelik_pamiati(self):
+        """1.5.0 (№ 522): вивід memory_list — як у сесії 27.12.2026."""
+        r = "{}  ({} bytes, updated 2026-12-1{}T09:11:47.184815+00:00)"
+        self.vyklyk("Projects", {"method": "project_info"}, json.dumps({"name": "СДІ", "instructions": "1. «Правило».\n| a |\n", "docs": []}, ensure_ascii=False))
+        self.vyklyk("mcp__memory__memory_list", {"path_prefix": "/areas"}, r.format("/areas/x.md", 1, 1))
+        self.vyklyk("mcp__memory__memory_list", {}, r.format("/a.md", 10, 1) + "\n" + r.format("/b.md", 20, 2) + "\n(more results: cursor)")
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 1)
+        self.assertIn("memory_list: перелік неповний", vyvid)
+        self.assertFalse((self.st / "pamiat_perelik.json").exists())
+        self.assertEqual((self.st / "instruktsiia.md").read_text(encoding="utf-8"), "1. «Правило».\n| a |\n")
+        self.vyklyk("mcp__memory__memory_list", {"cursor": "/b.md"}, r.format("/c.md", 30, 3))
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 0, vyvid)
+        self.assertEqual(json.loads((self.st / "pamiat_perelik.json").read_text()), [
+            {"path": f"/{n}.md", "size": s, "updated": f"2026-12-1{i}T09:11:47.184815+00:00"} for n, s, i in (("a", 10, 1), ("b", 20, 2), ("c", 30, 3))])
+        self.vyklyk("mcp__memory__memory_append", {"path": "/a.md"}, "ok")
+        kod, vyvid = self.run_()
+        self.assertEqual(kod, 1)
+        self.assertIn("memory_list: змінено після читання", vyvid)
 
     def test_vynesenyi_u_fail(self):
         teka = self.zh.with_suffix("") / "tool-results"
