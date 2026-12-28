@@ -42,6 +42,7 @@ on:
       - 'podil_reiestru.py'
       - 'porivniannia_pravyl.py'
       - 'posylannia_espl.py'
+      - 'posylannia_zsuv.py'
       - 'potochni_dani.py'
       - 'povernennia_stroky.py'
       - 'praktyka_obshuk.py'
