@@ -253,6 +253,41 @@ class TestArkhivSpysku(unittest.TestCase):
         self.assertIn("ДСА 502", md)
         self.assertNotIn("NAS повідомляє", md)
 
+    # справжній рядок nepovni_dni.csv за 26.12.2026: у 1.5.0 обривався на «Івано-Фран»
+    LUTSK, TERNOPIL, FRANKIVSK = ("Луцький міськрайонний суд Волинської області",
+                                  "Тернопільський міськрайонний суд Тернопільської області",
+                                  "Івано-Франківський міський суд Івано-Франківської області")
+    TYKHI = f"імовірно неповне вивантаження: у 85 з 386 активних судів змін майже немає ({LUTSK}; {TERNOPIL}; {FRANKIVSK}…)"
+
+    def test_perelik_sudiv_po_mezhi_nazvy(self):
+        [p] = self.perevir(0, [(2, "imovirno_nepovnyi", self.TYKHI)])["problemy"]
+        self.assertLessEqual(len(p), 200)
+        self.assertTrue(p.endswith(f"({self.LUTSK}; {self.TERNOPIL}… і ще 83)"), p)
+
+    def test_tekst_pislia_pereliku_ne_hubytsia(self):
+        p = datagov._skorotyty_sudy(f"2026-12-26: {self.TYKHI}; визначено 27.12.2026")
+        self.assertLessEqual(len(p), 200)
+        self.assertTrue(p.endswith(f"({self.LUTSK}… і ще 84); визначено 27.12.2026"), p)
+
+    def test_vypaly_sudy(self):
+        t = f"2026-12-26: із файла повністю випали 7 судів: {self.LUTSK}, {self.TERNOPIL}, {self.FRANKIVSK}… (сайт ДСА)"
+        self.assertTrue(datagov._skorotyty_sudy(t).endswith(f": {self.LUTSK}, {self.TERNOPIL}… і ще 5 (сайт ДСА)"))
+
+    def test_korotkyi_tekst_i_tekst_bez_pereliku(self):
+        korotkyi = "2026-12-26: у 3 з 9 активних судів змін майже немає (А; Б; В…)"
+        self.assertEqual(datagov._skorotyty_sudy(korotkyi), korotkyi)
+        self.assertEqual(datagov._skorotyty_sudy("х" * 250), "х" * 200)
+        self.assertEqual(datagov._skorotyty_sudy(f"у 3 з 9 активних судів ({'А' * 250}…)")[:24], "у 3 з 9 активних судів (")
+
+    def test_zvit_ne_rozryvaie_zapysiv(self):
+        z = self.perevir(0, [(2, "imovirno_nepovnyi", self.TYKHI), (3, "imovirno_nepovnyi", self.TYKHI),
+                             (4, "propushcheno", "сайт ДСА відповідав 502")])
+        z.update(zmina="оновлено")
+        md = datagov.zvit_md({"perevireno": "2026-12-28T09:42:00+00:00", "versiia": datagov.VERSIIA, "poperednii": None,
+                              "nove": [], "onovleno": [], "org": [], "dzherela": [z]}, 7)
+        self.assertIn(z["problemy"][0] + "… і ще 2", md)
+        self.assertEqual(datagov._tsili_zapysy(["а", "б"]), "а; б")
+
 
 if __name__ == "__main__":
     unittest.main()

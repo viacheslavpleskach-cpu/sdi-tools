@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""datagov.py 1.5.0 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
+"""datagov.py 1.5.1 — стан джерел даних проєкту «СДІ»: data.gov.ua (CKAN API), паспорти сайту ДСА, репозиторії й індекси на GitHub.
 
-Автор: В'ячеслав Плескач. 1.5.0 (23.12.2026; реєстр пропозицій, № 360): свіжість архіву spisok-sprav-arkhiv — за останнім
+Автор: В'ячеслав Плескач. 1.5.1 (28.12.2026): довгий перелік судів у полі problemy обрізається по межі назви суду, з
+«… і ще N», а не посеред слова; у звіті problemy — цілими записами. 1.5.0 (23.12.2026; реєстр пропозицій, № 360): свіжість архіву spisok-sprav-arkhiv — за останнім
 записаним днем data/log.csv, а не за останнім комітом (21.12.2026 коміт зі зміною скрипта приховав, що дані — за 18.12);
 пропущені й імовірно неповні дні архіву за останній тиждень — поле problemy. 1.4.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, № 24): у результаті stan — блок kontrol
 (помилки, немає доступу, застаріло, невідома дата даних, відставання порталу, проблеми NAS; povnyi — чи контроль
@@ -58,7 +59,7 @@ try:
 except Exception:  # pragma: no cover
     KYIV = timezone(timedelta(hours=2))
 
-VERSIIA = "1.5.0"
+VERSIIA = "1.5.1"
 UA = f"sdi-tools datagov.py/{VERSIIA} (+https://github.com/viacheslavpleskach-cpu/sdi-tools)"
 API = "https://data.gov.ua/api/3/action/"
 DSA_PASPORT = "https://dsa.court.gov.ua/open_data_json.php?json={}"
@@ -373,6 +374,35 @@ def _zibrano(meta):
     return (max(chasy) if chasy else None, min(chasy) if chasy else None, den)
 
 
+# переліки судів у причинах nepovni_dni.csv (update.py архіву): «у 85 з 386 активних судів … (А; Б; В…)»,
+# «випали 7 судів: А, Б, В…»
+PERELIK_SUDIV = re.compile(r"(?:у (\d+) з \d+ [^(…]*\(|випали (\d+) судів: )([^…]+)…")
+
+
+def _skorotyty_sudy(t, mezha=200):
+    """Текст, довший за mezha: у переліку судів — лише цілі назви, що вміщаються, і «… і ще N» (N — скільки судів не
+    названо, від загальної кількості в тексті). Без переліку або коли не вміщається й одна назва — обрізання по mezha."""
+    if len(t) <= mezha:
+        return t
+    m = PERELIK_SUDIV.search(t)
+    if m:
+        rozd = "; " if m.group(1) else ", "
+        usoho, nazvy = int(m.group(1) or m.group(2)), m.group(3).split(rozd)
+        for n in range(len(nazvy), 0, -1):
+            novyi = t[:m.start(3)] + rozd.join(nazvy[:n]) + (f"… і ще {usoho - n}" if usoho > n else "") + t[m.end():]
+            if len(novyi) <= mezha:
+                return novyi
+    return t[:mezha]
+
+
+def _tsili_zapysy(zapysy, mezha=300):
+    """Записи через «; », доки вміщаються в mezha (перший — завжди); решта — «… і ще N»."""
+    n = len(zapysy)
+    while n > 1 and len("; ".join(zapysy[:n])) > mezha:
+        n -= 1
+    return "; ".join(zapysy[:n]) + (f"… і ще {len(zapysy) - n}" if n < len(zapysy) else "")
+
+
 def perevir_github(kliuch, nazva, repo, chastota, shcho, tymchasova):
     z = {"kliuch": kliuch, "nazva": nazva, "dzherelo": "GitHub", "id": repo, "chastota": chastota}
     try:
@@ -430,7 +460,7 @@ def perevir_github(kliuch, nazva, repo, chastota, shcho, tymchasova):
             except RuntimeError:                     # клон, старіший за 23.12.2026, — файла ще немає
                 nepovni = []
             mezha = (datetime.now(KYIV) - timedelta(days=7)).strftime("%Y-%m-%d")
-            problemy = [f"{r['den']}: {r['prychyna']}"[:200] for r in nepovni
+            problemy = [_skorotyty_sudy(f"{r['den']}: {r['prychyna']}") for r in nepovni
                         if r["den"] >= mezha and r["vyd"] in ("propushcheno", "imovirno_nepovnyi")]
             if problemy:
                 z["problemy"] = problemy[:10]
@@ -655,7 +685,7 @@ def zvit_md(r, dniv):
         if z.get("poperedzhennia"):
             uvaha.append(z["poperedzhennia"])
         if z.get("problemy"):
-            uvaha.append(("NAS повідомляє: " if z["kliuch"] == "nas-zvit" else "дні без змін чи неповні: ") + "; ".join(z["problemy"])[:300])
+            uvaha.append(("NAS повідомляє: " if z["kliuch"] == "nas-zvit" else "дні без змін чи неповні: ") + _tsili_zapysy(z["problemy"]))
         if z.get("vidstavannia_god") is not None and z["vidstavannia_god"] > 12:
             uvaha.append(f"портал відстає від ДСА на {z['vidstavannia_god']} год")
         shcho = z.get("resurs") or ""
