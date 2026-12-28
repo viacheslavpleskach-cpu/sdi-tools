@@ -38,6 +38,7 @@ on:
       - 'ocr_spilne.py'
       - 'okhoplennia_kalendaria.py'
       - 'opysy_sprav.py'
+      - 'oskarzhennia_sprav.py'
       - 'perevirka_posylan.py'
       - 'podil_reiestru.py'
       - 'porivniannia_pravyl.py'
