@@ -11,7 +11,7 @@
       1) однолітерне слово (а, в, з, і, й, о, у) у кінці рядка;
       2) ініціали перенесено окремо від прізвища («Петров / І.І.»);
       3) дата словами розірвана як «23 / жовтня 2026 року» або «23 жовтня 2026 / року»;
-      4) «№» у кінці рядка окремо від номера.
+      4) «№» або «№№» у кінці рядка окремо від номера.
 Документ рендериться (LibreOffice → PDF) з прийнятими правками; у кожному знайденому місці
 замінюється ОДИН пробіл (а не всі схожі фрагменти), документ рендериться знову — до --max-iter разів.
 Наявні нерозривні пробіли не змінюються; правки вносяться без рецензування (розд. 12).
@@ -25,6 +25,8 @@
 що веде `pravky_tools.py build`): абзац, вид (`nbsp`, `podviinyi_probil`), було / стало, контекст, правило. Журнал — з
 `--zhurnal ФАЙЛ` або `zhurnal_bez_reviziy.json` у поточній теці, якщо він там уже є; `--bez-zhurnalu` — не писати.
 Тоді `pravky_tools.py check` звіряє ці нерозривні пробіли з журналом поабзацно, а не приймає їх гуртом (`--linebreak`).
+28.12.2026 (плагін 1.141.1; реєстр пропозицій, № 561): «№№» у кінці рядка — теж розрив. LibreOffice може розірвати й саме «№№»
+між двома знаками, тому в копії для рендеру (не в документі) між ними ставиться з'єднувач слів U+2060.
 """
 import argparse, copy, io, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 from lxml import etree as ET   # lxml зберігає оголошення просторів імен (mc:Ignorable)
@@ -94,13 +96,14 @@ def accepted_copy(src, dst):
                 s = re.sub(r'<w:del\b[^>]*>.*?</w:del>', '', s, flags=re.S)
                 s = re.sub(r'<w:moveFrom\b[^>]*>.*?</w:moveFrom>', '', s, flags=re.S)
                 s = re.sub(r'</?w:(?:ins|moveTo)\b[^>]*>', '', s)
+                s = s.replace('№№', '№\u2060№')      # лише в копії для рендеру
                 data = s.encode('utf-8')
             zout.writestr(it, data)
 
 def _seg_lines(area):
     out = []
     for ln in area.extract_text_lines(layout=False, strip=True):
-        t = ln['text'].strip()
+        t = ln['text'].replace('\u2060', '').strip()
         if t and not re.fullmatch(r'\d{1,3}', t):   # номери сторінок
             out.append(t)
     return out
@@ -211,8 +214,8 @@ def bad_breaks(lines):
             why = '3а: дата словами — число окремо від місяця'
         elif re.fullmatch(r'\d{4}', last) and re.match(r'року\b', first) and len(wa) >= 2 and re.fullmatch(MON, wa[-2]):
             why = '3б: дата словами — «року» окремо від року'
-        elif last == '№':
-            why = '4: «№» у кінці рядка'
+        elif last in ('№', '№№'):
+            why = f'4: «{last}» у кінці рядка'
         if why:
             tail = ' '.join(wa[-3:])
             head = ' '.join(wb[:2])

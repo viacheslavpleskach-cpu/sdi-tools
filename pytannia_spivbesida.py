@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Перелік запитань до судді для співбесіди (DOCX) — скіл «pytannia-suddi-spivbesida».
 
-Автор: В'ячеслав Плескач. Версія 1.1 (24.12.2026; повний аудит 23.12.2026, № 24): умовні уточнення ловляться й у формах «Якщо Ви
+Автор: В'ячеслав Плескач. Версія 1.2 (28.12.2026; реєстр пропозицій, № 561): підпис не лишається сам на останній сторінці —
+останнє запитання переноситься разом із ним. Версія 1.1 (24.12.2026; повний аудит 23.12.2026, № 24): умовні уточнення ловляться й у формах «Якщо Ви
 відповісте…», «Якщо скажете…», «У разі відповіді «ні»…», «Якщо відповідь ствердна…». Версія 1.0 (22.12.2026; реєстр пропозицій, № 299):
 раніше документ щоразу складався заново.
 
@@ -24,7 +25,7 @@ import datetime
 import re
 import sys
 
-VERSIIA = '1.1'
+VERSIIA = '1.2'
 AVTOR = "В'ячеслав Плескач"
 POSADA = ('Дисциплінарний інспектор', 'Вищої ради правосуддя')
 PIDPYS = 'В’ячеслав ПЛЕСКАЧ'
@@ -152,7 +153,7 @@ def zibraty(el, vykhid):
     abz('ЗАПИТАННЯ', AL.CENTER, True)
     abz('до ' + next(t for _, v, t in el if v == 'T'), AL.CENTER, True)
     abz()
-    k = 0
+    k, ostannie = 0, None
     for _, v, t in el:
         if v == 'B':
             p = abz(t, AL.CENTER, True)
@@ -160,10 +161,13 @@ def zibraty(el, vykhid):
             p.paragraph_format.keep_with_next = True
         elif v == 'Q':
             k += 1
-            pr = abz(t)._p.get_or_add_pPr().get_or_add_numPr()
+            ostannie = abz(t)
+            pr = ostannie._p.get_or_add_pPr().get_or_add_numPr()
             pr.get_or_add_ilvl().val, pr.get_or_add_numId().val = 0, nid
-    abz()
-    abz()
+    # підпис — на одній сторінці з останнім запитанням (№ 561)
+    for p in (ostannie, abz(), abz()):
+        p.paragraph_format.keep_with_next = True
+    ostannie.paragraph_format.keep_together = True
     for i, r in enumerate(POSADA):
         p = abz('', AL.LEFT)
         p.paragraph_format.keep_with_next = True

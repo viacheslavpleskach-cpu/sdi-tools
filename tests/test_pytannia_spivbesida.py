@@ -96,6 +96,15 @@ class TestDocx(unittest.TestCase):
         self.assertEqual(len(num), 3)
         self.assertEqual(len({n for _, n in num}), 1)                         # один перелік через усі блоки
 
+    def test_pidpys_razom_z_ostannim_zapytanniam(self):
+        # № 561: від останнього запитання до рядка перед датою — «не відривати від наступного»
+        _, _, d = self.zibraty(DOBRE)
+        teksty = [p.text for p in d.paragraphs]
+        i, k = teksty.index("Скільки тривало засідання?"), teksty.index("22 грудня 2026 року")
+        self.assertTrue(all(p.paragraph_format.keep_with_next for p in d.paragraphs[i:k]))
+        self.assertTrue(d.paragraphs[i].paragraph_format.keep_together)
+        self.assertFalse(d.paragraphs[i - 1].paragraph_format.keep_with_next)  # решта запитань переноситься вільно
+
     def test_pomylka_bez_faila(self):
         kod, vyvid, d = self.zibraty(DOBRE + "Q|Якщо відповість, чому?")
         self.assertEqual((kod, d), (1, None))

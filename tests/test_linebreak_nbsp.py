@@ -42,6 +42,26 @@ class BadBreaks(unittest.TestCase):
         br = lb.bad_breaks(lines)
         self.assertEqual([b[0][:2] for b in br], ['3а'])
 
+    def test_podviinyi_nomer(self):
+        # № 561: «№№» у кінці рядка окремо від номерів — такий самий розрив, як «№»
+        for znak in ('№', '№№'):
+            br = lb.bad_breaks([f'орган опіки не залучали у справах {znak}', '303/5680/24, 303/5131/24 та 303/4192/24'])
+            self.assertEqual([b[0] for b in br], [f'4: «{znak}» у кінці рядка'])
+        self.assertEqual(lb.bad_breaks(['у справах №№ 303/5680/24,', '303/5131/24 та 303/4192/24']), [])
+
+    def test_ziednuvach_lyshe_v_renderi(self):
+        import tempfile
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = os.path.join(d, 'a.docx'), os.path.join(d, 'b.docx')
+            with zipfile.ZipFile(src, 'w') as z:
+                z.writestr('word/document.xml', '<w:t>у справах №№ 1/24, 2/24 та 3/24, № 4/24</w:t>')
+            lb.accepted_copy(src, dst)
+            with zipfile.ZipFile(src) as z, zipfile.ZipFile(dst) as r:
+                self.assertNotIn('\u2060', z.read('word/document.xml').decode())
+                self.assertEqual(r.read('word/document.xml').decode(),
+                                 '<w:t>у справах №\u2060№ 1/24, 2/24 та 3/24, № 4/24</w:t>')
+
     def test_kliuch_ne_peretynaie_mezhu(self):
         # «засідання відкрите і» + «Ваші слова» у двох різних клітинках не утворюють входження ключа
         lines = ['засідання відкрите і', None, 'Ваші слова', None, 'засідання відкрите і', 'Ваші слова тощо', None]
