@@ -3,7 +3,9 @@
 Дисциплінарної палати на дату, звірка «Реєстру_рішень_ВРП.csv», пошук у текстах актів, одноосібні акти;
 автоматизований розподіл матеріалів, проєкти порядків денних, стягнення, відсторонення, звільнення, втручання.
 
-Автор: В'ячеслав Плескач. Версія 2.3 (27.12.2026; реєстр № 239): команда `opysky` — покажчик «акт → ухвала про виправлення
+Автор: В'ячеслав Плескач. Версія 2.4 (29.12.2026; реєстр № 565): `tekst` не завантажує архіву текстів (571 МБ), коли тексту
+акта в наборі немає (поле texts порожнє), а повідомляє про це; шукати файли в архіві все одно — `--arkhiv`.
+Версія 2.3 (27.12.2026; реєстр № 239): команда `opysky` — покажчик «акт → ухвала про виправлення
 описки». Версія 2.2 (18.12.2026): кеш ~/.cache/vrp_od — незавершені завантаження процесів, яких уже немає (`<файл>.part.<pid>` після тайм-ауту картки справи), видаляються перед новим завантаженням і перед побудовою індексу розподілу; перед завантаженням перевіряється вільне місце (розмір ресурсу × 1,1), а помилка curl — зрозуміле повідомлення з вільним місцем замість traceback; у файлі замка — хто його тримає, той, хто чекає, щохвилини пише, скільки чекає і скільки завантажено, і після VRP_ZAMOK_KHV хвилин (типово 40) зупиняється з поясненням (раніше паралельні картки, що чекали набору розподілу 1,8 ГБ, висіли без повідомлень, а перервані завантаження лишали гігабайти в кеші й заповнили диск 18.12.2026). Версія 2.1 (13.12.2026): `rozpodil --novishi` — спершу найновіші надходження; `stiahnennia` з ПІБ наприкінці друкує рядок «⚠ …», якщо щодо судді
 є записи про притягнення, звільнення чи відсторонення (картка справи kartka.py 1.4 виносить його в «Що перевірити насамперед»).
 Версія 2.0 (13.12.2026): команди `rozpodil` (набір 83d567d1 — розподіл матеріалів між
@@ -53,8 +55,9 @@
                                          — пошук у текстах актів (наприклад, номер скарги «К-2972/6/7-24»)
   opysky [--teksty]                      — які акти виправлено ухвалами про описки (за назвами ухвал): акт, його дата,
                                            ухвала; --teksty — ще й новий номер, якщо описка була в номері акта
-  tekst <номер> [--data РРРР-ММ-ДД] [--dir тека]
-                                         — витягти файл(и) акта з архіву
+  tekst <номер> [--data РРРР-ММ-ДД] [--dir тека] [--arkhiv]
+                                         — витягти файл(и) акта з архіву; тексту в наборі немає — архів не
+                                           завантажується, код 1 (--arkhiv — усе одно шукати файли в архіві)
   odnoosibni [--khto "Прізвище"] [--rik 2026] [--nazva "регулярний вираз"]
                                          — одноосібні акти (з 2025 р. — ухвали інспекторів) за переліками XLSX
   rozpodil [--skarzhnyk ПІБ] [--suddia ПІБ] [--sud "частина назви"] [--uchasnyk ПІБ] [--nomer № матеріалу]
@@ -821,14 +824,22 @@ def cmd_tekst(a):
     xs = [x for x in d if norm_num(x['decisionNum']) == n and (not a.data or x['day'] == a.data)]
     if not xs:
         sys.exit(f'Акта № {a.nomer} у наборі немає (охоплення — див. перший рядок).')
+    names = sorted({t for x in xs for t in x['texts']})
+    day = xs[0]['day']
+    pidsumok = (f'# {xs[0]["org"]} № {xs[0]["decisionNum"]} від {ddmm(day)}: {re.sub(chr(10), " ", xs[0]["title"])[:200]}; '
+                f'голосувань {len(xs)}; «за» / «проти»: ' + ', '.join(f'{x.get("votingFor")}/{x.get("votingAgainst")}' for x in xs[:10]))
+    if not names and not a.arkhiv:      # 29.12.2026: усі 7 870 файлів архіву названо в JSON, тож без texts шукати в ньому нічого
+        print(pidsumok)
+        sys.exit(f'Тексту акта № {a.nomer} у наборі немає (поле texts порожнє); архів текстів не завантажувався. '
+                 'Шукати файли в архіві все одно: --arkhiv.')
     tdir = texts_dir(a)
     os.makedirs(a.dir, exist_ok=True)
-    names = sorted({t for x in xs for t in x['texts']})
     # додатки й окремі думки до того самого акта
-    day = xs[0]['day']
     base = f'{n.split("/")[0]}_{ddmm(day)}'
     names += [os.path.basename(p) for p in glob.glob(os.path.join(tdir, '**', base + '*'), recursive=True)
               if not p.endswith('.txt') and os.path.basename(p) not in names]
+    if not names:
+        print('! файлів акта в архіві немає')
     for t in names:
         fp = file_path(tdir, t)
         if fp:
@@ -836,8 +847,7 @@ def cmd_tekst(a):
             print(os.path.join(a.dir, t))
         else:
             print(f'! {t} — в архіві немає')
-    print(f'# {xs[0]["org"]} № {xs[0]["decisionNum"]} від {ddmm(day)}: {re.sub(chr(10), " ", xs[0]["title"])[:200]}; '
-          f'голосувань {len(xs)}; «за» / «проти»: ' + ', '.join(f'{x.get("votingFor")}/{x.get("votingAgainst")}' for x in xs[:10]))
+    print(pidsumok)
 
 
 def cmd_odnoosibni(a):
@@ -1340,6 +1350,7 @@ def main():
     p.add_argument('--context', type=int, default=300); p.add_argument('--max', type=int, default=3); p.add_argument('--limit', type=int, default=0)
     p = sp.add_parser('opysky', parents=[com]); p.add_argument('--teksty', action='store_true')
     p = sp.add_parser('tekst', parents=[com]); p.add_argument('nomer'); p.add_argument('--data'); p.add_argument('--dir', default='vrp_teksty')
+    p.add_argument('--arkhiv', action='store_true', help='шукати файли в архіві текстів, навіть якщо набір їх не називає')
     p = sp.add_parser('odnoosibni', parents=[com]); p.add_argument('--khto'); p.add_argument('--rik'); p.add_argument('--nazva')
     per = argparse.ArgumentParser(add_help=False)
     per.add_argument('--vid', help='РРРР-ММ-ДД'); per.add_argument('--do', help='РРРР-ММ-ДД')
