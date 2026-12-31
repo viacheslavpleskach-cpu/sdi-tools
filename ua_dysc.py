@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Українська дисциплінарна практика щодо суддів для вкладки ресурсу «Judex» → ua/dani.json.
 
-Автор: В'ячеслав Плескач. Версія 1.14 (27.12.2026; другий випуск, реєстр № 239): номери з опискою в наборі 16a4fb23 —
+Автор: В'ячеслав Плескач. Версія 1.15 (31.12.2026, реєстр № 573): окремі думки до постанов ВП ВС (od) — посилання на ЄДРСР
+з журналу дайджесту (--vpvs-zhurnal, dani/zhurnal.csv репозиторію postanovi_VP-VS-monitoring), за номером справи й датою.
+Версія 1.14 (27.12.2026; другий випуск, реєстр № 239): номери з опискою в наборі 16a4fb23 —
 адресно з ухвал про виправлення (ua_nomery.csv, з погодженням власника); поле vo — ухвали про виправлення описки; файл
 акта з набору — за датою в назві. Версія 1.13 (20.12.2026, аудит Judex, раунд 5): повтори id — до згортання за ключем
 (--poperedni, реєстр постанов ВП ВС, ключі JSON у --dodatky і --poperedni; повтор номера в наборі 16a4fb23 — у звіт);
@@ -46,7 +48,7 @@ stjd «реєстр», розбіжності — у внутрішній зві
 перша літера прізвища (ініціали лишаються), імен скаржників немає; повні ПІБ з наборів (votingTitle) не беруться.
 Перед записом скрипт перевіряє, що в даних немає жодного прізвища з назв файлів реєстру і жодного «Прізвище І.Б.».
 
-  python3 -I ua_dysc.py --vpvs <Реєстр_постанов_ВП_ВС.csv> [--vpvs-teksty <тека>] [--poperedni ua/dani.json]
+  python3 -I ua_dysc.py --vpvs <Реєстр_постанов_ВП_ВС.csv> [--vpvs-teksty <тека>] [--vpvs-zhurnal <dani/zhurnal.csv>] [--poperedni ua/dani.json]
                         [--utochnennia ua/utochnennia.csv] [--dodatky ua/dodatky.json] [--bez-naboru] --out ua/dani.json
 --dodatky — стягнення, позиції ВП ВС і короткий зміст (ua_dodatky.py; резюме — заплановані завдання); рішення ВРП
 про залишення без змін успадковує стягнення рішення ДП.
@@ -86,11 +88,28 @@ NUMRX = re.compile(r"(\d{1,5}/(?:[123]дп|0)/15-\d{2})")
 
 HCJF = "https://hcj.gov.ua/sites/default/files/field/file/"
 HCJ_OD = "https://hcj.gov.ua/sites/default/files/field/"
+EDRSR_OD = "https://reyestr.court.gov.ua/Review/"   # окремі думки до постанов ВП ВС (з 1.15)
 
 def iso(ddmmyyyy):
     s = (ddmmyyyy or "").strip()
     m = re.match(r"(\d{2})\.(\d{2})\.(\d{4})", s)
     return f"{m[3]}-{m[2]}-{m[1]}" if m else ""
+
+
+def okremi_dumky_vp(path):
+    """Окремі думки до постанов ВП ВС з журналу дайджесту (postanovi_VP-VS-monitoring, dani/zhurnal.csv; з 1.15, № 573):
+    {(номер справи латиницею, дата постанови РРРР-ММ-ДД): [номери документів ЄДРСР]} — за порядком оприлюднення.
+    Зв'язок — за номером справи й датою (журнал номера самої постанови не зберігає)."""
+    out = {}
+    if not path or not os.path.isfile(path):
+        return out
+    for x in csv.DictReader(open(path, encoding="utf-8-sig")):
+        i, d = (x.get("doc_id") or "").strip(), (x.get("adjudication_date") or "").strip()
+        if x.get("vyd") != "окрема думка" or not i.isdigit() or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+            continue
+        k = (re.sub(r"(?i)990s[cс]g[cс]", "990SCGC", x.get("cause_num") or "").strip(), d)
+        out.setdefault(k, []).append(((x.get("date_publ") or "").strip(), i))
+    return {k: [i for _, i in sorted(set(v))] for k, v in out.items()}
 
 
 def nnum(s):
@@ -811,6 +830,7 @@ def main():
     ap.add_argument("--reiestr", default=os.path.join(HERE, "Реєстр_рішень_ВРП.csv"))
     ap.add_argument("--vpvs", required=True, help="Реєстр_постанов_ВП_ВС.csv")
     ap.add_argument("--vpvs-teksty", default="", help="тека з текстами постанов (edrsr.py texts), для ланцюжків")
+    ap.add_argument("--vpvs-zhurnal", default="", help="dani/zhurnal.csv з postanovi_VP-VS-monitoring: окремі думки до постанов ВП ВС (od, ЄДРСР)")
     ap.add_argument("--utochnennia", default="", help="CSV: id;pole;znachennia — ручні уточнення")
     ap.add_argument("--poperedni", default="", help="попередній ua/dani.json: ланцюжки ВРП → ВП ВС для постанов без тексту")
     ap.add_argument("--dodatky", default="", help="ua/dodatky.json: stj, poz, rez за id запису")
@@ -1071,6 +1091,7 @@ def main():
     vrp_by_num = {nnum(r["n"]): r for r in rec.values() if r["o"] == "ВРП"}
     dp_any = {nnum(r["n"]): r for r in rec.values() if r["o"] != "ВРП"}
     chains_vp = 0
+    od_vp, od_vp_n = okremi_dumky_vp(a.vpvs_zhurnal), 0      # окремі думки до постанов ВП ВС (ЄДРСР), з 1.15
     normalizovano, pred_rozbizhnosti, za_datamy, neodnoznachni = [], [], [], []
     for x in vp:
         d = iso(x["date"])
@@ -1078,7 +1099,9 @@ def main():
              "t": anon(re.sub(r"\s+", " ", (x.get("subject") or "").strip())),
              "v": "постанова", "rz": [p.strip() for p in (x.get("result") or "").split(";") if p.strip()],
              "dv": x.get("dolia_vrp") or "", "tm": (x.get("topics") or "").split(), "kv": [],
-             "edrsr": f"https://reyestr.court.gov.ua/Review/{x['edrsr']}" if x.get("edrsr") else "", "od": []}
+             "edrsr": f"https://reyestr.court.gov.ua/Review/{x['edrsr']}" if x.get("edrsr") else "",
+             "od": [EDRSR_OD + i for i in od_vp.get((re.sub(r"(?i)990s[cс]g[cс]", "990SCGC", x["case"]).strip(), d), [])]}
+        od_vp_n += bool(r["od"])
         r["t"] = r["t"][:1].upper() + r["t"][1:]
         txt = teksty.get(x.get("edrsr") or "", "")
         r["pt"], r["ptd"] = pr_typ(r, txt)
@@ -1318,6 +1341,10 @@ def main():
             if nov:
                 t["poz"] = (t.get("poz") or []) + nov
                 rizn.append(f"poz+{len(nov)}")
+        nov = [u for u in d0.get("od") or [] if u not in (t.get("od") or [])]
+        if nov:
+            t["od"] = (t.get("od") or []) + nov
+            rizn.append(f"od+{len(nov)}")
         for k in ("pr", "vrp", "dv", "edrsr"):
             if d0.get(k) and not t.get(k):
                 t[k] = d0[k]; rizn.append(f"{k}:додано")
@@ -1607,7 +1634,7 @@ def main():
         print(f"повтор номера акта в наборі 16a4fb23 з іншою датою (узято перший, решту не додано): {povtory_naboru}")
     print(f"карантин (немає у відкритих даних ВРП і посилання hcj.gov.ua): {len(karantyn)}"
           + "".join(f"; {i} — {p}" for i, p in sorted(karantyn.items())))
-    print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; окремі думки з hcj.gov.ua: {od_hcj} рішень; "
+    print(f"записів: {len(out)} {meta['kilkist']}; пропущено: {skip}; окремих думок без основного рішення: {od_lost}; окремі думки з hcj.gov.ua: {od_hcj} рішень; окремі думки до постанов ВП ВС (ЄДРСР): {od_vp_n} постанов; "
           f"ланцюжки ДП→ВРП: {chains_dp}; ВРП→ВП ВС: {chains_vp}; ланцюжків ВП ВС з попереднього файлу: {z_poperednogo}; "
           f"з ухвалою про виправлення описки: {z_opyskamy}; номер виправлено: {vypr_nomery}; "
           f"з посиланням hcj.gov.ua: {sum(1 for r in out if r.get('hcj') or r.get('hcjf'))}; додано з набору 16a4fb23: {z_naboru}; "

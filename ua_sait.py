@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Крок «Сайт» завдання «Українська дисциплінарна практика і ВП ВС» двома командами замість 8–10 окремих.
 
-Автор: В'ячеслав Плескач. Версія 1.5 (20.12.2026, раунд 5 аудиту Judex): С4 порівнює значущий стан усіх чотирьох файлів
+Автор: В'ячеслав Плескач. Версія 1.6 (31.12.2026, реєстр № 573): журнал postanovi_VP-VS-monitoring (dani/zhurnal.csv) передається
+ua_dysc.py (--vpvs-zhurnal) і ua_dodatky.py dajdzhest (--zhurnal) — окремі думки до постанов ВП ВС; крок «а» — і без --zapysy.
+Версія 1.5 (20.12.2026, раунд 5 аудиту Judex): С4 порівнює значущий стан усіх чотирьох файлів
 (рішення, доповнення, дайджест, таблиця перенаправлень, meta з прогалинами — без технічних дат meta.onovleno) до checkout;
 С5 — окрема функція perevirka_publikatsii(старий стан, новий стан), яку push_khab повторює перед кожною спробою push
 (зокрема після pull --rebase) на парі origin/main → HEAD; повтор id у дайджесті й у рішеннях — до перетворення у словник;
@@ -22,7 +24,7 @@
 
   python3 -I ua_sait.py zbir --hub <частковий клон сайту> --vpvs-repo <клон postanovi_VP-VS-monitoring>
          [--zapysy /tmp/vpvs/zapysy.json] [--vpvs-teksty /tmp/vpvs/teksty] [--robota /tmp/ua_sait] [--rez-max 30]
-      С3 а (якщо є --zapysy), б, в, в1; готує в2: тексти записів без резюме (від новіших, не більше --rez-max)
+      С3 а (якщо є --zapysy чи журнал dani/zhurnal.csv), б, в, в1; готує в2: тексти записів без резюме (від новіших, не більше --rez-max)
       у <robota>/rez/<n>.txt і завдання агентам <robota>/rez/agent<k>.json — [{"id", "fail"}] (агентів 0–2).
       Агент записує <robota>/ua_rez_<k>.json — [{"id", "rez"}].
   python3 -I ua_sait.py zavershennia --hub … --vpvs-repo … [--vpvs-teksty …] [--robota /tmp/ua_sait]
@@ -145,7 +147,13 @@ def cmd_args(a):
             "--out", os.path.join(H, "dani.json"), "--zvit", os.path.join(a.robota, "zvit_ua")]   # внутрішні звіти — не на сайт
     if a.vpvs_teksty and os.path.isdir(a.vpvs_teksty):
         dysc += ["--vpvs-teksty", a.vpvs_teksty]
+    if os.path.isfile(zhurnal_vpvs(a)):            # окремі думки до постанов ВП ВС (з 1.6, № 573)
+        dysc += ["--vpvs-zhurnal", zhurnal_vpvs(a)]
     return H, dysc
+
+
+def zhurnal_vpvs(a):
+    return os.path.join(a.vpvs_repo, "dani", "zhurnal.csv")
 
 
 def ostannii(vyvid, n=3):
@@ -176,8 +184,10 @@ def cmd_zbir(a):
             raise SystemExit(f"ПОМИЛКА підкроку «{nazva}» (код {kod}): {ostannii(v, 6)}")
         return v
 
-    if a.zapysy:
-        krok("а дайджест", [os.path.join(HERE, "ua_dodatky.py"), "dajdzhest", "--zapysy", a.zapysy, "--hub", a.hub])
+    # дайджест: нові записи (--zapysy) і окремі думки до вже опублікованих постанов (журнал; з 1.6, № 573)
+    dj_args = (["--zapysy", a.zapysy] if a.zapysy else []) + (["--zhurnal", zhurnal_vpvs(a)] if os.path.isfile(zhurnal_vpvs(a)) else [])
+    if dj_args:
+        krok("а дайджест", [os.path.join(HERE, "ua_dodatky.py"), "dajdzhest", *dj_args, "--hub", a.hub])
     krok("б ua_dysc", dysc)
     stan["dodatky_pislia_dysc"] = open(os.path.join(H, "dodatky.json"), encoding="utf-8").read()
     dod_args = ["--dani", os.path.join(H, "dani.json"), "--dodatky", os.path.join(H, "dodatky.json")]

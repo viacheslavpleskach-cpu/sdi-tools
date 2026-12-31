@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки ресурсу «Judex» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.10 (27.12.2026; другий випуск української вкладки, реєстр № 239): команда teksty —
+Автор: В'ячеслав Плескач. Версія 1.11 (31.12.2026, реєстр № 573): dajdzhest --zhurnal — окремі думки до постанов (поле od,
+номери ЄДРСР) з журналу дайджесту, зокрема до записів, опублікованих раніше; --zapysy необов'язковий, якщо є --zhurnal.
+Версія 1.10 (27.12.2026; другий випуск української вкладки, реєстр № 239): команда teksty —
 паралельне заповнення кешу текстів; osoby читає «пропоную» замість «вирішила» лише для актів з ухвалою про виправлення
 описки (поле vo); судді перегляду зіставляються й за зміненим прізвищем, якщо зміну прямо названо в тексті; pozytsii
 приймає номери 990/… з провадженням «11-…сап…». Версія 1.9 (26.12.2026; зовнішній аудит СДІ, другий раунд, № 12): dajdzhest не записує нічого, якщо
@@ -29,7 +31,7 @@ ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}
       кваліфікація (поле kv) для записів ДП і ВРП без kv (з --usi — для всіх); тексти — як для stjahnennia.
   python3 -I ua_dodatky.py nazvy --dani ua/dani.json --dodatky ua/dodatky.json   (назви з уже завантажених текстів)
   python3 -I ua_dodatky.py pozytsii --dani ua/dani.json --dodatky ua/dodatky.json --indeks <Індекс_практики_ВП_ВС.md>
-  python3 -I ua_dodatky.py dajdzhest --zapysy /tmp/vpvs/zapysy.json --hub <клон сайту>
+  python3 -I ua_dodatky.py dajdzhest [--zapysy /tmp/vpvs/zapysy.json] [--zhurnal <postanovi_VP-VS-monitoring>/dani/zhurnal.csv] --hub <клон сайту>
       записи дайджесту ВП ВС (завдання «Українська дисциплінарна практика і ВП ВС», PROMT.md) → <hub>/vpvs/dajdzhest.json
       (розділ «Нові постанови ВП ВС» на вкладці «Практика Верховного Суду») і, для справ 990SCGC, резюме в <hub>/ua/dodatky.json;
       запис: {doc_id, case, provadzhennia, date, oprylyudneno, grupa, vyd, sut, rezultat, rez, vidstup[, vr_ranishe]} — vr_ranishe: дата оприлюднення
@@ -910,14 +912,32 @@ def isnuie(d):
         return False
 
 
+def okremi_dumky_zhurnalu(path):
+    """{(номер справи латиницею, дата постанови РРРР-ММ-ДД): [номери окремих думок у ЄДРСР]} з dani/zhurnal.csv
+    (postanovi_VP-VS-monitoring), за порядком оприлюднення; з 1.11, реєстр № 573."""
+    out = {}
+    for x in csv.DictReader(open(path, encoding="utf-8-sig")):
+        i, d = (x.get("doc_id") or "").strip(), (x.get("adjudication_date") or "").strip()
+        if x.get("vyd") == "окрема думка" and i.isdigit() and isnuie(d):
+            k = (re.sub(r"(?i)990s[cс]g[cс]", "990SCGC", x.get("cause_num") or "").strip(), d)
+            out.setdefault(k, set()).add(((x.get("date_publ") or "").strip(), i))
+    return {k: [i for _, i in sorted(v)] for k, v in out.items()}
+
+
 def cmd_dajdzhest(a):
-    if not os.path.isfile(a.zapysy):          # з 26.12.2026: раніше — «нових записів 0» і код 0
+    a.zhurnal = getattr(a, "zhurnal", "")
+    if not a.zapysy and not a.zhurnal:
+        sys.exit("dajdzhest: потрібен --zapysy або --zhurnal")
+    if a.zhurnal and not os.path.isfile(a.zhurnal):
+        sys.exit(f"zhurnal.csv: файла немає — {a.zhurnal}")
+    if a.zapysy and not os.path.isfile(a.zapysy):          # з 26.12.2026: раніше — «нових записів 0» і код 0
         sys.exit(f"zapysy.json: файла немає — {a.zapysy}")
-    zap = load(a.zapysy, [])
+    zap = load(a.zapysy, []) if a.zapysy else []
     if not isinstance(zap, list):
         sys.exit("zapysy.json: очікується список записів")
     dp = os.path.join(a.hub, "vpvs", "dajdzhest.json")
     dj = load(dp, {"meta": {}, "p": []})
+    p_bulo = json.dumps(dj.get("p", []), ensure_ascii=False, sort_keys=True)   # до змін: записи в by — ті самі об'єкти
     by = {x["i"]: x for x in dj.get("p", [])}
     dod_p = os.path.join(a.hub, "ua", "dodatky.json")
     dod = load(dod_p, {})
@@ -956,7 +976,21 @@ def cmd_dajdzhest(a):
             uid = f"ВП ВС:{case}:{d}"
             if not dod.get(uid, {}).get("rez"):
                 dod.setdefault(uid, {})["rez"] = z["rez"].strip(); ua_rez += 1
-    dj["p"] = sorted(by.values(), key=lambda x: (x["d"], x["i"]), reverse=True)
+    # od — окремі думки до постанови (номери ЄДРСР) з журналу дайджесту: і до записів, опублікованих раніше (з 1.11, № 573)
+    od_n = 0
+    if a.zhurnal:
+        od = okremi_dumky_zhurnalu(a.zhurnal)
+        for rec in by.values():
+            v = od.get((rec.get("ms", ""), rec.get("d", "")), [])
+            v = [i for i in v if "dg" + i != rec["i"]]
+            if v and rec.get("od") != v:
+                od_n += len([i for i in v if i not in (rec.get("od") or [])])
+                rec["od"] = v
+    p_novi = sorted(by.values(), key=lambda x: (x["d"], x["i"]), reverse=True)
+    if json.dumps(p_novi, ensure_ascii=False, sort_keys=True) == p_bulo and not ua_rez:
+        print(f"дайджест ВП ВС: змін немає (усього {len(p_novi)}); пропущено (без резюме чи окрема думка): {len(propusk)}")
+        return
+    dj["p"] = p_novi
     dj["meta"] = {"onovleno": __import__("datetime").date.today().isoformat(), "kilkist": len(dj["p"]),
                   "dzherelo": "дайджест нових постанов Великої Палати ВС за ЄДРСР; короткий зміст — автоматизований"}
     os.makedirs(os.path.dirname(dp), exist_ok=True)
@@ -965,7 +999,7 @@ def cmd_dajdzhest(a):
     if ua_rez:
         save(dod_p, dod)
     print(f"дайджест ВП ВС: нових записів {novi}, усього {len(dj['p'])}; резюме для української вкладки: {ua_rez}; "
-          f"пропущено (без резюме чи окрема думка): {len(propusk)}"
+          f"пропущено (без резюме чи окрема думка): {len(propusk)}; окремих думок до записів додано: {od_n}"
           + (f"; УВАГА: хибна дата вступної та резолютивної частин, поля vrr немає — {'; '.join(khybni)}" if khybni else ""))
 
 
@@ -981,7 +1015,8 @@ def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
     pd = sp.add_parser("dajdzhest")
-    pd.add_argument("--zapysy", required=True)
+    pd.add_argument("--zapysy", default="", help="/tmp/vpvs/zapysy.json — нові записи")
+    pd.add_argument("--zhurnal", default="", help="dani/zhurnal.csv (postanovi_VP-VS-monitoring) — окремі думки до записів (od)")
     pd.add_argument("--hub", required=True)
     for n in ("stjahnennia", "kvalifikatsii", "nazvy", "pozytsii", "tekst", "osoby"):
         p = sp.add_parser(n)
