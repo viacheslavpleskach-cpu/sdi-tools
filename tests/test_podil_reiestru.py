@@ -1,4 +1,4 @@
-"""podil_reiestru.py: поділ реєстру виконаних пропозицій — записи дослівно, шапка, архів, зупинки. Реєстр пропозицій, № 510. Автор: В'ячеслав Плескач."""
+"""podil_reiestru.py: поділ реєстру виконаних пропозицій — записи дослівно, шапка, архів, зупинки. Реєстр пропозицій, № 510, 586. Автор: В'ячеслав Плескач."""
 import contextlib
 import hashlib
 import io
@@ -101,6 +101,24 @@ class TestPodil(unittest.TestCase):
         kod, t = self.podil(do="15", nomer="18")
         self.assertEqual(kod, 0, t)
         self.assertIn("четвертий поділ, № 18)", (self.v / pr.ROBOCHYI).read_text(encoding="utf-8"))
+
+    def test_mezha_nomeriv_riznymy_zapysamy(self):
+        """№ 586: 01.01.2027 у шапці було «від 498, а також № 155, 266, 361.» без дужок — скрипт падав з помилкою Python."""
+        self.podil()
+        zrazok = (self.v / pr.ROBOCHYI).read_text(encoding="utf-8")
+        for mezha in ("від 10, а також № 3.", "від 10, а також № 3, 7 і 8.", "від 10 (а також № 3 і 8).", "від 10."):
+            with self.subTest(mezha):
+                self.pysaty(RIADKY, SHAPKA.replace("від 10 (а також № 3).", mezha))
+                kod, t = self.podil()
+                self.assertEqual(kod, 0, t)
+                self.assertEqual((self.v / pr.ROBOCHYI).read_text(encoding="utf-8"), zrazok)
+
+    def test_nezrozumila_mezha_nomeriv(self):
+        self.pysaty(RIADKY, SHAPKA.replace("від 10 (а також № 3).", "від 10 та кілька давніших."))
+        kod, t = self.podil()
+        self.assertEqual(kod, 2, t)
+        self.assertIn("не розпізнано межу номерів", t)
+        self.assertFalse(self.v.exists())
 
     def test_te_same_na_mezhi(self):
         _, t = self.podil(do="14")
