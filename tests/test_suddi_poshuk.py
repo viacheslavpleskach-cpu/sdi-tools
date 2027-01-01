@@ -58,13 +58,23 @@ class TestEdrsr(unittest.TestCase):
         con.execute("CREATE TABLE d(judge VARCHAR, court_code VARCHAR, adjudication_date VARCHAR)")
         con.executemany("INSERT INTO d VALUES (?, ?, ?)", zapysy)
         con.execute(f"COPY d TO '{self.t}/documents.parquet' (FORMAT parquet)")
-        return mock.patch.object(ev, "year_dir", lambda *a, **k: (self.t, "підставний набір"))
+        ev_pidstavnyi = {"year_dir": lambda *a, **k: (self.t, "підставний набір"), "naboru_shche_nemaie": lambda y, ix=None: False}
+        return mock.patch.multiple(ev, **ev_pidstavnyi)
 
     def test_edrsr_last(self):
         with self.nabir([("Лариса ЗРАЗКОВА", "1", VCHORA), ("Лариса ЗРАЗКОВА", "2", VCHORA), ("Зразкова Олена Іванівна", "1", VCHORA)]):
             out, bez, _ = sp.edrsr_last("Зразкова Лариса Іванівна", [SUD])
         self.assertEqual(out, [])
         self.assertEqual([(r[0], r[1]) for r in bez], [("Лариса ЗРАЗКОВА", SUD)])       # лише в суді судді
+
+    def test_novyi_rik_bez_naboru(self):
+        """Початок року: набору за новий рік ще немає — два попередні роки, без звернення до нового."""
+        rik, roky = dt.date.today().year, []
+        with self.nabir([("Інша О.О.", "1", VCHORA)]), mock.patch.object(ev, "naboru_shche_nemaie", lambda y, ix=None: y == rik), \
+                mock.patch.object(ev, "year_dir", lambda y, *a: (roky.append(y), (self.t, "набір"))[1]):
+            _, _, dzh = sp.edrsr_last("Зразкова Лариса Іванівна", [SUD])
+        self.assertEqual(roky, [rik - 1, rik - 2])
+        self.assertIn(f"{rik}: набору ЄДРСР ще немає", dzh)
 
     def test_zvychaini_zapysy(self):
         zap = [("Зразкова Лариса Іванівна", "1", VCHORA), ("Зразкова Л.І.", "2", VCHORA), ("Приклад Різван Ахмед огли", "1", VCHORA)]
