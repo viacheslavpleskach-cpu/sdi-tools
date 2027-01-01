@@ -128,6 +128,7 @@ class Export(unittest.TestCase):
             self.assertTrue(f.exists())
 
 
+@unittest.skipIf(B.duckdb is None, "немає duckdb")   # з 01.01.2027 (№ 578)
 class Conflict(unittest.TestCase):
     def test_changed_case(self):
         x = B.ProtokolyMizhrichni47()
@@ -140,6 +141,7 @@ class Conflict(unittest.TestCase):
         self.assertEqual([r['day_file'] for r in x.zapyt(meta,'757/2/25')[0]],['20260105'])
 
 
+@unittest.skipIf(B.duckdb is None, "немає duckdb")   # з 01.01.2027 (№ 578)
 class Cache(unittest.TestCase):
     def test_partial(self):
         import test_audyt_edrsr_raund6 as C

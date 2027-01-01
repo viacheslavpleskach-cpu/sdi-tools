@@ -11,6 +11,10 @@ import test_audyt_edrsr_raund2 as fixtures
 import kesh_perevirka as cache
 import stan_zvirka
 import audyt_spilne
+try:
+    import duckdb
+except ImportError:                     # з 01.01.2027 (№ 578): без пакета тести № 47 — пропуск, а не помилка
+    duckdb = None
 
 
 class Review(unittest.TestCase):
@@ -82,7 +86,6 @@ class Review(unittest.TestCase):
     # № 47 (черга Б, рішення власника 21.12.2026): замість зупинки збірки — звірка за сумою вмісту (vmist_sha у kliuchi_РРРР).
     # Тест аудитора test_47_cross_year (очікував зупинку «Міжрічних повторів 1») переписано під цю логіку.
     def _den(self, day, recs):
-        import duckdb
         import protokoly_indeks as p
         fields = p.P.F
         with duckdb.connect() as c:
@@ -101,11 +104,11 @@ class Review(unittest.TestCase):
         return json.load(open(self.root / 'out' / f'chastyna_{rik}.json', encoding='utf-8'))
 
     def _kliuchi(self, rik):
-        import duckdb
         with duckdb.connect() as c:
             return c.execute(f"select doc_id, day_file from read_parquet('{self.root}/out/kliuchi_{rik}.parquet') "
                              "order by doc_id").fetchall()
 
+    @unittest.skipIf(duckdb is None, "немає duckdb")
     def test_47_identychnyi_povtor_vidkynuto(self):
         """Той самий вміст у новому році — відкинуто, як і раніше; збірка не зупиняється."""
         self._den('20251231', [dict(doc_id='1', reporting_judge='A')])
@@ -119,9 +122,9 @@ class Review(unittest.TestCase):
         self.assertEqual(m['vidkynuto_bulo_v_ranishykh_rokakh'], 1)
         self.assertIn('konflikty_mizhrichni_2026.parquet', m['fajly'])
 
+    @unittest.skipIf(duckdb is None, "немає duckdb")
     def test_47_zminenyi_vmist_konflikt(self):
         """Інший вміст у новому році — konflikty_mizhrichni, лишається пізніша версія; збірка не зупиняється."""
-        import duckdb
         self._den('20251231', [dict(doc_id='1', reporting_judge='A')])
         self._den('20260101', [dict(doc_id='1', reporting_judge='B')])
         self._rik(2025)
@@ -135,9 +138,9 @@ class Review(unittest.TestCase):
         self.assertEqual(k, [('1', '2025', '20251231', '20260101', 'ця збірка', True)])
         self.assertEqual(sud, [('B',)])
 
+    @unittest.skipIf(duckdb is None, "немає duckdb")
     def test_47_staryi_rik_bez_sumy_ne_perevireno(self):
         """Покажчик року, зібраний до 1.6 (kliuchi без vmist_sha), — повтор відкинуто без звірки й позначка «не перевірено»."""
-        import duckdb
         import protokoly_indeks as p
         self._den('20251231', [dict(doc_id='1', reporting_judge='A')])
         self._den('20260101', [dict(doc_id='1', reporting_judge='B'), dict(doc_id='2', reporting_judge='C')])
@@ -151,9 +154,9 @@ class Review(unittest.TestCase):
         self.assertEqual((mr['roky_bez_sumy'], mr['bez_sumy_vidkynuto'], mr['konfliktiv']), (['2025'], 1, 0))
         self.assertEqual(self._kliuchi(2026), [('2', '20260101')])
 
+    @unittest.skipIf(duckdb is None, "немає duckdb")
     def test_47_suma_ne_zalezhyt_vid_porozhnoho_polia(self):
         """Порожнє поле, додане до розбору пізніше, суми вмісту не змінює."""
-        import duckdb
         import protokoly_indeks as p
         with duckdb.connect() as c:
             c.execute("create table t (a VARCHAR, b VARCHAR, nove VARCHAR)")

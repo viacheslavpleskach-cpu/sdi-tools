@@ -10,13 +10,17 @@ KORIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KORIN)
 import stan_poshuk as S  # noqa: E402
 import kesh_perevirka as kp  # noqa: E402
+try:
+    import duckdb                       # є в CI sdi-tools (pyarrow — немає)
+except ImportError:                     # з 01.01.2027 (№ 578): без пакета — пропуск, а не помилка
+    duckdb = None
 
 
 def parquet(path, n=3):
-    import duckdb                       # є в CI sdi-tools (pyarrow — немає)
     duckdb.sql(f"COPY (SELECT range AS x FROM range({n})) TO '{path}' (FORMAT parquet)")
 
 
+@unittest.skipIf(duckdb is None, "немає duckdb")
 class Kesh48(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

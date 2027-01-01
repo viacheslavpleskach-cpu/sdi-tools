@@ -287,6 +287,22 @@ class PeredPush(unittest.TestCase):
             r = subprocess.run([sys.executable, "-I", "skil/pered_push.py", "--testy"], cwd=self.a, capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, kod, r.stdout + r.stderr)
 
+    def test_testy_nazyvaie_vidsutni_pakety(self):
+        """1.11 (№ 578): бракує пакета з tests/vymohy.txt — названо пакет і команду, і після невдачі, і після успіху."""
+        (self.a / "tests").mkdir()
+        vymohy = "# коментар, не пакет\npip   # є завжди, де працює цей тест\nnemaie-takoho-paketa>=1   # пояснення\n"
+        test = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue({0})\n"
+        for umova, vym, kod, ie in ((False, vymohy, 1, True), (True, vymohy, 0, True), (False, "# порожньо\n", 1, False)):
+            with self.subTest(umova=umova, kod=kod, ie=ie):
+                self.zmina(self.a, {"tests/test_t.py": test.format(umova), "tests/vymohy.txt": vym}, "тест")
+                r = subprocess.run([sys.executable, "-I", "skil/pered_push.py", "--testy"], cwd=self.a, capture_output=True, text=True)
+                self.assertEqual(r.returncode, kod, r.stdout + r.stderr)
+                self.assertEqual("nemaie-takoho-paketa" in r.stdout, ie, r.stdout)
+                self.assertEqual("pip install -r tests/vymohy.txt" in r.stdout, ie, r.stdout)
+                self.assertNotIn("коментар", r.stdout)
+                self.assertNotIn("пакетів: pip", r.stdout)
+                self.assertNotIn("vymohy.txt: pip", r.stdout)
+
     def test_chuzhyi_avtor(self):
         self.avtor(self.a, "Claude", "noreply@anthropic.com")
         self.zmina(self.a, {"x.py": "a = 10\nb = 2\nc = 3\n"}, "свій")
