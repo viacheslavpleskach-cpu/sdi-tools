@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Крок «Сайт» завдання «Українська дисциплінарна практика і ВП ВС» двома командами замість 8–10 окремих.
 
-Автор: В'ячеслав Плескач. Версія 1.7 (02.01.2027): недоступний архів текстів набору ВРП 16a4fb23 не зупиняє zbir: рішення,
+Автор: В'ячеслав Плескач. Версія 1.8 (02.01.2027, реєстр № 597): розбіжність виду стягнення в тексті нових рішень ДП
+(у мотивах — одне, у резолютивній частині — інше; строк позбавлення доплат не за ст. 109) — з ua_dodatky.py 1.13
+у stan.json і zvit.json (rozbizhnosti_stj) і рядком «ЗВІТ: розбіжність щодо стягнення в тексті рішення …»; дані не змінюються.
+Версія 1.7 (02.01.2027): недоступний архів текстів набору ВРП 16a4fb23 не зупиняє zbir: рішення,
 текст яких є лише там, пропускаються в підкроках в, в1, в1а, в2, а причина і їхні id — у виводі zbir, у stan.json, zvit.json
 (arkhiv_tekstiv) і окремим рядком «ЗВІТ: УВАГА»; наступний запуск бере їх знову, зокрема osoby (в1а) — для записів, текст яких
 прочитано вперше, хоча сам запис уже опубліковано. Немає пакета py7zr — зупинка, як раніше (bash get.sh).
@@ -223,7 +226,11 @@ def cmd_zbir(a):
     dod_do = jl(os.path.join(H, "dodatky.json"), {})
     bez_kv = {r["id"] for r in jl(os.path.join(H, "dani.json"), {}).get("rishennia", [])
               if r.get("o") in DP + ("ВРП",) and "kv" not in (dod_do.get(r["id"]) or {})}
-    krok_tekstiv("в стягнення", "stjahnennia")
+    p_rozb = os.path.join(a.robota, "rozbizhnosti_stj.json")
+    if os.path.exists(p_rozb):
+        os.remove(p_rozb)
+    krok_tekstiv("в стягнення", "stjahnennia", "--rozbizhnosti", p_rozb)
+    stan["rozbizhnosti_stj"] = jl(p_rozb, {}) or {}            # 1.8 (№ 597): лише звіт
     krok_tekstiv("в1 кваліфікація", "kvalifikatsii")
     # з 1.5 (раунд 5): результати за особами — лише для записів, нових у цьому запуску (не масово для старих: висновок
     # раунду 4, § 4); стадії й osoby вже опублікованих записів — одноразово через ua_perekhid.py
@@ -378,6 +385,8 @@ def cmd_zavershennia(a):
             "propushcheno": stan.get("propushcheno", [])}
     if stan.get("arkhiv_tekstiv"):
         zvit["arkhiv_tekstiv"] = stan["arkhiv_tekstiv"]
+    if stan.get("rozbizhnosti_stj"):
+        zvit["rozbizhnosti_stj"] = stan["rozbizhnosti_stj"]
     dod_p = os.path.join(H, "dodatky.json")
     import ua_dodatky as ud
 
@@ -668,6 +677,13 @@ def porivniannia_i_perevirka(a, zvit):
         stan_z_git(h, "origin/main"), stan_z_git(h, "HEAD"), dozvoly, False)[0])
 
 
+def rozbizhnosti_riadok(rozb):
+    """Рядок звіту про розбіжності щодо стягнення в тексті рішень ДП (1.8, № 597): номер рішення, а не внутрішній id."""
+    chastyny = [f"{i.split(':', 1)[-1]} — {', '.join(v)}" for i, v in list(rozb.items())[:10]]
+    return (f"ЗВІТ: розбіжність щодо стягнення в тексті рішення ({len(rozb)}; на сайті — вид із резолютивної частини, "
+            f"перевірити за текстом): " + "; ".join(chastyny))
+
+
 def dopovid(zvit, a):
     """Рядки для звіту (С7): додані рішення ДП і ВРП, резюме, межа набору."""
     hub = a.hub
@@ -688,6 +704,8 @@ def dopovid(zvit, a):
           + (f"; пропущено: {zvit['propushcheno']}" if zvit.get("propushcheno") else ""))
     if zvit.get("arkhiv_tekstiv"):
         print("ЗВІТ: " + uvaha_arkhiv(zvit["arkhiv_tekstiv"]))
+    if zvit.get("rozbizhnosti_stj"):
+        print(rozbizhnosti_riadok(zvit["rozbizhnosti_stj"]))
     if zvit.get("zminy"):
         print(f"ЗВІТ: додано {len(zvit['dodano'])}, змінено {zvit['zmineno']}, вилучено {len(zvit['vylucheno'])}"
               + (f" {zvit['vylucheno'][:10]}" if zvit["vylucheno"] else "")
