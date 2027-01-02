@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Доповнення до записів української вкладки ресурсу «Judex» → ua/dodatky.json.
 
-Автор: В'ячеслав Плескач. Версія 1.11 (31.12.2026, реєстр № 573): dajdzhest --zhurnal — окремі думки до постанов (поле od,
+Автор: В'ячеслав Плескач. Версія 1.12 (02.01.2027): stjahnennia, kvalifikatsii, osoby --propusky <файл.json> — якщо архів
+текстів набору ВРП недоступний (немає ресурсу, не завантажився, пошкоджений), рішення, текст яких є лише там, пропускаються,
+а причина і їхні id — у виводі й у файлі; нічого для них не записується, тож наступний запуск візьме їх знову. Без ключа —
+зупинка, як раніше (ua_perekhid.py не має сплутати недоступний архів із рішенням без тексту).
+Версія 1.11 (31.12.2026, реєстр № 573): dajdzhest --zhurnal — окремі думки до постанов (поле od,
 номери ЄДРСР) з журналу дайджесту, зокрема до записів, опублікованих раніше; --zapysy необов'язковий, якщо є --zhurnal.
 Версія 1.10 (27.12.2026; другий випуск української вкладки, реєстр № 239): команда teksty —
 паралельне заповнення кешу текстів; osoby читає «пропоную» замість «вирішила» лише для актів з ухвалою про виправлення
@@ -29,6 +33,7 @@ ua/dodatky.json — {id запису: {"stj": [...], "poz": [...], "rez": "..."}
       без --usi опрацьовує лише записи ДП і ВРП без поля stj у dodatky (рішення ДП про відмову в притягненні — пропускає).
   python3 -I ua_dodatky.py kvalifikatsii --dani ua/dani.json --dodatky ua/dodatky.json [--teksty <тека кешу>] [--usi]
       кваліфікація (поле kv) для записів ДП і ВРП без kv (з --usi — для всіх); тексти — як для stjahnennia.
+  Для stjahnennia, kvalifikatsii, osoby: [--propusky <файл.json>] — недоступний архів текстів набору ВРП не зупиняє команди (1.12).
   python3 -I ua_dodatky.py nazvy --dani ua/dani.json --dodatky ua/dodatky.json   (назви з уже завантажених текстів)
   python3 -I ua_dodatky.py pozytsii --dani ua/dani.json --dodatky ua/dodatky.json --indeks <Індекс_практики_ВП_ВС.md>
   python3 -I ua_dodatky.py dajdzhest [--zapysy /tmp/vpvs/zapysy.json] [--zhurnal <postanovi_VP-VS-monitoring>/dani/zhurnal.csv] --hub <клон сайту>
@@ -494,6 +499,10 @@ def nabir_fail(r):
     return kand[0] if len(kand) == 1 and not d else ""
 
 
+PROPUSKATY = False                            # True — недоступний архів текстів не зупиняє, а пропускає рішення (1.12)
+ARKHIV = {"prychyna": "", "id": []}           # чому архів недоступний і рішення, текст яких через це не прочитано
+
+
 def tekst_naboru(r, cache):
     """Текст рішення з архіву текстів набору ВРП на data.gov.ua (кеш: <cache>/nabir_<файл>.txt)."""
     f = nabir_fail(r)
@@ -503,7 +512,20 @@ def tekst_naboru(r, cache):
     if os.path.exists(tp):
         return open(tp, encoding="utf-8", errors="ignore").read()
     import vrp_vidkryti_dani as vod
-    fp = vod.file_path(vod.texts_dir(types.SimpleNamespace(onovyty=False)), f)
+    if not ARKHIV["prychyna"]:
+        try:
+            tdir = vod.texts_dir(types.SimpleNamespace(onovyty=False))
+        except vod.BrakPaketa:
+            raise
+        except SystemExit as e:
+            if not PROPUSKATY:
+                raise
+            ARKHIV["prychyna"] = str(e)       # удруге в цьому процесі архіву не шукати
+    if ARKHIV["prychyna"]:
+        if r["id"] not in ARKHIV["id"]:
+            ARKHIV["id"].append(r["id"])
+        return ""
+    fp = vod.file_path(tdir, f)
     t = vod.to_text(fp) if fp else ""
     if len(t.strip()) < 500:
         return ""
@@ -1029,14 +1051,25 @@ def main():
     p.add_argument("--paralelno", type=int, default=6)
     p.add_argument("--paket", type=int, default=40)
     p.add_argument("--lyshe", default="", help="лише ці id файлів Диска (через кому)")
+    for n in ("stjahnennia", "kvalifikatsii", "osoby"):
+        sp.choices[n].add_argument("--propusky", default="", metavar="ФАЙЛ", help="архів текстів набору ВРП недоступний — "
+                                   "пропустити такі рішення, а причину й id записати в цей JSON (без ключа — зупинка)")
     sp.choices["stjahnennia"].add_argument("--usi", action="store_true")
     sp.choices["kvalifikatsii"].add_argument("--usi", action="store_true")
     sp.choices["pozytsii"].add_argument("--indeks", required=True)
     sp.choices["tekst"].add_argument("--id", required=True)
     sp.choices["osoby"].add_argument("--id", default="", help="id записів через кому; без нього — усі ДП і ВРП без osoby")
     a = ap.parse_args()
+    global PROPUSKATY
+    PROPUSKATY = bool(getattr(a, "propusky", ""))
     {"stjahnennia": cmd_stjahnennia, "kvalifikatsii": cmd_kvalifikatsii, "nazvy": cmd_nazvy, "pozytsii": cmd_pozytsii, "tekst": cmd_tekst,
      "dajdzhest": cmd_dajdzhest, "osoby": cmd_osoby, "teksty": cmd_teksty}[a.cmd](a)
+    if PROPUSKATY:
+        with open(a.propusky, "w", encoding="utf-8") as f:
+            json.dump(ARKHIV, f, ensure_ascii=False, indent=1)
+        if ARKHIV["prychyna"]:
+            print(f"! архів текстів набору ВРП недоступний — {ARKHIV['prychyna']}; пропущено рішень: {len(ARKHIV['id'])} "
+                  f"{ARKHIV['id'][:10]}")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Крок «Сайт» завдання «Українська дисциплінарна практика і ВП ВС» двома командами замість 8–10 окремих.
 
-Автор: В'ячеслав Плескач. Версія 1.6 (31.12.2026, реєстр № 573): журнал postanovi_VP-VS-monitoring (dani/zhurnal.csv) передається
+Автор: В'ячеслав Плескач. Версія 1.7 (02.01.2027): недоступний архів текстів набору ВРП 16a4fb23 не зупиняє zbir: рішення,
+текст яких є лише там, пропускаються в підкроках в, в1, в1а, в2, а причина і їхні id — у виводі zbir, у stan.json, zvit.json
+(arkhiv_tekstiv) і окремим рядком «ЗВІТ: УВАГА»; наступний запуск бере їх знову, зокрема osoby (в1а) — для записів, текст яких
+прочитано вперше, хоча сам запис уже опубліковано. Немає пакета py7zr — зупинка, як раніше (bash get.sh).
+Версія 1.6 (31.12.2026, реєстр № 573): журнал postanovi_VP-VS-monitoring (dani/zhurnal.csv) передається
 ua_dysc.py (--vpvs-zhurnal) і ua_dodatky.py dajdzhest (--zhurnal) — окремі думки до постанов ВП ВС; крок «а» — і без --zapysy.
 Версія 1.5 (20.12.2026, раунд 5 аудиту Judex): С4 порівнює значущий стан усіх чотирьох файлів
 (рішення, доповнення, дайджест, таблиця перенаправлень, meta з прогалинами — без технічних дат meta.onovleno) до checkout;
@@ -166,6 +170,13 @@ def zberehty_stan(a, stan):
         json.dump(stan, f, ensure_ascii=False, indent=1)
 
 
+def uvaha_arkhiv(x):
+    """Позначка у звіті: архів текстів набору ВРП недоступний, рішення пропущено (з 1.7)."""
+    return (f"УВАГА: архів текстів набору ВРП 16a4fb23 недоступний — {x['prychyna']}. Пропущено рішень: {len(x['id'])} — "
+            f"{', '.join(x['id'])}. Стягнення, кваліфікація, особи й резюме з тексту для них не визначено; наступний запуск "
+            "візьме їх знову")
+
+
 # ---------------------------------------------------------------- zbir
 def cmd_zbir(a):
     os.makedirs(a.robota, exist_ok=True)
@@ -196,19 +207,38 @@ def cmd_zbir(a):
         print("! немає LibreOffice (soffice): підкроки в, в1, в2 пропущено (встановіть libreoffice-writer і запустіть zbir ще раз)")
         zberehty_stan(a, stan)
         return
-    krok("в стягнення", [os.path.join(HERE, "ua_dodatky.py"), "stjahnennia"] + dod_args)
-    krok("в1 кваліфікація", [os.path.join(HERE, "ua_dodatky.py"), "kvalifikatsii"] + dod_args)
+    arkhiv = {"prychyna": "", "id": []}         # недоступний архів текстів набору ВРП: причина й пропущені рішення (1.7)
+
+    def dolychyty(x):
+        arkhiv["prychyna"] = arkhiv["prychyna"] or x.get("prychyna", "")
+        arkhiv["id"] += [i for i in x.get("id", []) if i not in arkhiv["id"]]
+
+    def krok_tekstiv(nazva, komanda, *dali):
+        p = os.path.join(a.robota, f"propusky_{komanda}.json")
+        if os.path.exists(p):
+            os.remove(p)
+        krok(nazva, [os.path.join(HERE, "ua_dodatky.py"), komanda, *dali, "--propusky", p] + dod_args)
+        dolychyty(jl(p, {}))
+
+    dod_do = jl(os.path.join(H, "dodatky.json"), {})
+    bez_kv = {r["id"] for r in jl(os.path.join(H, "dani.json"), {}).get("rishennia", [])
+              if r.get("o") in DP + ("ВРП",) and "kv" not in (dod_do.get(r["id"]) or {})}
+    krok_tekstiv("в стягнення", "stjahnennia")
+    krok_tekstiv("в1 кваліфікація", "kvalifikatsii")
     # з 1.5 (раунд 5): результати за особами — лише для записів, нових у цьому запуску (не масово для старих: висновок
     # раунду 4, § 4); стадії й osoby вже опублікованих записів — одноразово через ua_perekhid.py
     stari = {r["id"] for r in jl(os.path.join(a.robota, "poperedni_dani.json"), {}).get("rishennia", [])}
     dod0 = jl(os.path.join(H, "dodatky.json"), {})
     novi = [r["id"] for r in jl(os.path.join(H, "dani.json"), {}).get("rishennia", [])
-            if r.get("o") in DP + ("ВРП",) and r["id"] not in stari and "osoby" not in (dod0.get(r["id"]) or {})]
+            if r.get("o") in DP + ("ВРП",) and "osoby" not in (dod0.get(r["id"]) or {})
+            and (r["id"] not in stari                                       # або текст прочитано вперше лише тепер (1.7)
+                 or (r["id"] in bez_kv and "kv" in (dod0.get(r["id"]) or {})))]
     if novi:
-        krok("в1а особи", [os.path.join(HERE, "ua_dodatky.py"), "osoby", "--id", ",".join(novi)] + dod_args)
+        krok_tekstiv("в1а особи", "osoby", "--id", ",".join(novi))
 
     # в2: записи ДП і ВРП без rez — від новіших; тексти — тим самим шляхом, що й ua_dodatky.py tekst
     import ua_dodatky as ud
+    ud.PROPUSKATY = True
     dani = jl(os.path.join(H, "dani.json"), {}).get("rishennia", [])
     dod = jl(os.path.join(H, "dodatky.json"), {})
     kand = sorted((r for r in dani if r.get("o") in DP + ("ВРП",) and not (dod.get(r["id"]) or {}).get("rez")),
@@ -236,6 +266,10 @@ def cmd_zbir(a):
     for k, g in enumerate(hrupy, 1):
         with open(os.path.join(rd, f"agent{k}.json"), "w", encoding="utf-8") as f:
             json.dump([{"id": z["id"], "fail": z["fail"]} for z in g], f, ensure_ascii=False, indent=1)
+    dolychyty(ud.ARKHIV)
+    if arkhiv["prychyna"]:
+        stan["arkhiv_tekstiv"] = arkhiv
+        print(uvaha_arkhiv(arkhiv))
     stan.update({"rez_zavdannia": [z["id"] for z in zav], "rez_bez_tekstu": bez, "agenty": len(hrupy)})
     zberehty_stan(a, stan)
     nazvaty = [i for i in bez if i not in BEZ_TEKSTU_NIDE]
@@ -342,6 +376,8 @@ def cmd_zavershennia(a):
         sys.exit("Немає <robota>/stan.json — спершу ua_sait.py zbir")
     zvit = {"rez_zapysano": [], "rez_vidkhyleno": {}, "rez_bez_tekstu": stan.get("rez_bez_tekstu", []),
             "propushcheno": stan.get("propushcheno", [])}
+    if stan.get("arkhiv_tekstiv"):
+        zvit["arkhiv_tekstiv"] = stan["arkhiv_tekstiv"]
     dod_p = os.path.join(H, "dodatky.json")
     import ua_dodatky as ud
 
@@ -650,6 +686,8 @@ def dopovid(zvit, a):
           + (f" {zvit['rez_vidkhyleno']}" if zvit["rez_vidkhyleno"] else "")
           + f"; без тексту {len(bez)}" + (f" {nazv}" if nazv else "")
           + (f"; пропущено: {zvit['propushcheno']}" if zvit.get("propushcheno") else ""))
+    if zvit.get("arkhiv_tekstiv"):
+        print("ЗВІТ: " + uvaha_arkhiv(zvit["arkhiv_tekstiv"]))
     if zvit.get("zminy"):
         print(f"ЗВІТ: додано {len(zvit['dodano'])}, змінено {zvit['zmineno']}, вилучено {len(zvit['vylucheno'])}"
               + (f" {zvit['vylucheno'][:10]}" if zvit["vylucheno"] else "")
