@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""posylannia_espl.py — чи правильні реквізити рішень ЄСПЛ у готовому документі: дата, номер заяви, пункти, остаточність. Версія 1.1.0 (02.01.2027).
+"""posylannia_espl.py — чи правильні реквізити рішень ЄСПЛ у готовому документі: дата, номер заяви, пункти, остаточність. Версія 1.2.0 (02.01.2027).
 
-Автор: В'ячеслав Плескач. Реєстр пропозицій, № 434, 604. Перевіряє за HUDOC кожне посилання на рішення чи ухвалу ЄСПЛ. Документа не змінює.
+Автор: В'ячеслав Плескач. Реєстр пропозицій, № 434, 604, 606. Перевіряє за HUDOC кожне посилання на рішення чи ухвалу ЄСПЛ. Документа не змінює.
 Для рішень ЄДРСР — perevirka_posylan.py.
 
   python3 -I posylannia_espl.py --dokument vysnovok.docx [інший.md таблиця.xlsx] [--out posylannia_espl]
@@ -19,9 +19,13 @@
 
 Дані — hudoc.py скіла «praktyka-espl»: індекс, а чого в ньому немає — HUDOC. Тексти зберігаються в його кеші.
 
+Остаточність — за шапкою тексту HUDOC. Якщо там «ще не остаточне», а від ухвалення минуло понад 100 днів (1.2.0): рішення Великої палати
+за тією самою заявою, ухвалене пізніше (або напис «referred to the Grand Chamber» у шапці), — «увага: справу передано до Великої палати»; резолюція Комітету міністрів за тією самою заявою —
+рішення остаточне (нагляд за виконанням буває лише щодо остаточних), зауваження немає; інакше — «перевірити, чи не передано справу».
+
 Що означає позначка:
   РОЗБІЖНІСТЬ     дата, номер заяви чи дата остаточності інші, ніж у HUDOC, або названого пункту в тексті акта немає;
-  увага           акт ще не остаточний, а абзац про це не каже; назва не така, як у перекладі Мін'юсту; ухвалу названо рішенням
+  увага           акт ще не остаточний, а абзац про це не каже; рішення палати, після якого у справі є рішення Великої палати; назва не така, як у перекладі Мін'юсту; ухвалу названо рішенням
                   (чи навпаки); названо не всі заяви; номер пункту в HUDOC зіпсовано — межі пункту звірити; немає номера чи дати;
   не перевірено   акта не знайдено, він неоднозначний або HUDOC не віддає тексту.
 Перелік рішень, які треба цитувати за оригіналом (повного перекладу Мін'юсту чи Офісу Уповноваженого немає), — окремим розділом.
@@ -37,7 +41,7 @@ TUT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TUT)
 from perevirka_posylan import DATA as DATA_UA, MISIATSI, R, W, daty as daty_ua, ua  # noqa: E402
 
-VERSIIA = '1.1.0'
+VERSIIA = '1.2.0'
 _s = importlib.util.spec_from_file_location('hudoc', os.path.join(TUT, 'skills', 'praktyka-espl', 'scripts', 'hudoc.py'))
 H = importlib.util.module_from_spec(_s)
 _s.loader.exec_module(H)
@@ -495,6 +499,27 @@ def akty_zaiavy(z):
     return _kesh['z', z]
 
 
+def rezoliutsii(z):
+    """Резолюції Комітету міністрів щодо виконання рішень за заявою z (нагляд — лише за остаточними рішеннями)."""
+    if ('r', z) not in _kesh:
+        rr = _z_bazy('appno LIKE ?', (f'%{z}%',)) or H.rezultaty(f'contentsitename:ECHR AND appno:"{z}"', H.POLIA_ECHR)[0]
+        _kesh['r', z] = sorted((r for r in rr if re.match(r'H[EF]RES', r.get('doctype') or '') and z in H.tokeny(r.get('appno'))), key=lambda r: r.get('kpdate') or '')
+    return _kesh['r', z]
+
+
+def pislia_palaty(r):
+    """Для рішення, у тексті якого немає позначки остаточності: ('vp', дата рішення Великої палати) | ('km', дата резолюції) | ('', '')."""
+    d = (r.get('kpdate') or '')[:10]
+    for z in sorted(H.tokeny(r.get('appno')))[:1]:
+        vp = [a for a in akty_zaiavy(z) if a.get('doctypebranch') == 'GRANDCHAMBER' and a['doctype'] in RISHENNIA and (a.get('kpdate') or '')[:10] > d]
+        if vp and r.get('doctypebranch') != 'GRANDCHAMBER':
+            return 'vp', vp[0]['kpdate'][:10]
+        km = [x for x in rezoliutsii(z) if (x.get('kpdate') or '')[:10] > d]
+        if km:
+            return 'km', km[0]['kpdate'][:10]
+    return '', ''
+
+
 def oryhinal(itemid):
     """(акт мовою оригіналу, рядок документа, на який веде посилання)."""
     if ('i', itemid) not in _kesh:
@@ -518,11 +543,13 @@ def ofitsiinyi_pereklad(r):
 
 
 def ostatochnist(r, punkty):
-    """('так', дата) | ('ні', '') | ('', '') — за шапкою тексту; ухвали остаточні з дати ухвалення."""
+    """('так', дата) | ('ні', '') | ('vp', '') — справу передано до Великої палати | ('', '') — за шапкою тексту; ухвали остаточні з дати ухвалення."""
     d = (r.get('kpdate') or '')[:10]
     if r['doctype'] in UKHVALY:
         return 'так', d
     t = '\n'.join(p['tekst'] for p in punkty[:60])[:6000]
+    if re.search(r'REFERRED\s+TO\s+THE\s+GRAND\s+CHAMBER|RENVOY\w+\s+DEVANT\s+LA\s+GRANDE\s+CHAMBRE', t[:1500], re.I):   # 1.2.0: раніше такий напис читався як «рішення Великої палати»
+        return 'vp', ''
     m = re.search(r'(?:FINAL|D[ÉE]FINITIF)\s+(\d{2})/(\d{2})/(\d{4})', t)
     if m:
         return 'так', f'{m[3]}-{m[2]}-{m[1]}'
@@ -631,7 +658,17 @@ def zvirka(x, sohodni=None):
             ne.append('HUDOC не віддає тексту: пункти й остаточність не перевірено')
         else:
             stan, d = ostatochnist(r, tekst)
-            if stan == 'ні' and (sohodni or dt.date.today()) > dt.date.fromisoformat(o['data']) + dt.timedelta(days=100):   # 1.1.0: спершу давність — у тексті HUDOC давнього рішення може не бути позначки FINAL
+            davnie = (sohodni or dt.date.today()) > dt.date.fromisoformat(o['data']) + dt.timedelta(days=100)
+            # 1.2.0: у тексті HUDOC немає позначки FINAL — чи є за тією самою заявою рішення Великої палати або резолюція Комітету міністрів
+            shcho, koly = pislia_palaty(r) if stan == 'vp' or (stan != 'так' and davnie) else ('', '')
+            if stan == 'vp' or shcho == 'vp':
+                uvahy.append('справу передано до Великої палати' + (f': є її рішення від {ua(koly)} — посилатися на нього' if shcho == 'vp' else ' (за шапкою тексту HUDOC): перевірити, чи є її рішення'))
+                stan = 'vp'
+            elif shcho == 'km':
+                if x['ost']:
+                    uvahy.append(f'дати остаточності в тексті HUDOC немає (є резолюція Комітету міністрів від {ua(koly)}): названу в документі дату не звірено')
+                stan = 'так'
+            elif stan == 'ні' and davnie:                        # 1.1.0: спершу давність — у тексті HUDOC давнього рішення може не бути позначки FINAL
                 uvahy.append('за текстом HUDOC рішення ще не остаточне, хоча три місяці минули: перевірити, чи не передано справу до Великої палати')
             elif stan == 'ні' and not NE_OST.search(x['uves']):
                 uvahy.append('рішення ще не остаточне, у документі цього не сказано')
@@ -639,7 +676,7 @@ def zvirka(x, sohodni=None):
                 uvahy.append(f'у документі сказано, що рішення не остаточне, а воно остаточне з {ua(d)}')
             if not stan and (x['ost'] or (sohodni or dt.date.today()) < dt.date.fromisoformat(o['data']) + dt.timedelta(days=200)):
                 uvahy.append('остаточність за текстом HUDOC не встановлено')   # давнє рішення без позначки в шапці — не зауваження
-            if x['ost'] and stan == 'так' and x['ost'][0] != d:
+            if x['ost'] and stan == 'так' and d and x['ost'][0] != d:
                 pomylky.append(f"остаточність: у HUDOC {ua(d)}, у документі {ua(x['ost'][0])}")
             for tt, de in ((tekst, 'тексті'), (H.tekst(ofits['itemid']) if ofits and x['punkty'] else None, "перекладі Мін'юсту")):
                 if tt is None or not x['punkty']:

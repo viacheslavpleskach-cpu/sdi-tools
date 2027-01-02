@@ -1,4 +1,4 @@
-"""Офлайн-тести posylannia_espl.py (реєстр пропозицій СДІ, № 434, 604): реквізити рішень ЄСПЛ у готовому документі.
+"""Офлайн-тести posylannia_espl.py (реєстр пропозицій СДІ, № 434, 604, 606): реквізити рішень ЄСПЛ у готовому документі.
 
 Автор: В'ячеслав Плескач. Справи, заяви, дати й ідентифікатори вигадані; HUDOC підмінено.
 """
@@ -34,7 +34,9 @@ AKTY = [akt('001-900001', '100/10;200/11', '2020-03-05'),
         akt('001-900005', '500/14', '2017-01-19', nazva='CASE OF PRYKLAD v. UKRAINE (just satisfaction)'),
         akt('001-900006', '600/80', '1987-05-01', nazva='CASE OF OLDMAN v. SPAIN', derzh='ESP'),
         dict(akt('001-900007', '700/15', '2015-04-23', nazva='CASE OF VELYKO v. FRANCE', derzh='FRA'), doctypebranch='GRANDCHAMBER'),
-        dict(akt('001-900008', '700/15', '2013-07-11', nazva='CASE OF VELYKO v. FRANCE', derzh='FRA'), doctypebranch='CHAMBER')]
+        dict(akt('001-900008', '700/15', '2013-07-11', nazva='CASE OF VELYKO v. FRANCE', derzh='FRA'), doctypebranch='CHAMBER'),
+        dict(akt('001-900009', '500/14', '2018-06-07', 'HERES54', 'CASE OF PRYKLAD AGAINST UKRAINE'), doctypebranch='EXECUTION'),
+        dict(akt('001-900010', '5500/14', '2014-06-07', 'HERES54', 'CASE OF INSHYI AGAINST UKRAINE'), doctypebranch='EXECUTION')]
 PEREKLAD = dict(akt('001-910001', '100/10;200/11', '2020-03-05', 'HJUDUKR', 'CASE OF VYHADANKO v. UKRAINE - [Ukrainian Translation] by the Ministry of Justice of Ukraine'),
                 ecli='ECLI:001-900001', languageisocode='UKR')
 SHAPKY = {'001-900001': 'JUDGMENT FINAL 05/06/2020 This judgment is final', '001-900002': 'This judgment will become final in the circumstances set out in Article 44 § 2'}
@@ -293,8 +295,26 @@ class TestAnhliiski(unittest.TestCase):
         self.assertEqual([x['stan'] for x in r], ['збіг', 'збіг', 'збіг'])
 
     def test_davnie_bez_final(self):
-        with mock.patch.dict(SHAPKY, {'001-900006': 'This judgment will become final in the circumstances set out in Article 44 § 2'}):
+        ne = 'This judgment will become final in the circumstances set out in Article 44 § 2'
+        with mock.patch.dict(SHAPKY, {'001-900006': ne, '001-900004': ne, '001-900005': ne, '001-900008': ne}):
             self.assertIn('три місяці минули', odne('Oldman v. Spain, no. 600/80, 1 May 1987')[1])
+            # № 606: резолюція Комітету міністрів за тією самою заявою, пізніша за рішення, — рішення остаточне
+            self.assertEqual(odne('Pryklad v. Ukraine, no. 500/14, 15 January 2015'), ('збіг', ''))
+            self.assertEqual(odne('рішення у справі «Приклад проти України» від 19 січня 2017 року, заява № 500/14'), ('збіг', ''))
+            self.assertIn('названу в документі дату не звірено', odne('рішення у справі «Приклад проти України» від 15 січня 2015 року, заява № 500/14, остаточне з 15 квітня 2015 року')[1])
+            # рішення палати, після якого є рішення Великої палати
+            s, pr = odne('Velyko v. France, no. 700/15, 11 July 2013')
+            self.assertEqual((s, pr), ('увага', 'справу передано до Великої палати: є її рішення від 23.04.2015 — посилатися на нього'))
+        self.assertEqual(odne('Velyko v. France [GC], no. 700/15, 23 April 2015')[0], 'збіг')
+        # напис у шапці рішення палати раніше читався як «рішення Великої палати», тобто остаточне
+        napys = 'JUDGMENT STRASBOURG THIS CASE WAS REFERRED TO THE GRAND CHAMBER WHICH DELIVERED JUDGMENT IN THE CASE ON 23/04/2015'
+        with mock.patch.dict(SHAPKY, {'001-900008': napys, '001-900006': napys}):
+            self.assertIn('є її рішення від 23.04.2015', odne('Velyko v. France, no. 700/15, 11 July 2013')[1])
+            self.assertIn('за шапкою тексту HUDOC', odne('Oldman v. Spain, no. 600/80, 1 May 1987')[1])
+        self.assertEqual(p.ostatochnist(AKTY[6], [dict(tekst='GRAND CHAMBER CASE OF VELYKO v. FRANCE JUDGMENT')]), ('так', '2015-04-23'))
+        with mock.patch.object(p, '_z_bazy', baza), mock.patch.object(p.H, 'rezultaty', lambda *a, **k: ([], 0)):
+            p._kesh.clear()
+            self.assertEqual([r['itemid'] for r in p.rezoliutsii('500/14')], ['001-900009'])                 # резолюцію за заявою № 5500/14 не взято
 
     def test_riadky_z_pdf(self):
         t = 'Heading\n12. The Court held so (Vyhadanko v.\nUkraine, nos. 100/10 and 200/11, § 10,\n5 March 2020) on\n12.03.2021 and\n1.5 times.\n13.See Oldman v. Spain,\nno. 600/80, § 31, 1 May 1987.\n'
