@@ -101,6 +101,7 @@ on:
       - 'zaholovky_akta.py'
       - 'zvedennia_koas.py'
       - 'zvirka_kalendaria.py'
+      - 'zvirka_tsytat.py'
       - 'Карта_доказування.csv'
       - 'Навантаження_*.csv'
       - 'Реєстр_ВРП_звірена_підстава.csv'

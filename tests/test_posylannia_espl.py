@@ -1,4 +1,4 @@
-"""Офлайн-тести posylannia_espl.py (реєстр пропозицій СДІ, № 434): реквізити рішень ЄСПЛ у готовому документі.
+"""Офлайн-тести posylannia_espl.py (реєстр пропозицій СДІ, № 434, 604): реквізити рішень ЄСПЛ у готовому документі.
 
 Автор: В'ячеслав Плескач. Справи, заяви, дати й ідентифікатори вигадані; HUDOC підмінено.
 """
@@ -32,7 +32,9 @@ AKTY = [akt('001-900001', '100/10;200/11', '2020-03-05'),
         akt('001-900003', '400/13', '2019-04-02', 'HEDEC', 'ZRAZKO v. UKRAINE'),
         akt('001-900004', '500/14', '2015-01-15', nazva='CASE OF PRYKLAD v. UKRAINE'),
         akt('001-900005', '500/14', '2017-01-19', nazva='CASE OF PRYKLAD v. UKRAINE (just satisfaction)'),
-        akt('001-900006', '600/80', '1987-05-01', nazva='CASE OF OLDMAN v. SPAIN', derzh='ESP')]
+        akt('001-900006', '600/80', '1987-05-01', nazva='CASE OF OLDMAN v. SPAIN', derzh='ESP'),
+        dict(akt('001-900007', '700/15', '2015-04-23', nazva='CASE OF VELYKO v. FRANCE', derzh='FRA'), doctypebranch='GRANDCHAMBER'),
+        dict(akt('001-900008', '700/15', '2013-07-11', nazva='CASE OF VELYKO v. FRANCE', derzh='FRA'), doctypebranch='CHAMBER')]
 PEREKLAD = dict(akt('001-910001', '100/10;200/11', '2020-03-05', 'HJUDUKR', 'CASE OF VYHADANKO v. UKRAINE - [Ukrainian Translation] by the Ministry of Justice of Ukraine'),
                 ecli='ECLI:001-900001', languageisocode='UKR')
 SHAPKY = {'001-900001': 'JUDGMENT FINAL 05/06/2020 This judgment is final', '001-900002': 'This judgment will become final in the circumstances set out in Article 44 § 2'}
@@ -71,7 +73,8 @@ def perevirka_faila(f):
     with mock.patch.object(p, '_z_bazy', baza), mock.patch.object(p.H, 'metadani_dok', usi.get), mock.patch.object(p.H, 'tekst', tekst), \
             mock.patch.object(p.H, 'rezultaty', lambda *a, **k: ([], 0)), \
             mock.patch.object(p.H, 'pereklady_aktu', lambda m: [p.H.klasyfikuvaty_pereklad(PEREKLAD)] if m['itemid'] == '001-900001' else []):
-        return [p.zvirka(dict(x, fail='d'), SOHODNI) for b in p.bloky(f) for x in p.posylannia(b)]
+        bl = p.bloky(f)
+        return [p.zvirka(dict(x, fail='d'), SOHODNI) for x in [x for b in bl for x in p.posylannia(b)] + p.posylannia_en(bl)[0]]
 
 
 def odne(t):
@@ -230,6 +233,85 @@ class TestFormaty(unittest.TestCase):
                 self.assertNotIn('- «Вигаданко та інший проти України»', b.getvalue())
                 with open(o + '.tsv', encoding='utf-8') as h:
                     self.assertIn('10, 13, 14, 15', h.read())
+
+
+class TestAnhliiski(unittest.TestCase):
+    """№ 604: «Name v. State [GC], no. 1/20, § 5, 5 March 2020» і короткі посилання «Name, § 5»."""
+
+    def rozbir(self, t):
+        return p.posylannia_en([dict(kl=[(t, [])], shapka=None, de='x')])
+
+    def test_rozbir(self):
+        t = ('The Court held so (Vyhadanko v. Ukraine, nos. 100/10 and 200/11, § 10, 5 March 2020; Oldman v. Spain, no. 600/80, § 7, 1 May 1987). In Velyko v. France [GC], no. 700/15, ECHR 2015, '
+             '§§ 12–14, it applied Article 10 § 2 (see also Zrazko v. Ukraine (dec.), no. 400/13, 2 April 2019, and Velyko, cited above, § 17; Oldman, §§ 8 and 9). '
+             'See the judgment of 19 January 2017 in Pryklad v. Ukraine (just satisfaction) (application no. 500/14). Compare Chuzhak v. Spain and Mail Ltd v. Judicial Commission.')
+        r, bez = self.rozbir(t)
+        self.assertEqual([(x['nazva'], x['zaiavy'], x['daty'], x['punkty'], x['korotke']) for x in r],
+                         [('Vyhadanko v. Ukraine', ['100/10', '200/11'], ['2020-03-05'], [10], False), ('Oldman v. Spain', ['600/80'], ['1987-05-01'], [7], False),
+                          ('Velyko v. France [GC]', ['700/15'], [], [12, 13, 14], False), ('Zrazko v. Ukraine (dec.)', ['400/13'], ['2019-04-02'], [], False),
+                          ('Velyko v. France [GC]', ['700/15'], [], [17], True), ('Oldman v. Spain', ['600/80'], ['1987-05-01'], [8, 9], True),
+                          ('Pryklad v. Ukraine (just satisfaction)', ['500/14'], ['2017-01-19'], [], False)])
+        self.assertEqual([(x['gc'], x['dec'], x['rik']) for x in r[2:4]], [(True, False, 2015), (False, True, None)])
+        self.assertEqual(bez, ['Chuzhak v. Spain', 'Mail Ltd v. Judicial Commission'])
+
+    def test_ne_posylannia(self):
+        for t in ('case no. 9901/598/19 and Law no. 193-IX, Register no. 101029238', 'Series A no. 316-B', 'Article 6 § 1 and Rule 36 § 2 of the Rules of Court',
+                  'рішення у справі «Вигаданко та інший проти України» (Vyhadanko v. Ukraine)'):
+            self.assertEqual(self.rozbir(t), ([], []), t)
+        self.assertEqual(p.nomery_punktiv('Article 10 § 2 of the Convention; see paragraphs 5, 7 and 9-11; § 156, 8 November 2016'), [5, 7, 9, 10, 11, 156])
+        self.assertEqual(p.daty('on 8 November 2016, 5 березня 2020 року'), ['2016-11-08', '2020-03-05'])
+        # дата події перед назвою справи — не дата рішення; «([GC], No. …)» у дужках після назви
+        r, _ = self.rozbir('the fine imposed on 27 October 2021 (see, Velyko v. France ([GC], No. 700/15, ECHR 2015); Chuzha v. Greece (dec) 59573/09, 4 July 2017, § 28, Oldman v. Spain, no. 600/80, § 7)')
+        self.assertEqual([(x['zaiavy'], x['daty'], x['gc'], x['rik'], x['punkty']) for x in r], [(['700/15'], [], True, 2015, []), (['600/80'], [], False, None, [7])])
+
+    def test_zvirka(self):
+        for t, stan, slovo in (('Vyhadanko v. Ukraine, nos. 100/10 and 200/11, §§ 10, 13-15, 5 March 2020', 'збіг', ''),
+                               ('Vyhadanko and Another v. Ukraine, nos. 100/10 and 200/11, 5 March 2020', 'збіг', ''),
+                               ('Vyhadanko v. Ukraine, nos. 100/10 and 200/11, § 10, 6 March 2020', 'РОЗБІЖНІСТЬ', 'дата'),
+                               ('Vyhadanko v. Ukraine, nos. 100/10 and 200/11, § 45, 5 March 2020', 'РОЗБІЖНІСТЬ', 'немає пункту 45'),
+                               ('Vyhadanko v. Ukraine, nos. 100/10 and 201/11, 5 March 2020', 'РОЗБІЖНІСТЬ', 'номер заяви'),
+                               ('Vildanko v. Ukraine, nos. 100/10 and 200/11, 5 March 2020', 'увага', 'назва: у HUDOC «VYHADANKO v. UKRAINE»'),
+                               ('Vyhadanko v. Spain, nos. 100/10 and 200/11, 5 March 2020', 'увага', 'назва'),
+                               ('Vyhadanko v. Ukraine, no. 100/10, 5 March 2020', 'увага', 'у справі заяв — 2'),
+                               ('Zrazko v. Ukraine (dec.), no. 400/13, 2 April 2019', 'збіг', ''), ('Zrazko v. Ukraine, no. 400/13, 2 April 2019', 'увага', 'це ухвала'),
+                               ('Oldman v. Spain (dec.), no. 600/80, 1 May 1987', 'увага', 'це рішення'), ('Oldman v. Spain, no. 600/80', 'увага', 'дати немає'),
+                               ('Pryklad v. Ukraine (just satisfaction), no. 500/14, 19 January 2017', 'збіг', ''), ('Pryklad v. Ukraine, no. 500/14, § 5', 'не перевірено', 'кілька актів'),
+                               ('Pryklad v. Ukraine, no. 500/14, § 5, ECHR 2015', 'збіг', ''), ('Velyko v. France [GC], no. 700/15, ECHR 2015, § 5', 'збіг', ''),
+                               ('Velyko v. France [GC], no. 700/15, ECHR 2014, § 5', 'увага', '«ECHR 2014»'), ('Velyko v. France, no. 700/15, 23 April 2015', 'увага', 'позначки «[GC]» немає'),
+                               ('Velyko v. France [GC], no. 700/15, 11 July 2013', 'увага', 'не Велика палата'), ('Nihto v. Ukraine, no. 999/99, 1 May 2020', 'не перевірено', 'не знайдено'),
+                               ('Novenko v. Ukraine, no. 300/12, 1 December 2026', 'увага', 'ще не остаточне'), ('Novenko v. Ukraine, no. 300/12, 1 December 2026 (not yet final)', 'збіг', '')):
+            s, pr = odne(t)
+            self.assertEqual(s, stan, (t, pr))
+            self.assertIn(slovo, pr, t)
+
+    def test_korotki(self):
+        r = perevirka('Oldman v. Spain, no. 600/80, 2 May 1987, § 7. Later the Court (Oldman, cited above, §§ 8 and 45; Oldman, § 9) said so. See also Oldman (no. 2), § 3.')
+        self.assertEqual([(x['stan'], x['punkty']) for x in r], [('РОЗБІЖНІСТЬ', [7]), ('РОЗБІЖНІСТЬ', [8, 45]), ('збіг', [9]), ('збіг', [3])])
+        self.assertIn('дата', r[0]['prymitka'])
+        self.assertEqual(r[1]['prymitka'], 'у тексті немає пункту 45')       # помилку в даті повного посилання коротке не повторює
+        r = perevirka('Pryklad v. Ukraine, no. 500/14, 15 January 2015, § 2; Pryklad v. Ukraine (just satisfaction), no. 500/14, 19 January 2017, § 3. Pryklad, § 4.')
+        self.assertEqual([x['stan'] for x in r], ['збіг', 'збіг', 'збіг'])
+
+    def test_davnie_bez_final(self):
+        with mock.patch.dict(SHAPKY, {'001-900006': 'This judgment will become final in the circumstances set out in Article 44 § 2'}):
+            self.assertIn('три місяці минули', odne('Oldman v. Spain, no. 600/80, 1 May 1987')[1])
+
+    def test_riadky_z_pdf(self):
+        t = 'Heading\n12. The Court held so (Vyhadanko v.\nUkraine, nos. 100/10 and 200/11, § 10,\n5 March 2020) on\n12.03.2021 and\n1.5 times.\n13.See Oldman v. Spain,\nno. 600/80, § 31, 1 May 1987.\n'
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, 'a.txt')
+            with open(f, 'w', encoding='utf-8') as h:
+                h.write(t)
+            bl = p.bloky(f, True)
+            self.assertEqual([b['de'] for b in bl], ['рядок 1', '§ 12', '§ 13'])
+            self.assertEqual([(x['zaiavy'], x['punkty'], x['de']) for x in p.posylannia_en(bl)[0]], [(['100/10', '200/11'], [10], '§ 12'), (['600/80'], [31], '§ 13')])
+            self.assertEqual(p.posylannia_en(p.bloky(f))[0], [])                 # без злиття рядків назву й номер розірвано
+            b = io.StringIO()
+            with mock.patch.object(p.H, 'onovyty_indeks', lambda **k: None), mock.patch.object(p.H, 'indeks_meta', lambda: {}), contextlib.redirect_stdout(b), \
+                    mock.patch.object(p, 'zvirka', lambda x: dict(x, stan='збіг', akt='001-1', data='2020-03-05', url='u', pereklad='', prymitka='', nazva_hudoc='N')):
+                p.main(['--dokument', f, '--out', os.path.join(d, 'z'), '--zlyty-riadky'])
+            self.assertIn('Посилань: 2', b.getvalue())
+            self.assertNotIn('Без повного перекладу', b.getvalue())
 
 
 if __name__ == '__main__':
