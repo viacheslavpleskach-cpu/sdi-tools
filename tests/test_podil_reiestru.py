@@ -155,6 +155,54 @@ class TestPodil(unittest.TestCase):
         self.assertFalse(self.v.exists())
         self.assertEqual(self.podil("--chynni", "16 15 14 13 11 10 3")[0], 0)
 
+    def test_suma_zamist_chynnykh(self):
+        # № 608: version із project_write — SHA-256 збереженого тексту; збігається з документом у теці — номери звіряти не треба
+        t = (self.d / "claude_Реєстр_пропозицій_виконані.md").read_bytes()
+        kod, out = self.podil("--suma", hashlib.sha256(t).hexdigest().upper() + " ")
+        self.assertEqual(kod, 0, out)
+        self.assertNotIn("--chynni не задано", out)
+        self.v.joinpath(pr.ROBOCHYI).unlink()
+        next(self.v.glob("*архів*")).unlink()
+        kod, out = self.podil("--suma", hashlib.sha256(t + b"x").hexdigest())
+        self.assertEqual(kod, 3, out)
+        self.assertIn("не збігається зі щойно записаним", out)
+        self.assertEqual(list(self.v.glob("Реєстр*")), [])
+
+    def test_dopys(self):
+        f = self.d.parent / "novi.txt"
+        f.write_text(zapys(18, chat="Новий чат") + "\n\n" + zapys(17, chat="Те саме (запис 18)") + "\n", encoding="utf-8")
+        t = (self.d / "claude_Реєстр_пропозицій_виконані.md").read_text(encoding="utf-8")
+        kod, out = self.zapusk("dopys", "--zapysy", str(f), "--vykhid", str(self.v))
+        self.assertEqual(kod, 0, out)
+        novyi = (self.v / "claude_Реєстр_пропозицій_виконані.md").read_text(encoding="utf-8")
+        self.assertEqual(list(map(pr.nomer, pr.rozbir(novyi)[2])), [18, 17, 16, 15, 14, 13, 3, 11, 10])
+        self.assertEqual((self.v / "claude_Реєстр_пропозицій.md").read_text(encoding="utf-8"), NEVYK)
+        # блок для project_write (edits): SEARCH є в документі рівно раз, заміна дає той самий текст, що й копія
+        m = re.fullmatch(r"<<<<<<< SEARCH\n(.*)\n=======\n(.*)\n>>>>>>> REPLACE\n", (self.v / pr.PRAVKA).read_text(encoding="utf-8"), re.S)
+        self.assertEqual(t.count(m[1]), 1)
+        self.assertFalse(any(l != l.rstrip() for l in m[1].splitlines()))
+        self.assertEqual(t.replace(m[1], m[2]), novyi)
+        suma = hashlib.sha256(novyi.encode("utf-8")).hexdigest()
+        self.assertIn(f"Очікувана version після запису: {suma}", out)
+        # далі поділ із копії за контрольною сумою
+        self.d, stara, self.v = self.v, self.d, self.v.parent / "podil"
+        kod, out = self.podil("--suma", suma, nomer="19")
+        self.assertEqual(kod, 0, out)
+        self.assertIn("Перенесено дослівно: 9 з 9", out)
+        self.d = stara
+
+    def test_dopys_zupynky(self):
+        f = self.d.parent / "novi.txt"
+        for tekst, slovo in ((zapys(16), "номер уже є"), (zapys(18) + "\n" + zapys(18), "номер уже є"), ("| 18 | не запис |", "не запис реєстру"), ("\n", "немає записів")):
+            f.write_text(tekst, encoding="utf-8")
+            kod, out = self.zapusk("dopys", "--zapysy", str(f), "--vykhid", str(self.v))
+            self.assertEqual(kod, 2, out)
+            self.assertIn(slovo, out)
+            self.assertFalse(self.v.exists())
+        f.write_text(zapys(12), encoding="utf-8")                  # № 12 стоїть серед невиконаних — переїзд дозволено
+        self.assertEqual(self.zapusk("dopys", "--zapysy", str(f), "--vykhid", str(self.v))[0], 0)
+        self.assertEqual(self.zapusk("dopys", "--zapysy", str(f), "--vykhid", str(self.d))[0], 2)
+
     def test_zvirka(self):
         self.podil()
         a = next(self.v.glob("*архів*"))
