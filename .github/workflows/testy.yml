@@ -20,6 +20,7 @@ on:
       - 'build_vysnovok_skarga.py'
       - 'dani/vpvs_docx_etalon.csv'
       - 'datagov.py'
+      - 'dodatky_espl.py'
       - 'dovidnyk_zminy.py'
       - 'edrsr_vybirka.py'
       - 'elementy_rishennia.py'
